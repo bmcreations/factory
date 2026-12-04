@@ -62,8 +62,12 @@ skills/factory/references/        templates a project copies
 
 ## Status
 
-Version 0.1.0. The skill's wording has not been pressure-tested with subagents yet; expect
-changes. Issues and pull requests are welcome.
+Version 0.1.0. A small role-play check (Sonnet, no tools, no user-level instructions, 5 runs
+per arm, 3 scenarios, with and without the skill text) found the skill changes behaviour: under
+"skip the ceremony" pressure the main session started one orchestrator and kept review in 5 of 5
+runs against 0 of 5 without the skill, and after two failed attempts it re-scoped without a third
+same-brief retry in 4 of 5 runs against 1 of 5. This is a scripted prompt check, not a run against
+real workers. Expect changes. Issues and pull requests are welcome.
 
 ## License
 
