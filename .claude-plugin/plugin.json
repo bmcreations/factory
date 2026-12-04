@@ -1,0 +1,7 @@
+{
+  "name": "factory",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Main session, orchestrator, workers: a staged delivery pipeline with human gates",
+  "author": { "name": "bmcreations" }
+}

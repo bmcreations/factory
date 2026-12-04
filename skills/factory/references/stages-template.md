@@ -1,0 +1,28 @@
+# Pipeline
+
+Extends the `factory` skill. Copy this file to `docs/pipeline.md` and edit.
+
+## Stages
+
+| Stage | Does | Owner |
+|---|---|---|
+| start | Classify the ask, pick the first stage | orchestrator |
+| spec | One frozen text the workers build from | orchestrator |
+| implement | The change, in the repo that owns it | worker |
+| verify | Acceptance checks, with observed result captured | implementing worker |
+| review | Review the diff for correctness | reviewer worker |
+| open PR | Open once every triggered stage has passed | implementing worker |
+| land | Drive CI and comments to merge | implementing worker |
+
+## Triggers and skip rules
+
+| Trigger | Next stage |
+|---|---|
+| Any change to behavior | verify |
+| Any other diff | review, unless a skip rule applies |
+| All triggered stages pass | open PR, then land |
+
+## Human gates
+
+- Spec approval
+- (add: payments, releases, risky diffs)
