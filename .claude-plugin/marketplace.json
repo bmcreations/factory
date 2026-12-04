@@ -1,11 +1,14 @@
 {
   "name": "factory",
-  "owner": { "name": "bmcreations" },
+  "owner": {
+    "name": "bmcreations"
+  },
   "plugins": [
     {
       "name": "factory",
       "source": "./",
       "description": "Main session, orchestrator, workers: a staged delivery pipeline with human gates"
     }
-  ]
+  ],
+  "description": "Staged delivery pipeline skills for main-session, orchestrator and worker agents"
 }
