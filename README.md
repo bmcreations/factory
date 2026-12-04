@@ -1,13 +1,70 @@
 # factory
 
-A Claude Code plugin with one skill: run multi-stage work through a main session, an orchestrator
-and workers, with human gates, verify before review before PR, a two-strike rule and one final report.
+A Claude Code plugin with one skill, `factory`. It tells an agent how to run multi-stage work
+(spec, implement, verify, review, open PR, land) through three layers instead of one long thread.
 
-Install for every project:
+| Layer | Does |
+|---|---|
+| Main session | The thread you talk to. Handles simple asks itself; for a multi-stage task it briefs one orchestrator, then relays decisions, blockers and the final report. |
+| Orchestrator | One long turn per task. Picks the first stage, writes the spec, dispatches workers, runs the checks, sends one report. Writes no code. |
+| Workers | One narrow brief each, with the spec inlined. They implement, review or research, and start no workers of their own. |
 
-    claude plugin marketplace add <path-or-repo>
-    claude plugin install factory@factory --scope user
+The skill also carries the rules that keep this honest: verify before review before PR, human
+gates, a two-strike rule for failing workers, `stage: a → b` lines in every report, and a fixed
+final-report shape. The full text is in [`skills/factory/SKILL.md`](skills/factory/SKILL.md).
 
-Install for one repo: use `--scope project`.
+## Install
 
-A project extends it with `docs/pipeline.md` (template: `skills/factory/references/stages-template.md`).
+For every project on this machine:
+
+```sh
+claude plugin marketplace add bmcreations/factory
+claude plugin install factory@factory --scope user
+```
+
+For one repository only, run the second command inside it with `--scope project`. That writes
+`enabledPlugins` to the repo's `.claude/settings.json`, so teammates are prompted to install it too.
+
+Check it loaded: start a session and ask which skills it has; `factory:factory` should be listed.
+It has no build step and no runtime dependencies.
+
+## Use it
+
+The skill loads when a task has several stages or needs more than one worker, or when the project
+has a `docs/pipeline.md`. To make "start an orchestrator" the default for every thread, add a line
+to your `CLAUDE.md`, for example: *For a multi-stage task, follow the `factory` skill.* A skill only
+loads when its description matches, so the plugin alone does not change a session that never
+mentions stages or workers.
+
+It names two ways to start the orchestrator:
+
+- T3 Code: `delegate_task`, with workers as children of the orchestrator.
+- Plain Claude Code: the `Agent` tool.
+
+## Extend it for a project
+
+The skill holds the generic rules. A project supplies its own stages, triggers, gates and skip
+rules in `docs/pipeline.md`. Copy
+[`skills/factory/references/stages-template.md`](skills/factory/references/stages-template.md)
+and edit it. Keep the file readable on its own, so it still works for someone without the plugin.
+
+Model choice is per device, so the plugin ships only a shape for it:
+[`roster-template.md`](skills/factory/references/roster-template.md).
+
+## Layout
+
+```
+.claude-plugin/plugin.json        plugin manifest
+.claude-plugin/marketplace.json   makes this repo installable as a marketplace
+skills/factory/SKILL.md           the skill
+skills/factory/references/        templates a project copies
+```
+
+## Status
+
+Version 0.1.0. The skill's wording has not been pressure-tested with subagents yet; expect
+changes. Issues and pull requests are welcome.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
