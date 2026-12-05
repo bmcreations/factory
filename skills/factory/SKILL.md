@@ -29,8 +29,11 @@ A project's `docs/pipeline.md` replaces or extends this list. A stage runs only 
 ## Rules
 
 - **Spec first.** Write the frozen spec before dispatch, and inline it in every worker brief with the file pointers research already found. A worker should not search again.
+- **Four lines open the spec.** `GOAL` (the outcome), `DONE MEANS` (the observable result that ends the task), `NEVER` (what no worker may do here) and `OWNER` (who approves and merges). Write them before anything else; every review is judged against them.
+- **Slices when the work splits.** When the spec has three or more pieces that can be built independently, split the implementation into slices: slice 0 writes the shared interfaces with stub bodies, then each slice gets its own worktree, the paths it owns, its model and its check. Slices merge into one feature branch. Below three pieces, one worker is cheaper.
 - **Briefs name the check.** Each implementation brief gives the acceptance check: entry point, setup, action, expected result, what would fail.
 - **Verify before review before PR.** Run the checks on the branch, then review, then open the PR. A failed check keeps its stage open; rerun after the fix.
+- **Review gate.** A review passes when the tests pass with the last 20 lines of the run pasted in, the build is clean, a UI change was exercised on a running app, the diff stays inside the owned paths, and nothing breaks `NEVER`. The reviewer comes from a different model family than the implementer. A failed gate goes back to the same worker with the exact fixes; a finding that changes scope goes to the user with two or three options.
 - **Human gates.** Wake the main session only for: spec approval, a real money or irreversible action, a risky-diff finding, and the final report. The project lists its own gates.
 - **Two strikes.** A worker that fails the same task twice gets no third try. It hands back what it tried and what failed. The orchestrator re-scopes once (narrower brief, missing pointer, split, or next tier up). If the re-scoped task fails twice, stop and wake the main session.
 - **Stage lines.** Each agent reports `stage: <from> → <to>`, with the skip rule in brackets when a stage is skipped. The orchestrator copies them into its final report.

@@ -9,9 +9,12 @@ A Claude Code plugin with one skill, `factory`. It tells an agent how to run mul
 | Orchestrator | One long turn per task. Picks the first stage, writes the spec, dispatches workers, runs the checks, sends one report. Writes no code. |
 | Workers | One narrow brief each, with the spec inlined. They implement, review or research, and start no workers of their own. |
 
-The skill also carries the rules that keep this honest: verify before review before PR, human
-gates, a two-strike rule for failing workers, `stage: a → b` lines in every report, and a fixed
-final-report shape. The full text is in [`skills/factory/SKILL.md`](skills/factory/SKILL.md).
+![The factory: ask, conduct, build, cross-check, ship](docs/factory.png)
+
+The skill also carries the rules that keep this honest: a spec that opens with GOAL, DONE MEANS,
+NEVER and OWNER; slices with owned paths when the work splits three or more ways; verify before
+review before PR; a review gate run by a model from another family; human gates; a two-strike rule
+for failing workers; `stage: a → b` lines in every report; and a fixed final-report shape. The full text is in [`skills/factory/SKILL.md`](skills/factory/SKILL.md).
 
 ## Install
 
