@@ -1017,8 +1017,15 @@ def trailing(records: list[dict], pred) -> int:
     return n
 
 
+def start_step(policy: dict | None) -> int:
+    """The step a fresh log starts at: the policy's start_step, else its min_step, else 0."""
+    if not policy:
+        return 0
+    return policy.get("start_step", policy.get("min_step", 0))
+
+
 def derive(ramp: Ramp, policy: dict | None) -> dict:
-    st = ramp.step() or {"step": 0, "since_seq": 0}
+    st = ramp.step() or {"step": start_step(policy), "since_seq": 0}
     recs = effective_records(ramp.events(), st["since_seq"])
     out = {"step": st["step"], "since_seq": st["since_seq"], "records": len(recs),
            "clean_streak": None, "bad_streak": None, "promote_eligible": False, "demote_eligible": False}
@@ -1073,6 +1080,8 @@ def cmd_scorecard(args) -> int:
         return report_and_apply(ramp, policy, apply=False, as_json=args.json)
     with ramp:
         if sub == "init":
+            if args.step is None:
+                args.step = start_step(policy)
             if ramp.step() is not None:
                 raise FactoryError(f"{ramp.dir} is already initialised; use promote/demote to move the step")
             if policy and args.step >= len(policy["steps"]):
@@ -1081,7 +1090,7 @@ def cmd_scorecard(args) -> int:
             sys.stdout.write(f"initialised at step {args.step}\n")
             return OK
         if sub == "record":
-            ensure_started(ramp)
+            ensure_started(ramp, start_step(policy))
             rec = {"kind": "record", "task": args.task, "first_run_pass": args.first_run == "pass",
                    "findings": args.findings, "worst": args.worst, "fix_rounds": args.fix_rounds,
                    "overridden": args.overridden}
@@ -1211,7 +1220,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
     ssub = sc.add_subparsers(dest="sc_cmd", required=True, parser_class=Parser)
     si = ssub.add_parser("init", help="start the log at a step")
-    si.add_argument("--step", type=int_arg, default=0)
+    si.add_argument("--step", type=int_arg, default=None, help="default: the policy's start_step, else min_step, else 0")
     sr = ssub.add_parser("record", help="append one finished task")
     sr.add_argument("--task", required=True)
     sr.add_argument("--first-run", required=True, choices=["pass", "fail"], help="did the task's checks pass on the first run")

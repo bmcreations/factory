@@ -16,6 +16,7 @@
       "uniqueItems": true,
       "items": {"type": "string", "minLength": 1}
     },
+    "start_step": {"description": "The step a fresh log starts at. Default min_step, else 0.", "type": "integer", "minimum": 0},
     "min_step": {"description": "The lowest step a demotion can reach. Default 0.", "type": "integer", "minimum": 0},
     "promote": {
       "description": "Omit to never promote.",

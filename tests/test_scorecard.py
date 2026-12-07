@@ -234,3 +234,28 @@ class Rejections(Card):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartStep(Card):
+    """A policy's start_step (else min_step) decides where a fresh log starts."""
+
+    def policy(self, **over):
+        d = yaml.safe_load(POLICY.read_text())
+        d.update(over)
+        p = Path(self._dir.name) / "p.yml"
+        p.write_text(yaml.safe_dump(d))
+        return p
+
+    def test_status_before_any_state_uses_start_step(self):
+        self.assertEqual(self.status(policy=self.policy(start_step=2))["step"], 2)
+
+    def test_min_step_is_the_default_start(self):
+        self.assertEqual(self.status(policy=self.policy(min_step=1))["step"], 1)
+
+    def test_record_and_init_start_at_it(self):
+        pol = self.policy(start_step=1)
+        self.assertEqual(self.rec("t1", policy=pol)[0], 0)
+        self.assertEqual(self.status(policy=pol)["step"], 1)
+        self.state = Path(self._dir.name) / "state2"
+        self.assertEqual(self.sc("init", policy=pol)[0], 0)
+        self.assertEqual(self.status(policy=pol)["step"], 1)

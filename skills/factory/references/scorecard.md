@@ -32,7 +32,7 @@ factory scorecard ... promote [--approved-by NAME]
 factory scorecard ... demote  [--approved-by NAME]
 ```
 
-- `record` starts the log at step 0 when none exists, refuses a task id that is already recorded
+- `record` starts the log at the policy's `start_step` (default `min_step`, else 0) when none exists, refuses a task id that is already recorded
   (amend it instead), and refuses `--findings 0` with a worst severity, or the reverse.
 - `amend` takes `first_run_pass`, `findings`, `worst`, `fix_rounds`, `overridden` or `note`.
 - Without `--policy`, `status` shows counters only and `promote`/`demote` exit 2.
@@ -48,6 +48,7 @@ Schema: `schema/ramp-policy.v1.schema.json`.
 version: 1
 steps: [first, second, third]   # names, in order; a step's number is its index
 min_step: 0                     # the floor for demotion
+# start_step: 0                 # where a fresh log starts; default min_step
 promote:                        # omit to never promote
   streak: 5                     # consecutive clean records
   fix_rounds: 0                 # clean: at most this many fix rounds
