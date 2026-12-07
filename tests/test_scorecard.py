@@ -65,7 +65,7 @@ class Counters(Card):
 
     def test_override_can_be_allowed_by_policy(self):
         pol = Path(self._dir.name) / "p.yml"
-        pol.write_text(POLICY.read_text().replace("worst_at_most: nit", "worst_at_most: nit, override_breaks_streak: false"))
+        pol.write_text(POLICY.read_text().replace("override_breaks_streak: true", "override_breaks_streak: false"))
         self.rec("t1", policy=pol)
         self.rec("t2", 0, "pass", 0, "none", "--overridden", policy=pol)
         self.assertEqual(self.status(pol)["clean_streak"], 2)
@@ -139,7 +139,7 @@ class Transitions(Card):
 
     def test_demote_waiting_for_a_human(self):
         pol = Path(self._dir.name) / "p.yml"
-        pol.write_text(POLICY.read_text().replace("fix_rounds_at_least: 1}", "fix_rounds_at_least: 1, needs_human: true}"))
+        pol.write_text(POLICY.read_text().replace("fix_rounds_at_least: 1, needs_human: false}", "fix_rounds_at_least: 1, needs_human: true}"))
         self.sc("init", "--step", "2", policy=pol)
         self.rec("t1", fix=1, policy=pol)
         self.rec("t2", fix=1, policy=pol)
@@ -207,6 +207,14 @@ class Rejections(Card):
         code, _, err = self.sc("status", policy=pol)
         self.assertEqual(code, 2)
         self.assertIn("not a valid ramp policy", err)
+
+    def test_policy_must_state_every_threshold_and_who_approves(self):
+        pol = Path(self._dir.name) / "p.yml"
+        pol.write_text("version: 1\nsteps: [a, b]\npromote: {streak: 2}\ndemote: {streak: 1, fix_rounds_at_least: 1}\n")
+        code, _, err = self.sc("status", policy=pol)
+        self.assertEqual(code, 2)
+        self.assertIn("needs_human", err)
+        self.assertIn("worst_at_most", err)
 
     def test_unsupported_policy_version(self):
         pol = Path(self._dir.name) / "p.yml"

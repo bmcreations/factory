@@ -519,9 +519,9 @@ def cmd_render(args) -> int:
 # -- extraction from a hand-written doc --------------------------------------
 
 
-def _section(lines: list[str], heading: str) -> tuple[int, list[str]]:
+def _section(lines: list[str], *headings: str) -> tuple[int, list[str]]:
     for i, line in enumerate(lines):
-        if line.strip() == heading:
+        if line.strip() in headings:
             j = i + 1
             while j < len(lines) and not lines[j].startswith("## "):
                 j += 1
@@ -564,7 +564,7 @@ def _compare(label: str, doc: str, doc_items: list[tuple[str, int]], yml_items: 
 
 def outside_checks(doc: str, lines: list[str], data: dict, out: list[str]) -> bool:
     ok = True
-    start, body = _section(lines, "## Human checkpoints")
+    start, body = _section(lines, "## Human checkpoints", "## Human gates")
     bullets = [b for b in body if b.startswith("- ")]
     if len(bullets) == len(data["gates"]):
         out.append(f"gates: ok ({len(bullets)})")
@@ -920,10 +920,10 @@ def effective_records(events: list[dict], since_seq: int = 0) -> list[dict]:
 
 def is_clean(rec: dict, promote: dict) -> bool:
     return (
-        bool(rec["first_run_pass"])
-        and rec["fix_rounds"] <= promote.get("fix_rounds", 0)
-        and SEVERITIES.index(rec["worst"]) <= SEVERITIES.index(promote.get("worst_at_most", "none"))
-        and not (rec["overridden"] and promote.get("override_breaks_streak", True))
+        (rec["first_run_pass"] or not promote["first_run_pass"])
+        and rec["fix_rounds"] <= promote["fix_rounds"]
+        and SEVERITIES.index(rec["worst"]) <= SEVERITIES.index(promote["worst_at_most"])
+        and not (rec["overridden"] and promote["override_breaks_streak"])
     )
 
 
@@ -1058,7 +1058,7 @@ def cmd_scorecard(args) -> int:
                 raise FactoryError(f"the policy has no {sub} rule")
             if not state[f"{sub}_eligible"]:
                 raise FactoryError(f"not eligible to {sub}: see `scorecard status`", FINDINGS)
-            needs = rule.get("needs_human", sub == "promote")
+            needs = rule["needs_human"]
             if needs and not args.approved_by:
                 raise FactoryError(f"the policy says {sub} needs a human: pass --approved-by NAME", FINDINGS)
             change_step(ramp, policy, state["step"] + (1 if sub == "promote" else -1), f"{sub} (policy)", args.approved_by or "factory")
@@ -1070,7 +1070,7 @@ def cmd_scorecard(args) -> int:
 
 def report_and_apply(ramp: Ramp, policy: dict | None, apply: bool, as_json: bool = False) -> int:
     state = derive(ramp, policy)
-    if apply and policy and state["demote_eligible"] and not policy["demote"].get("needs_human", False):
+    if apply and policy and state["demote_eligible"] and not policy["demote"]["needs_human"]:
         change_step(ramp, policy, state["step"] - 1, "demote (policy)", "factory")
         state = derive(ramp, policy)
     if as_json:

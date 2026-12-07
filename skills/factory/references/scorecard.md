@@ -38,7 +38,7 @@ factory scorecard ... demote  [--approved-by NAME]
 - Without `--policy`, `status` shows counters only and `promote`/`demote` exit 2.
 - `promote` and `demote` exit 1 when the record does not allow the move, or when the policy
   requires a human and `--approved-by` is missing.
-- After each `record`, a demotion the policy allows without a human is applied.
+- After each `record`, a demotion is applied when the policy sets `demote.needs_human: false`.
 
 ## Policy
 
@@ -52,7 +52,8 @@ promote:                        # omit to never promote
   streak: 5                     # consecutive clean records
   fix_rounds: 0                 # clean: at most this many fix rounds
   worst_at_most: nit            # clean: worst finding no worse than this
-  override_breaks_streak: true  # clean: not overridden
+  override_breaks_streak: true  # clean: an overridden record is not clean
+  first_run_pass: true          # clean: the checks passed on the first run
   needs_human: true             # promotion needs --approved-by
 demote:                         # omit to never demote
   streak: 2                     # consecutive bad records
@@ -60,6 +61,6 @@ demote:                         # omit to never demote
   needs_human: false            # applies on record
 ```
 
-A record is clean when its checks passed on the first run, and its fix rounds, worst severity and
-override flag meet the `promote` limits. The numbers above are an example of the shape, not a
-recommendation.
+Every key under `promote` and `demote` is required: the tool has no default for a threshold or for
+who approves a move. A record is clean when it meets all four `promote` conditions. The numbers
+above show the shape, not a recommendation.

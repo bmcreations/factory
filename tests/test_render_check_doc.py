@@ -121,6 +121,12 @@ class CheckDoc(Tmp):
         self.assertEqual(code, 1)
         self.assertIn("use --unmarked", err)
 
+    def test_human_gates_heading_is_read_like_human_checkpoints(self):
+        text = strip_markers(GOLDEN).replace("## Human checkpoints", "## Human gates")
+        code, out, _ = run("check-doc", self.doc(text), "--config", CONFIG, "--unmarked")
+        self.assertEqual(code, 0, out)
+        self.assertIn("gates: ok (2)", out)
+
     def test_unmarked_doc_that_matches_passes(self):
         code, out, _ = run("check-doc", self.doc(strip_markers(GOLDEN)), "--config", CONFIG, "--unmarked")
         self.assertEqual(code, 0)

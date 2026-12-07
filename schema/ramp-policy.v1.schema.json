@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.invalid/factory/ramp-policy.v1.schema.json",
+  "$id": "https://github.com/bmcreations/factory/schema/ramp-policy.v1.schema.json",
   "title": "factory ramp policy, version 1",
   "description": "Thresholds for `factory scorecard`. The tool ships no policy: a project supplies this file with --policy.",
   "type": "object",
@@ -20,25 +20,26 @@
     "promote": {
       "description": "Omit to never promote.",
       "type": "object",
-      "required": ["streak"],
+      "required": ["streak", "fix_rounds", "worst_at_most", "override_breaks_streak", "first_run_pass", "needs_human"],
       "additionalProperties": false,
       "properties": {
         "streak": {"description": "Consecutive clean records needed.", "type": "integer", "minimum": 1},
-        "fix_rounds": {"description": "A clean record has at most this many fix rounds. Default 0.", "type": "integer", "minimum": 0},
-        "worst_at_most": {"description": "A clean record's worst finding is at most this severity. Default none.", "enum": ["none", "nit", "minor", "major", "blocker"]},
-        "override_breaks_streak": {"description": "An overridden record is not clean. Default true.", "type": "boolean"},
-        "needs_human": {"description": "Promotion needs `promote --approved-by NAME`. Default true.", "type": "boolean"}
+        "fix_rounds": {"description": "A clean record has at most this many fix rounds.", "type": "integer", "minimum": 0},
+        "worst_at_most": {"description": "A clean record's worst finding is at most this severity.", "enum": ["none", "nit", "minor", "major", "blocker"]},
+        "override_breaks_streak": {"description": "When true, an overridden record is not clean.", "type": "boolean"},
+        "first_run_pass": {"description": "When true, a clean record passed its checks on the first run.", "type": "boolean"},
+        "needs_human": {"description": "When true, promotion needs `promote --approved-by NAME`.", "type": "boolean"}
       }
     },
     "demote": {
       "description": "Omit to never demote.",
       "type": "object",
-      "required": ["streak", "fix_rounds_at_least"],
+      "required": ["streak", "fix_rounds_at_least", "needs_human"],
       "additionalProperties": false,
       "properties": {
         "streak": {"description": "Consecutive bad records needed.", "type": "integer", "minimum": 1},
         "fix_rounds_at_least": {"description": "A bad record has at least this many fix rounds.", "type": "integer", "minimum": 1},
-        "needs_human": {"description": "Demotion waits for `demote --approved-by NAME` instead of applying on record. Default false.", "type": "boolean"}
+        "needs_human": {"description": "When true, demotion waits for `demote --approved-by NAME`; when false it applies on record.", "type": "boolean"}
       }
     }
   }
