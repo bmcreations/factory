@@ -82,8 +82,8 @@ bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|status
 | Command | Does |
 |---|---|
 | `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, and a skip rule that never applies warns. |
-| `render` | Rewrites the blocks between `<!-- factory:ID -->` markers in a doc (`gates` and `loops` among them), or prints a diff of what differs. Without DOC it uses `render.doc`. |
-| `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. Without DOC it uses `render.doc`. |
+| `render` | Rewrites the blocks between `<!-- factory:ID -->` markers in a doc (`gates` and `loops` among them), or prints a diff of what differs. Without DOC it uses `render.doc`, resolved against the current directory. |
+| `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. Without DOC it uses `render.doc`, resolved against the current directory. |
 | `plan` | Prints the stage lines, `loop:` lines, gates and per-platform tasks an ask would take, and can write a board task file. |
 | `migrate` | Converts a version 1 file to version 2 and prints it; `--write` replaces the file, `--check` exits 1 while it is still version 1 or does not validate. Refuses, and leaves the file alone, when the input does not validate, when the result would not validate or would hold different content, and on a layout it does not edit (a flow-style gates list or gate, a gate whose dash sits on its own line or whose first two keys are both dropped, a key from a merge key); the message names the layout. |
 | `scorecard` | Keeps an append-only log of finished tasks and derives streaks from it. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |

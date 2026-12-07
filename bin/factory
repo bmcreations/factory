@@ -1592,14 +1592,14 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--strict", action="store_true", help="treat warnings as findings")
 
     r = sub.add_parser("render", help="rewrite or check the blocks between <!-- factory:ID --> markers")
-    r.add_argument("doc", nargs="?", help="the markdown doc holding the markers (default: render.doc)")
+    r.add_argument("doc", nargs="?", help="the markdown doc holding the markers (default: render.doc, relative to the current directory)")
     r.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
     mode = r.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="rewrite blocks that differ")
     mode.add_argument("--check", action="store_true", help="print a diff and exit 1 when a block differs")
 
     c = sub.add_parser("check-doc", help="check a doc against factory.yml")
-    c.add_argument("doc", nargs="?", help="the markdown doc (default: render.doc)")
+    c.add_argument("doc", nargs="?", help="the markdown doc (default: render.doc, relative to the current directory)")
     c.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
     c.add_argument("--unmarked", action="store_true", help="compare a doc that has no markers yet: stage, ask, trigger and skip names, gate count, hotspot names")
 

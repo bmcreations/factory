@@ -21,7 +21,7 @@ Three layers keep the thread the user talks to quiet while the work runs.
    - T3 Code: `delegate_task`; workers are children of the orchestrator.
    - Plain Claude Code: the `Agent` tool.
 4. Pin the definition. The orchestrator's first action: fetch the default branch of the repo that holds `factory.yml` and label the run's root task `definition=<owner/name>@<full sha>` with that commit. Set the label only when the root has none, so a re-entry never moves the pin. Never pin the worktree's copy: a branch edit to `factory.yml` reaches a run only after it merges.
-5. Read the pinned copy. Every later `factory plan`, and any re-entry after a wake-up, reads `git show <sha>:<path>`, where `<path>` is where step 1 found the file. If `factory validate` fails on that copy, stop and report; do not fall back to another commit.
+5. Read the pinned copy. Write `git show <sha>:<path>` to a temp file, where `<path>` is where step 1 found the file, and pass that file to `factory validate` and to every later `factory plan --config`, including any re-entry after a wake-up (`--config` takes a regular file, not a pipe). If `factory validate` fails on that copy, stop and report; do not fall back to another commit.
 
 ## Default stages
 

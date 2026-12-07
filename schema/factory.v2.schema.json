@@ -349,7 +349,7 @@
         "doc": {
           "type": "string",
           "minLength": 1,
-          "description": "The doc that render and check-doc use when no path is given."
+          "description": "The doc that render and check-doc use when no path is given, resolved against the current directory, not the directory holding factory.yml."
         },
         "blocks": {
           "type": "array",
