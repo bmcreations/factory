@@ -9,6 +9,7 @@ Depends on PyYAML and jsonschema only.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import re
 import sys
@@ -371,6 +372,443 @@ def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, e
 
 
 # --------------------------------------------------------------------------
+# Shared helpers for commands that read a valid config
+# --------------------------------------------------------------------------
+
+
+def load_valid(path: Path) -> dict:
+    """Load a config and refuse it (exit 1) unless it validates."""
+    data = load_config(path)
+    report = Report()
+    schema_errors(data, load_schema(data.get("version", SUPPORTED_VERSIONS[-1])), report)
+    if not report.errors:
+        semantic_checks(data, report, None)
+    if report.errors:
+        for e in report.errors:
+            sys.stderr.write(f"{path}: error: {e}\n")
+        raise FactoryError(f"{path} does not validate; run `factory validate {path}`", FINDINGS)
+    return data
+
+
+def stage_map(data: dict) -> dict[str, dict]:
+    return {s["id"]: s for s in data["stages"]}
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise FactoryError(f"cannot read {path}: {exc.strerror}") from exc
+
+
+def matches(when: dict | None, facts: dict[str, bool]) -> bool:
+    return all(facts.get(k, False) == v for k, v in (when or {}).items())
+
+
+# --------------------------------------------------------------------------
+# render and check-doc
+# --------------------------------------------------------------------------
+
+BLOCK_IDS = ("stages", "asks", "triggers", "skip", "review-gate")
+OPEN_RE = re.compile(r"^<!-- factory:([a-z][a-z-]*) -->$")
+CLOSE_RE = re.compile(r"^<!-- /factory:([a-z][a-z-]*) -->$")
+
+
+def _verbatim(text: str) -> str:
+    return text.rstrip("\n")
+
+
+def _lines(items) -> list[str]:
+    joined = "\n".join(items)
+    return joined.split("\n") if joined else []
+
+
+def render_block(block: str, data: dict) -> list[str]:
+    stages = stage_map(data)
+    if block == "stages":
+        rows = ["| Stage | Does | Owner |", "|---|---|---|"]
+        rows += [f"| {s['name']} | {_verbatim(s['does'])} | {_verbatim(s['owner'])} |" for s in data["stages"]]
+        return rows
+    if block == "asks":
+        rows = ["| Ask | Goes to |", "|---|---|"]
+        for a in data["asks"]:
+            goes = a.get("goes_to_text") or stages[a["to"]]["name"]
+            rows.append(f"| {_verbatim(a['text'])} | {_verbatim(goes)} |")
+        return rows
+    if block == "triggers":
+        rows = ["| Trigger | Next stage |", "|---|---|"]
+        rows += [f"| {_verbatim(t['text'])} | {_verbatim(t['next_text'])} |" for t in data["triggers"]]
+        return rows
+    if block == "skip":
+        return _lines(f"- **{stages[r['stage']]['name']}** {_verbatim(r['text'])}" for r in data["skip"])
+    if block == "review-gate":
+        return _lines(f"- {_verbatim(c['text'])}" for c in data["checks"] if c["stage"] == "review")
+    raise FactoryError(f"unknown block {block!r}", USAGE)
+
+
+def find_blocks(lines: list[str], doc: str) -> list[tuple[str, int, int]]:
+    """Return (block id, open line index, close line index) for each marker pair."""
+    found: list[tuple[str, int, int]] = []
+    current: tuple[str, int] | None = None
+    for i, line in enumerate(lines):
+        m_open, m_close = OPEN_RE.match(line), CLOSE_RE.match(line)
+        if m_open:
+            if current:
+                raise FactoryError(f"{doc}:{i + 1}: marker {m_open.group(1)!r} opens inside {current[0]!r}", FINDINGS)
+            if m_open.group(1) not in BLOCK_IDS:
+                raise FactoryError(f"{doc}:{i + 1}: unknown block {m_open.group(1)!r}", FINDINGS)
+            if any(b[0] == m_open.group(1) for b in found):
+                raise FactoryError(f"{doc}:{i + 1}: block {m_open.group(1)!r} appears twice", FINDINGS)
+            current = (m_open.group(1), i)
+        elif m_close:
+            if not current or current[0] != m_close.group(1):
+                raise FactoryError(f"{doc}:{i + 1}: closing marker {m_close.group(1)!r} has no matching opener", FINDINGS)
+            found.append((current[0], current[1], i))
+            current = None
+    if current:
+        raise FactoryError(f"{doc}:{current[1] + 1}: block {current[0]!r} is never closed", FINDINGS)
+    return found
+
+
+def block_diffs(doc: str, text: str, data: dict) -> tuple[list[str], list[tuple[str, int, int, list[str]]]]:
+    """Compare each marked block with its rendering. Returns (diff text lines, changes)."""
+    lines = text.split("\n")
+    out: list[str] = []
+    changes = []
+    for block, start, end in find_blocks(lines, doc):
+        have = lines[start + 1:end]
+        want = render_block(block, data)
+        if have != want:
+            changes.append((block, start, end, want))
+            out.append(f"block {block}: differs from factory.yml")
+            out += list(
+                difflib.unified_diff(have, want, f"{doc} (block {block})", "rendered from factory.yml", lineterm="")
+            )
+    return out, changes
+
+
+def cmd_render(args) -> int:
+    doc = Path(args.doc)
+    data = load_valid(resolve_config(args.config))
+    text = read_text(doc)
+    lines = text.split("\n")
+    if not find_blocks(lines, args.doc):
+        sys.stderr.write(f"factory: {args.doc} has no <!-- factory:ID --> markers\n")
+        return FINDINGS
+    diff, changes = block_diffs(args.doc, text, data)
+    if args.check:
+        if diff:
+            sys.stdout.write("\n".join(diff) + "\n")
+            return FINDINGS
+        print(f"{args.doc}: marked blocks match factory.yml")
+        return OK
+    # --write: replace from the bottom up so earlier indexes stay valid
+    for block, start, end, want in sorted(changes, key=lambda c: -c[1]):
+        lines[start + 1:end] = want
+    if changes:
+        doc.write_text("\n".join(lines), encoding="utf-8")
+        print(f"{args.doc}: rewrote {len(changes)} block(s): {', '.join(c[0] for c in sorted(changes, key=lambda c: c[1]))}")
+    else:
+        print(f"{args.doc}: unchanged")
+    return OK
+
+
+# -- extraction from a hand-written doc --------------------------------------
+
+
+def _section(lines: list[str], heading: str) -> tuple[int, list[str]]:
+    for i, line in enumerate(lines):
+        if line.strip() == heading:
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            return i + 1, lines[i + 1:j]
+    return 0, []
+
+
+def _first_cells(lines: list[str], start: int, header: str) -> list[tuple[str, int]]:
+    """First column of the first table whose header's first cell is `header`."""
+    i = 0
+    while i < len(lines):
+        row = lines[i].strip()
+        if row.startswith("|") and row[1:].split("|", 1)[0].strip() == header:
+            cells = []
+            j = i + 2  # skip the separator row
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                cells.append((lines[j].strip()[1:].split("|", 1)[0].strip(), start + j + 1))
+                j += 1
+            return cells
+        i += 1
+    return []
+
+
+def _compare(label: str, doc: str, doc_items: list[tuple[str, int]], yml_items: list[str], noun: str, out: list[str]) -> bool:
+    names = [n for n, _ in doc_items]
+    if names == yml_items:
+        out.append(f"{label}: ok ({len(names)})")
+        return True
+    out.append(f"{label}: {doc} {len(names)}, factory.yml {len(yml_items)}")
+    for name, line in doc_items:
+        if name not in yml_items:
+            out.append(f"- {name}  {doc}:{line}, missing from factory.yml")
+    for name in yml_items:
+        if name not in names:
+            out.append(f"- {name}  factory.yml, missing from {doc}")
+    if sorted(names) == sorted(yml_items):
+        out.append(f"- {noun} are the same but in a different order")
+    return False
+
+
+def outside_checks(doc: str, lines: list[str], data: dict, out: list[str]) -> bool:
+    ok = True
+    start, body = _section(lines, "## Human checkpoints")
+    bullets = [b for b in body if b.startswith("- ")]
+    if len(bullets) == len(data["gates"]):
+        out.append(f"gates: ok ({len(bullets)})")
+    else:
+        ok = False
+        out.append(f"gates: {doc} {len(bullets)} bullets, factory.yml {len(data['gates'])} gates")
+    hotspots = data.get("hotspots") or []
+    paragraph = ""
+    for i, line in enumerate(lines):
+        if line.startswith("**Hotspots**"):
+            j = i
+            while j < len(lines) and lines[j].strip():
+                j += 1
+            paragraph = " ".join(" ".join(lines[i:j]).split())
+            break
+    missing = [h["name"] for h in hotspots if " ".join(h["name"].split()) not in paragraph]
+    if not paragraph and hotspots:
+        ok = False
+        out.append("hotspots: no **Hotspots** paragraph found")
+    elif missing:
+        ok = False
+        out += [f'hotspots: "{m}" not found in the Hotspots paragraph' for m in missing]
+    else:
+        out.append(f"hotspots: ok ({len(hotspots)})")
+    return ok
+
+
+def cmd_check_doc(args) -> int:
+    data = load_valid(resolve_config(args.config))
+    text = read_text(Path(args.doc))
+    lines = text.split("\n")
+    out: list[str] = []
+    ok = True
+    if args.unmarked:
+        stages = stage_map(data)
+        s_start, s_body = _section(lines, "## Stages")
+        ok &= _compare("stages", args.doc, _first_cells(s_body, s_start, "Stage"), [s["name"] for s in data["stages"]], "stages", out)
+        ok &= _compare("asks", args.doc, _first_cells(lines, 0, "Ask"), [a["text"].strip() for a in data["asks"]], "asks", out)
+        ok &= _compare("triggers", args.doc, _first_cells(lines, 0, "Trigger"), [t["text"].strip() for t in data["triggers"]], "triggers", out)
+        k_start, k_body = _section(lines, "## Skip rules")
+        skip_names = [
+            (m.group(1), k_start + i + 1)
+            for i, l in enumerate(k_body)
+            if (m := re.match(r"^- \*\*(.+?)\*\*", l))
+        ]
+        ok &= _compare("skip", args.doc, skip_names, [stages[r["stage"]]["name"] for r in data["skip"]], "skip rules", out)
+    else:
+        if not find_blocks(lines, args.doc):
+            sys.stderr.write(f"factory: {args.doc} has no <!-- factory:ID --> markers; use --unmarked to check a doc before adding them\n")
+            return FINDINGS
+        diff, _ = block_diffs(args.doc, text, data)
+        if diff:
+            ok = False
+            out += diff
+        else:
+            out.append("blocks: ok")
+    ok &= outside_checks(args.doc, lines, data, out)
+    sys.stdout.write("\n".join(out) + "\n")
+    return OK if ok else FINDINGS
+
+
+# --------------------------------------------------------------------------
+# plan
+# --------------------------------------------------------------------------
+
+
+def resolve_role(stages: dict[str, dict], sid: str) -> str:
+    role = stages[sid]["role"]
+    while isinstance(role, dict):
+        role = stages[role["inherit"]]["role"]
+    return role
+
+
+def declared_facts(data: dict) -> dict[str, bool]:
+    out = {}
+    for name, spec in data["facts"].items():
+        out[name] = spec.get("default", False) if isinstance(spec, dict) else False
+    return out
+
+
+def parse_facts(data: dict, raw: list[str]) -> dict[str, bool]:
+    facts = declared_facts(data)
+    for item in raw or []:
+        name, sep, value = item.partition("=")
+        if not sep or value not in ("true", "false"):
+            raise FactoryError(f"--fact expects name=true or name=false, got {item!r}")
+        if name not in data["facts"]:
+            raise FactoryError(f"--fact {name}: not declared under facts ({', '.join(data['facts']) or 'none'})")
+        facts[name] = value == "true"
+    return facts
+
+
+def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[str]) -> dict:
+    stages = stage_map(data)
+    order = {s["id"]: i for i, s in enumerate(data["stages"])}
+    asks = {a["id"]: a for a in data["asks"]}
+    if ask_id not in asks:
+        raise FactoryError(f"--ask {ask_id}: unknown ask ({', '.join(asks)})")
+    seed = asks[ask_id]["to"]
+    fired = set()
+    included = {seed}
+    changed = True
+    while changed:
+        changed = False
+        for sid in list(included):
+            for n in stages[sid].get("next", []) or []:
+                if n not in included:
+                    included.add(n)
+                    changed = True
+        if any(stages[s].get("produces_diff") for s in included):
+            for i, t in enumerate(data["triggers"]):
+                if i not in fired and matches(t["when"], facts):
+                    fired.add(i)
+                    for n in t["then"]:
+                        if n not in included:
+                            included.add(n)
+                    changed = True
+    included.discard("start")
+
+    skipped: dict[str, str] = {}
+    for rule in data["skip"]:
+        sid = rule["stage"]
+        if sid in included and sid != seed and "when" in rule and matches(rule["when"], facts):
+            skipped.setdefault(sid, rule["reason"])
+
+    # seed first, then the rest ordered by needs with document order as the tiebreak
+    rest = sorted(included - {seed}, key=order.get)
+    seq = [seed]
+    while rest:
+        for sid in rest:
+            if not (set(stages[sid].get("needs") or []) & set(rest)):
+                seq.append(sid)
+                rest.remove(sid)
+                break
+        else:  # pragma: no cover - cycles are rejected by validate
+            seq += rest
+            break
+    if "start" in stages:
+        seq.insert(0, "start")
+
+    kept = [s for s in seq if s not in skipped]
+    notes: dict[str, list[str]] = {}
+    last_kept = None
+    for sid in seq:
+        if sid in skipped:
+            notes.setdefault(last_kept, []).append(f"{stages[sid]['name']} skipped: {skipped[sid]}")
+        else:
+            last_kept = sid
+    lines = []
+    for i, sid in enumerate(kept[:-1]):
+        note = f" ({'; '.join(notes[sid])})" if sid in notes else ""
+        lines.append(f"stage: {stages[sid]['name']} → {stages[kept[i + 1]]['name']}{note}")
+    if kept[-1] in notes:
+        lines.append(f"stage: {stages[kept[-1]]['name']} ({'; '.join(notes[kept[-1]])})")
+
+    gates = []
+    for g in data["gates"]:
+        if g["stage"] in kept and matches(g.get("when"), facts):
+            name = stages[g["stage"]]["name"]
+            when = {"before": f"before {name}", "after": f"after {name}", "on-finding": f"on finding in {name}"}[g["at"]]
+            gates.append(f"{g['id']} ({when})")
+
+    tasks = []
+    explicit, per_platform, once = [], [], []
+    for sid in kept:
+        s = stages[sid]
+        if sid == "start" or s.get("plan_task") is False:
+            continue
+        if s.get("per_platform") and platforms:
+            if s.get("role_variants"):
+                explicit.append(sid)
+            else:
+                per_platform.append(sid)
+        else:
+            once.append(sid)
+    texts = []
+    for sid in explicit:
+        s = stages[sid]
+        for i, p in enumerate(platforms):
+            role = resolve_role(stages, sid)
+            if i > 0 and s["role_variants"].get("port"):
+                role = s["role_variants"]["port"]
+            texts.append(f"{sid} {p} {role}")
+    if per_platform:
+        scope = "per platform" if len(platforms) > 1 else f"on {platforms[0]}"
+        texts.append(f"{', '.join(per_platform)} {scope}")
+    if once:
+        texts.append(f"{', '.join(once)} once")
+
+    # board tasks: one per stage, per platform where the stage is per-platform
+    keys: dict[str, list[str]] = {}
+    for sid in explicit + per_platform:
+        keys[sid] = [f"{sid}-{p}" for p in platforms]
+    for sid in once:
+        keys[sid] = [sid]
+    board = []
+    for sid in kept:
+        if sid not in keys:
+            continue
+        s = stages[sid]
+        for i, key in enumerate(keys[sid]):
+            platform = platforms[i] if sid in explicit + per_platform else None
+            role = resolve_role(stages, sid)
+            if platform and i > 0 and (s.get("role_variants") or {}).get("port"):
+                role = s["role_variants"]["port"]
+            needs = []
+            for n in s.get("needs") or []:
+                if n in keys:
+                    needs += [k for k in keys[n] if platform is None or len(keys[n]) == 1 or k.endswith(f"-{platform}")]
+            labels = {"step": sid, "slice": "none", "role": role}
+            if platform:
+                labels["platform"] = platform
+            board.append({
+                "key": key,
+                "text": f"{s['name']}" + (f" ({platform})" if platform else ""),
+                "labels": labels,
+                "needs": needs,
+            })
+    return {"stage_lines": lines, "gates": gates, "tasks": texts, "board": board}
+
+
+def cmd_plan(args) -> int:
+    data = load_valid(resolve_config(args.config))
+    facts = parse_facts(data, args.fact)
+    platforms = [p for p in (args.platforms or "").split(",") if p]
+    known = (data.get("platforms") or {}).get("order")
+    if known:
+        bad = [p for p in platforms if p not in known]
+        if bad:
+            raise FactoryError(f"--platforms {','.join(bad)}: not in platforms.order ({', '.join(known)})")
+        platforms.sort(key=known.index)
+    plan = build_plan(data, args.ask, facts, platforms)
+    out = list(plan["stage_lines"])
+    if plan["gates"]:
+        out.append("gates: " + ", ".join(plan["gates"]))
+    if plan["tasks"]:
+        out.append("tasks: " + "; ".join(plan["tasks"]))
+    sys.stdout.write("\n".join(out) + "\n")
+    if args.board_file:
+        try:
+            Path(args.board_file).write_text(json.dumps(plan["board"], indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {args.board_file}: {exc.strerror}") from exc
+    return OK
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -390,6 +828,25 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml)")
     v.add_argument("--root", help="repo root; checks that hotspot vector files exist under it")
     v.add_argument("--strict", action="store_true", help="treat warnings as findings")
+
+    r = sub.add_parser("render", help="rewrite or check the blocks between <!-- factory:ID --> markers")
+    r.add_argument("doc", help="the markdown doc holding the markers")
+    r.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    mode = r.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--write", action="store_true", help="rewrite blocks that differ")
+    mode.add_argument("--check", action="store_true", help="print a diff and exit 1 when a block differs")
+
+    c = sub.add_parser("check-doc", help="check a doc against factory.yml")
+    c.add_argument("doc", help="the markdown doc")
+    c.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    c.add_argument("--unmarked", action="store_true", help="compare a doc that has no markers yet: stage, ask, trigger and skip names, gate count, hotspot names")
+
+    pl = sub.add_parser("plan", help="print the stage lines a task would take, without writing to a board")
+    pl.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    pl.add_argument("--ask", required=True, help="an ask id from factory.yml")
+    pl.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="decide a fact; repeatable")
+    pl.add_argument("--platforms", help="comma-separated platforms the task touches")
+    pl.add_argument("--board-file", metavar="OUT.json", help="write a `vercel board tasks create --file` payload")
     return p
 
 
@@ -402,6 +859,12 @@ def main(argv: list[str] | None = None) -> int:
                 Path(args.root) if args.root else None,
                 args.strict,
             )
+        if args.cmd == "render":
+            return cmd_render(args)
+        if args.cmd == "check-doc":
+            return cmd_check_doc(args)
+        if args.cmd == "plan":
+            return cmd_plan(args)
     except FactoryError as exc:
         sys.stderr.write(f"factory: {exc}\n")
         return exc.code
