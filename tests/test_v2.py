@@ -123,16 +123,26 @@ class StricterChecks(Tmp):
         code, _, err = self.validate(lambda d: d["checks"][0].update(params={"tail_lines": 20, "x-note": "kept"}))
         self.assertEqual(code, 0, err)
 
-    def test_platform_keys_must_be_declared(self):
+    @staticmethod
+    def platforms(seams, paths):
         def mutate(d):
             d["repos"][0]["platform"] = "alpha"
             d["platforms"] = {"order": ["alpha"]}
-            d["slices"]["seams"] = {"beta": ["screens"]}
-            d["hotspots"] = [{"id": "h", "name": "H", "paths": {"beta": ["b/**"]}, "vectors": ["h.json"]}]
-        code, _, err = self.validate(mutate)
+            d["slices"]["seams"] = {seams: ["screens"]}
+            d["hotspots"] = [{"id": "h", "name": "H", "paths": {paths: ["b/**"]}, "vectors": ["h.json"]}]
+        return mutate
+
+    def test_a_seam_platform_must_be_declared(self):
+        code, _, err = self.validate(self.platforms(seams="beta", paths="alpha"))
         self.assertEqual(code, 1)
-        self.assertIn("slices.seams: [platform] 'beta' is not in platforms.order", err)
-        self.assertIn("hotspots[0].paths: [platform] 'beta' is not in platforms.order", err)
+        self.assertIn("error: slices.seams: [platform] 'beta' is not in platforms.order", err)
+        self.assertEqual(err.count(": error: "), 1)
+
+    def test_a_hotspot_path_platform_must_be_declared(self):
+        code, _, err = self.validate(self.platforms(seams="alpha", paths="beta"))
+        self.assertEqual(code, 1)
+        self.assertIn("error: hotspots[0].paths: [platform] 'beta' is not in platforms.order", err)
+        self.assertEqual(err.count(": error: "), 1)
 
     def test_x_keys_are_not_platforms(self):
         def mutate(d):
@@ -162,6 +172,14 @@ class StricterChecks(Tmp):
         self.assertIn("skip[1]: never applies: 'spec' is reached only as an ask's entry", err)
         code, _, err = self.validate(lambda d: d["skip"].append(rule), V1_DEFAULT)
         self.assertNotIn("never applies", err)
+
+    def test_a_never_or_optional_skip_on_an_entry_only_stage_does_not_warn(self):
+        for key in ("never", "optional"):
+            with self.subTest(key=key):
+                rule = {"stage": "spec", "text": "is skipped.", key: True}
+                code, _, err = run("validate", "--strict", self.config(lambda d: d["skip"].append(rule)))
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("never applies", err)
 
 
 class VersionOneUnchanged(Tmp):
