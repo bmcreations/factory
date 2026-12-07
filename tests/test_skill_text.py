@@ -22,6 +22,19 @@ class SkillText(unittest.TestCase):
         for phrase in ("three or more", "last 20 lines", "fails the same task twice", "Below three pieces"):
             self.assertNotIn(phrase, skill)
 
+    def test_gate_wake_up_lines_and_the_pin_source(self):
+        skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
+        for line in (
+            "`definition: unchecked (no pin)`",
+            "`definition: same as <sha7>`",
+            "`definition: changed since <sha7> (default branch is at <tip7>)`",
+            "`definition: unchecked (<reason>)`",
+        ):
+            self.assertIn(line, skill)
+        self.assertIn("the commit is the output of `git rev-parse FETCH_HEAD`", skill)
+        self.assertIn("read the label back from the root and use the sha it holds for every later step", skill)
+        self.assertIn("Start from the root's `definition` label", skill)
+
 
 if __name__ == "__main__":
     unittest.main()
