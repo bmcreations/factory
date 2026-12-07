@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Use when a task has several stages or needs more than one worker (spec, implement, verify, review, open PR), when asked to run work through a pipeline or orchestrator, or when a project has a docs/pipeline.md stage table to follow.
+description: Use when a task has several stages or needs more than one worker (spec, implement, verify, review, open PR), when asked to run work through a pipeline or orchestrator, or when a project has a factory.yml or docs/pipeline.md to follow.
 ---
 
 # Factory
@@ -15,7 +15,7 @@ Three layers keep the thread the user talks to quiet while the work runs.
 
 ## Start
 
-1. Read the project's stage table: `docs/pipeline.md` (see `references/stages-template.md`). If there is none, use the default stages below.
+1. Read the project's `factory.yml` (repo root, then `docs/`). It holds the stages, asks, triggers, skip rules, gates, review checks, roles and limits. Without one, read `docs/pipeline.md` (see `references/stages-template.md`); without that, use `references/factory.default.yml`. When `bin/factory` is available, `factory validate` checks the file and `factory plan --ask <id>` prints the stage lines for a task.
 2. A task that needs one stage and one worker runs inline; skip the orchestrator.
 3. Otherwise start one orchestrator. Its brief holds: the task, the acceptance checks, the main thread ID, the stage table, and "you may start workers".
    - T3 Code: `delegate_task`; workers are children of the orchestrator.
@@ -23,21 +23,21 @@ Three layers keep the thread the user talks to quiet while the work runs.
 
 ## Default stages
 
-start → spec → implement → verify → review → open PR → land → finalize spec.
-A project's `docs/pipeline.md` replaces or extends this list. A stage runs only when its trigger fires; a skipped stage names its skip rule.
+`references/factory.default.yml` lists them: start → spec → implement → verify → review → open PR → land → finalize spec. A project's `factory.yml` replaces or extends the list. A stage runs only when its trigger fires; a skipped stage names its skip rule.
 
 ## Rules
 
 - **Spec first.** Write the frozen spec before dispatch, and inline it in every worker brief with the file pointers research already found. A worker should not search again.
 - **Four lines open the spec.** `GOAL` (the outcome), `DONE MEANS` (the observable result that ends the task), `NEVER` (what no worker may do here) and `OWNER` (who approves and merges). Write them before anything else; every review is judged against them.
-- **Slices when the work splits.** When the spec has three or more pieces that can be built independently, split the implementation into slices: slice 0 writes the shared interfaces with stub bodies, then each slice gets its own worktree, the paths it owns, its model and its check. Slices merge into one feature branch. Below three pieces, one worker is cheaper.
+- **Slices when the work splits** [`slices`]. When the spec has three or more pieces that can be built independently, split the implementation into slices: slice 0 writes the shared interfaces with stub bodies, then each slice gets its own worktree, the paths it owns, its model and its check. Slices merge into one feature branch. Below three pieces, one worker is cheaper.
 - **Briefs name the check.** Each implementation brief gives the acceptance check: entry point, setup, action, expected result, what would fail.
 - **Verify before review before PR.** Run the checks on the branch, then review, then open the PR. A failed check keeps its stage open; rerun after the fix.
-- **Review gate.** A review passes when the tests pass with the last 20 lines of the run pasted in, the build is clean, a UI change was exercised on a running app, the diff stays inside the owned paths, and nothing breaks `NEVER`. The reviewer comes from a different model family than the implementer. A failed gate goes back to the same worker with the exact fixes; a finding that changes scope goes to the user with two or three options.
-- **Human gates.** Wake the main session only for: spec approval, a real money or irreversible action, a risky-diff finding, and the final report. The project lists its own gates.
-- **Two strikes.** A worker that fails the same task twice gets no third try. It hands back what it tried and what failed. The orchestrator re-scopes once (narrower brief, missing pointer, split, or next tier up). If the re-scoped task fails twice, stop and wake the main session.
-- **Stage lines.** Each agent reports `stage: <from> → <to>`, with the skip rule in brackets when a stage is skipped. The orchestrator copies them into its final report.
-- **Cheapest worker that can do it.** Pick the model per task from the device's roster, if it has one (see `references/roster-template.md`).
+- **Review gate** [`checks`, `roles`]. A review passes when the tests pass with the last 20 lines of the run pasted in, the build is clean, a UI change was exercised on a running app, the diff stays inside the owned paths, and nothing breaks `NEVER`. The reviewer comes from a different model family than the implementer. A failed gate goes back to the same worker with the exact fixes; a finding that changes scope goes to the user with two or three options.
+- **Human gates** [`gates`]. Wake the main session only for the gates the project lists, and for the final report. The default list is spec approval.
+- **Two strikes** [`limits.two_strikes`]. A worker that fails the same task twice gets no third try. It hands back what it tried and what failed. The orchestrator re-scopes once (narrower brief, missing pointer, split, or next tier up). If the re-scoped task fails twice, stop and wake the main session.
+- **Stage lines** [`stages`, `triggers`, `skip`]. Each agent reports `stage: <from> → <to>`, with the skip rule in brackets when a stage is skipped. The orchestrator copies them into its final report.
+- **Cheapest worker that can do it** [`roles`]. Each stage names a role; pick the model for that role from the device's roster, if it has one (see `references/roster-template.md`).
+- **Ramp log.** When a project moves build work to a new worker step by step, `bin/factory scorecard` keeps the log and the streaks (see `references/scorecard.md`). The thresholds come from the project's policy file.
 
 ## Final report
 
@@ -45,4 +45,4 @@ One report, in this order: Goal, Done (with the check that shows it works), Next
 
 ## Extending
 
-A project adds `docs/pipeline.md` with its stage table, triggers, gates and skip rules, and opens with "Extends the `factory` skill". The file must make sense to someone who does not have this plugin installed.
+A project adds a `factory.yml` (copy `references/factory.default.yml`) and runs `bin/factory validate` on it. Prose docs that repeat it carry `<!-- factory:ID -->` markers, and `bin/factory render --check` keeps them in step. A project without the tool can keep a `docs/pipeline.md` instead; it opens with "Extends the `factory` skill" and must make sense to someone who does not have this plugin installed.
