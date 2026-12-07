@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""factory: check and use a project's factory.yml.
+
+    factory validate [PATH] [--root DIR] [--strict]
+
+Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
+Depends on PyYAML and jsonschema only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+try:
+    import yaml
+    from jsonschema import Draft202012Validator
+except ImportError as exc:  # pragma: no cover - environment problem
+    sys.stderr.write(
+        f"factory: missing dependency ({exc.name}). "
+        "Run: python3 -m pip install -r requirements.txt\n"
+    )
+    raise SystemExit(2)
+
+OK, FINDINGS, USAGE, VERSION = 0, 1, 2, 3
+SUPPORTED_VERSIONS = (1,)
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_DIR = ROOT / "schema"
+CONFIG_NAMES = ("factory.yml", "docs/factory.yml")
+
+
+class FactoryError(Exception):
+    """A failure that maps to an exit code."""
+
+    def __init__(self, message: str, code: int = USAGE):
+        super().__init__(message)
+        self.code = code
+
+
+# --------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------
+
+
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def read_yaml(path: Path):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise FactoryError(f"cannot read {path}: {exc.strerror}") from exc
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise FactoryError(f"{path}: not valid YAML: {exc}") from exc
+
+
+def discover_config(start: Path | None = None) -> Path:
+    base = start or Path.cwd()
+    for name in CONFIG_NAMES:
+        candidate = base / name
+        if candidate.is_file():
+            return candidate
+    raise FactoryError(
+        f"no factory.yml found in {base} (looked for {', '.join(CONFIG_NAMES)})"
+    )
+
+
+def resolve_config(arg: str | None) -> Path:
+    if arg is None:
+        return discover_config()
+    path = Path(arg)
+    if path.is_dir():
+        return discover_config(path)
+    if not path.is_file():
+        raise FactoryError(f"cannot read {path}: no such file")
+    return path
+
+
+def load_roles() -> dict[str, str]:
+    data = read_yaml(SCHEMA_DIR / "roles.v1.yml")
+    return {r["id"]: r["description"] for r in data["roles"]}
+
+
+def load_schema(version: int) -> dict:
+    path = SCHEMA_DIR / f"factory.v{version}.schema.json"
+    if not path.is_file():
+        raise FactoryError(f"no schema for version {version}", VERSION)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_config(path: Path) -> dict:
+    """Parse a factory.yml and check its version. Does not run the schema."""
+    data = read_yaml(path)
+    if not isinstance(data, dict):
+        raise FactoryError(f"{path}: the top level must be a mapping")
+    version = data.get("version")
+    if version is not None and version not in SUPPORTED_VERSIONS:
+        raise FactoryError(
+            f"{path}: unsupported version {version!r} "
+            f"(this factory reads {', '.join(map(str, SUPPORTED_VERSIONS))})",
+            VERSION,
+        )
+    return data
+
+
+# --------------------------------------------------------------------------
+# Validation
+# --------------------------------------------------------------------------
+
+
+class Report:
+    def __init__(self):
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+
+    def error(self, where: str, msg: str):
+        self.errors.append(f"{where}: {msg}")
+
+    def warn(self, where: str, msg: str):
+        self.warnings.append(f"{where}: {msg}")
+
+
+def json_path(parts) -> str:
+    out = "$"
+    for p in parts:
+        out += f"[{p}]" if isinstance(p, int) else f".{p}"
+    return out
+
+
+def schema_errors(data: dict, schema: dict, report: Report) -> None:
+    validator = Draft202012Validator(schema)
+    for err in sorted(validator.iter_errors(data), key=lambda e: list(map(str, e.absolute_path))):
+        report.error(json_path(err.absolute_path), f"[schema] {err.message}")
+
+
+def _dupes(items):
+    seen, dup = set(), []
+    for item in items:
+        if item in seen and item not in dup:
+            dup.append(item)
+        seen.add(item)
+    return dup
+
+
+def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
+    builtin = load_roles()
+    stages = data.get("stages", [])
+    stage_ids = [s.get("id") for s in stages if isinstance(s, dict)]
+    stage_set = set(stage_ids)
+    by_id = {s["id"]: s for s in stages if isinstance(s, dict) and "id" in s}
+
+    # 1. unique ids, id == slug(name)
+    for dup in _dupes(stage_ids):
+        report.error("stages", f"[stage-id] duplicate stage id {dup!r}")
+    for i, s in enumerate(stages):
+        if isinstance(s, dict) and "id" in s and "name" in s and s["id"] != slug(s["name"]):
+            report.error(
+                f"stages[{i}]", f"[stage-id] id {s['id']!r} must equal slug(name) {slug(s['name'])!r}"
+            )
+
+    def ref(where: str, value, what: str):
+        if value not in stage_set:
+            report.error(where, f"[stage-ref] {what} refers to unknown stage {value!r}")
+
+    # 2. every stage reference resolves
+    for i, s in enumerate(stages):
+        if not isinstance(s, dict):
+            continue
+        for key in ("needs", "next"):
+            for v in s.get(key, []) or []:
+                ref(f"stages[{i}].{key}", v, key)
+        role = s.get("role")
+        if isinstance(role, dict) and "inherit" in role:
+            ref(f"stages[{i}].role.inherit", role["inherit"], "inherit")
+    for i, a in enumerate(data.get("asks", [])):
+        if isinstance(a, dict):
+            ref(f"asks[{i}].to", a.get("to"), "ask target")
+    for i, t in enumerate(data.get("triggers", [])):
+        if isinstance(t, dict):
+            for v in t.get("then", []) or []:
+                ref(f"triggers[{i}].then", v, "trigger target")
+    for key in ("skip", "gates", "checks"):
+        for i, item in enumerate(data.get(key, [])):
+            if isinstance(item, dict) and "stage" in item:
+                ref(f"{key}[{i}].stage", item["stage"], f"{key} entry")
+
+    check_ids = [c.get("id") for c in data.get("checks", []) if isinstance(c, dict)]
+    for dup in _dupes(check_ids):
+        report.error("checks", f"[check-id] duplicate check id {dup!r}")
+    for i, s in enumerate(stages):
+        if isinstance(s, dict):
+            for c in s.get("checks", []) or []:
+                if c not in check_ids:
+                    report.error(f"stages[{i}].checks", f"[check-ref] unknown check {c!r}")
+    for key in ("asks", "gates"):
+        ids = [x.get("id") for x in data.get(key, []) if isinstance(x, dict)]
+        for dup in _dupes(ids):
+            report.error(key, f"[{key}-id] duplicate id {dup!r}")
+
+    # 3. needs graph is acyclic; inherit chains end in a role id
+    graph = {
+        s["id"]: [n for n in (s.get("needs") or []) if n in stage_set]
+        for s in stages
+        if isinstance(s, dict) and "id" in s
+    }
+    state: dict[str, int] = {}
+
+    def visit(node: str, trail: list[str]) -> list[str] | None:
+        if state.get(node) == 1:
+            return trail[trail.index(node):] + [node]
+        if state.get(node) == 2:
+            return None
+        state[node] = 1
+        for nxt in graph.get(node, []):
+            cyc = visit(nxt, trail + [node])
+            if cyc:
+                return cyc
+        state[node] = 2
+        return None
+
+    for node in graph:
+        cyc = visit(node, [])
+        if cyc:
+            report.error("stages", f"[needs-cycle] needs cycle: {' -> '.join(cyc)}")
+            break
+
+    for sid, s in by_id.items():
+        seen, cur = [], sid
+        while isinstance(by_id.get(cur, {}).get("role"), dict):
+            if cur in seen:
+                report.error(f"stages.{sid}.role", f"[inherit-cycle] inherit cycle: {' -> '.join(seen + [cur])}")
+                break
+            seen.append(cur)
+            nxt = by_id[cur]["role"].get("inherit")
+            if nxt not in by_id:
+                break  # reported by check 2
+            cur = nxt
+
+    # 4. roles known; roles_extra do not shadow built-ins
+    extra = [r.get("id") for r in data.get("roles_extra", []) if isinstance(r, dict)]
+    for rid in extra:
+        if rid in builtin:
+            report.error("roles_extra", f"[role-shadow] {rid!r} shadows a built-in role")
+    for dup in _dupes(extra):
+        report.error("roles_extra", f"[role-id] duplicate role {dup!r}")
+    known = set(builtin) | set(extra)
+
+    def role(where: str, value):
+        if isinstance(value, str) and value not in known:
+            report.error(where, f"[role] unknown role {value!r}")
+
+    for i, s in enumerate(stages):
+        if not isinstance(s, dict):
+            continue
+        role(f"stages[{i}].role", s.get("role"))
+        for k, v in (s.get("role_variants") or {}).items():
+            if v != "from-slices":
+                role(f"stages[{i}].role_variants.{k}", v)
+    for k, v in ((data.get("slices") or {}).get("kinds") or {}).items():
+        role(f"slices.kinds.{k}", v)
+
+    # 5. gate approver is human or a known role
+    for i, g in enumerate(data.get("gates", [])):
+        if isinstance(g, dict) and g.get("approver") != "human":
+            role(f"gates[{i}].approver", g.get("approver"))
+
+    # 6. every fact used in `when` is declared
+    facts = set((data.get("facts") or {}).keys())
+
+    def when(where: str, w):
+        if isinstance(w, dict):
+            for f in w:
+                if f not in facts:
+                    report.error(where, f"[fact] fact {f!r} is not declared under facts")
+
+    for key in ("triggers", "skip", "gates", "checks"):
+        for i, item in enumerate(data.get(key, [])):
+            if isinstance(item, dict) and "when" in item:
+                when(f"{key}[{i}].when", item["when"])
+
+    # 7. every pre_pr stage is reachable
+    reachable = set()
+    for t in data.get("triggers", []):
+        if isinstance(t, dict):
+            reachable.update(t.get("then", []) or [])
+    for s in stages:
+        if isinstance(s, dict):
+            reachable.update(s.get("next", []) or [])
+    for a in data.get("asks", []):
+        if isinstance(a, dict):
+            reachable.add(a.get("to"))
+    for i, s in enumerate(stages):
+        if isinstance(s, dict) and s.get("pre_pr") and s.get("id") not in reachable:
+            report.error(
+                f"stages[{i}]",
+                f"[unreachable] pre_pr stage {s['id']!r} is not reachable from any trigger, ask or next",
+            )
+
+    # 8. skip rules
+    per_stage: dict[str, list[dict]] = {}
+    for item in data.get("skip", []):
+        if isinstance(item, dict) and "stage" in item:
+            per_stage.setdefault(item["stage"], []).append(item)
+    for sid, rules in per_stage.items():
+        nevers = [r for r in rules if r.get("never")]
+        whens = [r for r in rules if "when" in r]
+        if len(nevers) > 1:
+            report.error("skip", f"[skip-never] stage {sid!r} has more than one never: true rule")
+        if nevers and whens:
+            report.error("skip", f"[skip-never] stage {sid!r} has both a never rule and a when rule")
+
+    # 9. hotspots
+    hot = data.get("hotspots", []) or []
+    for dup in _dupes([h.get("id") for h in hot if isinstance(h, dict)]):
+        report.error("hotspots", f"[hotspot-id] duplicate hotspot id {dup!r}")
+    for i, h in enumerate(hot):
+        if not isinstance(h, dict):
+            continue
+        label = h.get("id", i)
+        if not h.get("paths"):
+            report.warn(f"hotspots[{i}]", f"hotspot {label!r} has no paths")
+        if not h.get("vectors"):
+            report.warn(f"hotspots[{i}]", f"hotspot {label!r} has no vectors")
+        if root is not None:
+            for v in h.get("vectors", []) or []:
+                if not (root / v).exists():
+                    report.error(f"hotspots[{i}].vectors", f"[vector-missing] {v} does not exist under {root}")
+
+    # 10. platforms and repos
+    repos = [r for r in data.get("repos", []) if isinstance(r, dict)]
+    repo_platforms = {r.get("platform") for r in repos if r.get("platform")}
+    for p in (data.get("platforms") or {}).get("order", []) or []:
+        if p not in repo_platforms:
+            report.error("platforms.order", f"[platform] {p!r} matches no repo platform")
+    for i, r in enumerate(repos):
+        if r.get("kind") not in ("stale", "secret") and not r.get("base_branch"):
+            report.error(f"repos[{i}]", f"[base-branch] repo {r.get('id')!r} has no base_branch")
+    for dup in _dupes([r.get("id") for r in repos]):
+        report.error("repos", f"[repo-id] duplicate repo id {dup!r}")
+
+    # 11. warnings
+    limits = data.get("limits") or {}
+    if "specs_in_progress" in limits and limits["specs_in_progress"] is None:
+        report.warn("limits.specs_in_progress", "null: no cap on specs in progress")
+
+
+def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, err=sys.stderr) -> int:
+    data = load_config(path)  # exits 2 on parse, 3 on version
+    report = Report()
+    schema_errors(data, load_schema(data.get("version", SUPPORTED_VERSIONS[-1])), report)
+    # Semantic checks assume the structure; skip them when the schema already failed.
+    if not report.errors:
+        semantic_checks(data, report, root)
+    for w in report.warnings:
+        err.write(f"{path}: warning: {w}\n")
+    for e in report.errors:
+        err.write(f"{path}: error: {e}\n")
+    if report.errors:
+        err.write(f"{path}: {len(report.errors)} finding(s)\n")
+        return FINDINGS
+    if strict and report.warnings:
+        err.write(f"{path}: {len(report.warnings)} warning(s) with --strict\n")
+        return FINDINGS
+    out.write(f"{path}: ok ({len(data['stages'])} stages, {len(report.warnings)} warning(s))\n")
+    return OK
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):  # argparse exits 2 already; keep the message shape
+        self.print_usage(sys.stderr)
+        sys.stderr.write(f"factory: {message}\n")
+        raise SystemExit(USAGE)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = Parser(prog="factory", description="Check and use a project's factory.yml.")
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=Parser)
+
+    v = sub.add_parser("validate", help="check a factory.yml against the schema and the semantic rules")
+    v.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml)")
+    v.add_argument("--root", help="repo root; checks that hotspot vector files exist under it")
+    v.add_argument("--strict", action="store_true", help="treat warnings as findings")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.cmd == "validate":
+            return validate_file(
+                resolve_config(args.path),
+                Path(args.root) if args.root else None,
+                args.strict,
+            )
+    except FactoryError as exc:
+        sys.stderr.write(f"factory: {exc}\n")
+        return exc.code
+    return USAGE  # pragma: no cover
+
+
+if __name__ == "__main__":
+    sys.exit(main())

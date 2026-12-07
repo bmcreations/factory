@@ -1,0 +1,110 @@
+# A generic two-platform factory used by the tests. Names are made up.
+version: 1
+project: sample
+surprise: 1
+repos:
+  - {id: alpha-app, path: alpha-app, base_branch: main, kind: app, platform: alpha}
+  - {id: beta-app, path: beta-app, base_branch: trunk, kind: app, platform: beta}
+  - {id: old-copy, path: old-copy, kind: stale, never: edit}
+platforms: {order: [alpha, beta]}
+facts:
+  behavior_change: The change alters what the product does.
+  on_both_platforms: The behavior exists on both platforms.
+  touches_hotspot: The diff touches a hotspot.
+  copy_flag_or_config_only: The whole diff is copy, a flag flip or config.
+  from_written_spec: The task started from a written spec.
+stages:
+  - {id: start, name: start, does: Classify the ask, owner: orchestrator, role: orchestrator, plan_task: false}
+  - {id: research, name: research, does: Answer a question read-only, owner: explorer, role: researcher}
+  - id: spec
+    name: spec
+    does: One frozen text both platforms build from
+    owner: spec worker
+    role: spec.writer
+    next: [implement]
+    plan_task: false
+  - id: implement
+    name: implement
+    does: Platform work in the platform repo
+    owner: platform worker
+    role: implementer.first
+    role_variants: {port: implementer.port, slice: from-slices}
+    produces_diff: true
+    per_platform: true
+  - id: verify
+    name: verify
+    does: Run the acceptance checks
+    owner: implementing worker
+    role: {inherit: implement}
+    pre_pr: true
+    per_platform: true
+    needs: [implement]
+  - id: parity
+    name: parity
+    does: Did it land on both
+    owner: parity reviewer
+    role: reviewer.parity
+    pre_pr: true
+    needs: [verify]
+  - id: hotspot-check
+    name: hotspot-check
+    does: Red-team pass when the diff touches a hotspot
+    owner: red-team reviewer
+    role: reviewer.redteam
+    pre_pr: true
+    per_platform: true
+    needs: [verify]
+  - id: review
+    name: review
+    does: Review the diff against the spec
+    owner: routine reviewer
+    role: reviewer.routine
+    reviewer_lab: differs-from-builder
+    pre_pr: true
+    per_platform: true
+    needs: [verify, hotspot-check]
+    checks: [tests-pass, build-clean]
+  - {id: open-pr, name: open PR, does: Open the PR, owner: implementing worker, role: {inherit: implement}, per_platform: true, needs: [review]}
+  - {id: land, name: land, does: Drive CI to merge, owner: implementing worker, role: {inherit: implement}, per_platform: true, needs: [open-pr]}
+  - {id: finalize-spec, name: finalize spec, does: Reconcile the spec with what landed, owner: task owner, role: orchestrator, needs: [land]}
+asks:
+  - {id: question, text: A question about how something works, to: research}
+  - {id: plan-or-spec, text: A plan or spec, to: spec}
+  - {id: one-repo-change, text: One repo's bug or screen, to: implement}
+  - {id: did-it-land, text: "Did X land on both?", to: parity}
+triggers:
+  - {text: Any change to behavior, next_text: verify on every affected platform, when: {behavior_change: true}, then: [verify]}
+  - {text: Any change that exists on both platforms, next_text: parity, when: {on_both_platforms: true}, then: [parity]}
+  - {text: Diff touches a hotspot, next_text: "hotspot-check, then review", when: {touches_hotspot: true}, then: [hotspot-check, review]}
+  - {text: Any other diff, next_text: "review, unless a skip rule applies", when: {touches_hotspot: false}, then: [review]}
+  - {text: All triggered stages pass, next_text: "open PR, then land", when: {}, then: [open-pr, land]}
+  - {text: A task that started from a written spec lands, next_text: finalize spec, when: {from_written_spec: true}, then: [finalize-spec]}
+skip:
+  - stage: review
+    reason: copy, flag or config only
+    text: |
+      may be skipped when the whole diff is copy, a flag flip, or config, and no hotspot
+        is touched.
+    when: {copy_flag_or_config_only: true, touches_hotspot: false}
+  - {stage: hotspot-check, reason: never skipped, text: is never skipped on a hotspot diff., never: true}
+  - {stage: research, text: is optional and never gates anything., optional: true}
+gates:
+  - {id: spec-approval, stage: spec, at: after, approver: human, text: the shared text is approved before either platform starts}
+  - {id: hotspot-findings, stage: hotspot-check, at: on-finding, approver: human, text: findings with a proposed fix}
+checks:
+  - {id: tests-pass, stage: review, text: The tests pass., params: {tail_lines: 20}}
+  - {id: build-clean, stage: review, text: The build is clean.}
+hotspots:
+  - id: parser
+    name: Parser and printer
+    paths: {alpha: ["alpha-app/src/parser/**"], beta: ["beta-app/Sources/Parser/**"]}
+    vectors: [vectors/parser.json]
+  - {id: codec, name: Codec}
+slices:
+  min_independent_pieces: 3
+  interfaces_slice: 0
+  kinds: {interfaces: slice.interfaces, services: slice.services}
+  seams: {alpha: [data layer, screens]}
+roles_extra:
+  - {id: implementer.contract, description: Changes a wire contract through the client packages.}
+render: {blocks: [stages, asks, triggers, skip, review-gate]}
