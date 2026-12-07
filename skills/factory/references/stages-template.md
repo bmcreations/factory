@@ -2,6 +2,10 @@
 
 Extends the `factory` skill. Copy this file to `docs/pipeline.md` and edit.
 
+A project that wants these tables checked by a tool keeps them in a `factory.yml` instead: copy
+[`factory.default.yml`](factory.default.yml), run `bin/factory validate`, and mark the tables with
+`<!-- factory:stages -->` blocks so `bin/factory render --check` can keep them in step.
+
 ## Stages
 
 | Stage | Does | Owner |
