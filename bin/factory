@@ -981,6 +981,12 @@ def load_policy(path: str | None) -> dict | None:
         for e in errs:
             sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
         raise FactoryError(f"{path} is not a valid ramp policy")
+    lo, start, n = data.get("min_step", 0), data.get("start_step", data.get("min_step", 0)), len(data["steps"])
+    for key, val in (("min_step", lo), ("start_step", start)):
+        if val >= n:
+            raise FactoryError(f"{path}: {key} {val} is not one of the {n} steps")
+    if start < lo:
+        raise FactoryError(f"{path}: start_step {start} is below min_step {lo}")
     return data
 
 
@@ -1084,6 +1090,8 @@ def cmd_scorecard(args) -> int:
                 args.step = start_step(policy)
             if ramp.step() is not None:
                 raise FactoryError(f"{ramp.dir} is already initialised; use promote/demote to move the step")
+            if policy and args.step < policy.get("min_step", 0):
+                raise FactoryError(f"--step {args.step}: below the policy's min_step {policy['min_step']}")
             if policy and args.step >= len(policy["steps"]):
                 raise FactoryError(f"--step {args.step}: the policy has {len(policy['steps'])} steps")
             ensure_started(ramp, args.step)
@@ -1136,7 +1144,7 @@ def cmd_scorecard(args) -> int:
         if sub in ("promote", "demote"):
             if not policy:
                 raise FactoryError(f"{sub} needs --policy")
-            ensure_started(ramp)
+            ensure_started(ramp, start_step(policy))
             state = derive(ramp, policy)
             rule = policy.get("promote" if sub == "promote" else "demote")
             if not rule:

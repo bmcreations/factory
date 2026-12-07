@@ -259,3 +259,18 @@ class StartStep(Card):
         self.state = Path(self._dir.name) / "state2"
         self.assertEqual(self.sc("init", policy=pol)[0], 0)
         self.assertEqual(self.status(policy=pol)["step"], 1)
+
+    def test_promote_on_fresh_state_starts_at_start_step(self):
+        pol = self.policy(start_step=1)
+        self.sc("promote", "--approved-by", "x", policy=pol)
+        self.sc("demote", "--approved-by", "x", policy=pol)
+        self.assertEqual(self.status(policy=pol)["step"], 1)
+
+    def test_init_below_min_step_is_refused(self):
+        code, _, err = self.sc("init", "--step", "0", policy=self.policy(min_step=1))
+        self.assertEqual(code, 2)
+        self.assertIn("min_step", err)
+
+    def test_start_step_must_fit_the_policy(self):
+        self.assertEqual(self.sc("status", policy=self.policy(start_step=9))[0], 2)
+        self.assertEqual(self.sc("status", policy=self.policy(min_step=2, start_step=0))[0], 2)
