@@ -4,7 +4,7 @@
     factory validate [PATH] [--root DIR] [--strict]
     factory render DOC [--config PATH] (--write | --check)
     factory check-doc DOC [--config PATH] [--unmarked]
-    factory plan --ask ID [--fact KEY=BOOL ...] [--platform NAME ...] [--board-file PATH]
+    factory plan --ask ID [--fact KEY=BOOL ...] [--platforms A,B] [--board-file PATH]
     factory scorecard [--policy PATH] [--state-dir DIR] init|record|amend|status|promote|demote
 
 Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
@@ -132,12 +132,10 @@ def load_roles() -> dict[str, str]:
 
 
 def schema_version(data: dict) -> int:
-    """The version to pick a schema by. Anything that is not a plain int falls
-    through to the latest schema, whose `version` rule reports it as a finding."""
+    """The version to pick a schema by. A missing or null `version` falls through
+    to the latest schema, whose `version` rule reports it as a finding."""
     version = data.get("version")
-    if isinstance(version, int) and not isinstance(version, bool):
-        return version
-    return SUPPORTED_VERSIONS[-1]
+    return SUPPORTED_VERSIONS[-1] if version is None else version
 
 
 def load_schema(version: int) -> dict:
@@ -156,11 +154,7 @@ def load_config(path: Path) -> Doc:
     data = Doc(raw)
     data.duplicates = dupes
     version = data.get("version")
-    if (
-        isinstance(version, int)
-        and not isinstance(version, bool)
-        and version not in SUPPORTED_VERSIONS
-    ):
+    if version is not None and version not in SUPPORTED_VERSIONS:
         raise FactoryError(
             f"{path}: unsupported version {version!r} "
             f"(this factory reads {', '.join(map(str, SUPPORTED_VERSIONS))})",

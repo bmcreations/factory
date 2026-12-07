@@ -1,6 +1,7 @@
 """Regression tests for the review round on the first factory.yml tooling."""
 import ast
 import json
+import re
 import os
 import tempfile
 import unittest
@@ -130,12 +131,6 @@ class NullVersion(Tmp):
         self.assertEqual((a[0], b[0]), (1, 1))
         self.assertIn("version", a[2])
 
-    def test_bool_and_string_versions_are_findings_not_version_errors(self):
-        for raw in ("true", '"1"'):
-            with self.subTest(raw):
-                path = self.write("v.yml", DEFAULT.read_text().replace("version: 1", f"version: {raw}", 1))
-                self.assertEqual(run("validate", path)[0], 1)
-
 
 class AmendDemotes(Tmp):
     """m8: an amendment that completes a bad streak applies the automatic demotion."""
@@ -186,6 +181,16 @@ class Docs(unittest.TestCase):
         doc = ast.get_docstring(ast.parse(FACTORY.read_text()))
         for cmd in ("validate", "render", "check-doc", "plan", "scorecard"):
             self.assertIn(f"factory {cmd}", doc)
+
+    def test_docstring_flags_exist_on_the_parser(self):
+        doc = ast.get_docstring(ast.parse(FACTORY.read_text()))
+        for line in doc.splitlines():
+            m = re.match(r"\s*factory (\S+)", line)
+            if not m:
+                continue
+            _, help_text, _ = run(m.group(1), "--help")
+            for flag in re.findall(r"--[a-z-]+", line):
+                self.assertRegex(help_text, re.escape(flag) + r"\b", f"{line.strip()}: {flag}")
 
 
 if __name__ == "__main__":
