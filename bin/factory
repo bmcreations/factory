@@ -2,6 +2,10 @@
 """factory: check and use a project's factory.yml.
 
     factory validate [PATH] [--root DIR] [--strict]
+    factory render DOC [--config PATH] (--write | --check)
+    factory check-doc DOC [--config PATH] [--unmarked]
+    factory plan --ask ID [--fact KEY=BOOL ...] [--platform NAME ...] [--board-file PATH]
+    factory scorecard [--policy PATH] [--state-dir DIR] init|record|amend|status|promote|demote
 
 Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
 Depends on PyYAML and jsonschema only.
@@ -52,15 +56,52 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
-def read_yaml(path: Path):
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that records repeated mapping keys instead of keeping the last."""
+
+    duplicates: list[str]
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            try:
+                key = self.construct_object(key_node, deep=True)
+            except Exception:  # unhashable or odd keys: let the base class report them
+                continue
+            if isinstance(key, (str, int, float, bool)) or key is None:
+                if key in seen:
+                    self.duplicates.append(
+                        f"duplicate key {key!r} (line {key_node.start_mark.line + 1})"
+                    )
+                seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+class Doc(dict):
+    """A parsed mapping plus the duplicate keys the parser saw."""
+
+    duplicates: list[str]
+
+
+def read_text_file(path: Path) -> str:
     try:
-        text = path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise FactoryError(f"cannot read {path}: not valid UTF-8 ({exc.reason})") from exc
     except OSError as exc:
         raise FactoryError(f"cannot read {path}: {exc.strerror}") from exc
+
+
+def read_yaml(path: Path, duplicates: list[str] | None = None):
+    text = read_text_file(path)
+    loader = _UniqueKeyLoader(text)
+    loader.duplicates = duplicates if duplicates is not None else []
     try:
-        return yaml.safe_load(text)
+        return loader.get_single_data()
     except yaml.YAMLError as exc:
         raise FactoryError(f"{path}: not valid YAML: {exc}") from exc
+    finally:
+        loader.dispose()
 
 
 def discover_config(start: Path | None = None) -> Path:
@@ -90,6 +131,15 @@ def load_roles() -> dict[str, str]:
     return {r["id"]: r["description"] for r in data["roles"]}
 
 
+def schema_version(data: dict) -> int:
+    """The version to pick a schema by. Anything that is not a plain int falls
+    through to the latest schema, whose `version` rule reports it as a finding."""
+    version = data.get("version")
+    if isinstance(version, int) and not isinstance(version, bool):
+        return version
+    return SUPPORTED_VERSIONS[-1]
+
+
 def load_schema(version: int) -> dict:
     path = SCHEMA_DIR / f"factory.v{version}.schema.json"
     if not path.is_file():
@@ -97,13 +147,20 @@ def load_schema(version: int) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def load_config(path: Path) -> dict:
+def load_config(path: Path) -> Doc:
     """Parse a factory.yml and check its version. Does not run the schema."""
-    data = read_yaml(path)
-    if not isinstance(data, dict):
+    dupes: list[str] = []
+    raw = read_yaml(path, dupes)
+    if not isinstance(raw, dict):
         raise FactoryError(f"{path}: the top level must be a mapping")
+    data = Doc(raw)
+    data.duplicates = dupes
     version = data.get("version")
-    if version is not None and version not in SUPPORTED_VERSIONS:
+    if (
+        isinstance(version, int)
+        and not isinstance(version, bool)
+        and version not in SUPPORTED_VERSIONS
+    ):
         raise FactoryError(
             f"{path}: unsupported version {version!r} "
             f"(this factory reads {', '.join(map(str, SUPPORTED_VERSIONS))})",
@@ -356,7 +413,8 @@ def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
 def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, err=sys.stderr) -> int:
     data = load_config(path)  # exits 2 on parse, 3 on version
     report = Report()
-    schema_errors(data, load_schema(data.get("version", SUPPORTED_VERSIONS[-1])), report)
+    report.errors += data.duplicates
+    schema_errors(data, load_schema(schema_version(data)), report)
     # Semantic checks assume the structure; skip them when the schema already failed.
     if not report.errors:
         semantic_checks(data, report, root)
@@ -383,7 +441,8 @@ def load_valid(path: Path) -> dict:
     """Load a config and refuse it (exit 1) unless it validates."""
     data = load_config(path)
     report = Report()
-    schema_errors(data, load_schema(data.get("version", SUPPORTED_VERSIONS[-1])), report)
+    report.errors += data.duplicates
+    schema_errors(data, load_schema(schema_version(data)), report)
     if not report.errors:
         semantic_checks(data, report, None)
     if report.errors:
@@ -398,10 +457,7 @@ def stage_map(data: dict) -> dict[str, dict]:
 
 
 def read_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise FactoryError(f"cannot read {path}: {exc.strerror}") from exc
+    return read_text_file(path)
 
 
 def matches(when: dict | None, facts: dict[str, bool]) -> bool:
@@ -509,7 +565,10 @@ def cmd_render(args) -> int:
     for block, start, end, want in sorted(changes, key=lambda c: -c[1]):
         lines[start + 1:end] = want
     if changes:
-        doc.write_text("\n".join(lines), encoding="utf-8")
+        try:
+            doc.write_text("\n".join(lines), encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {doc}: {exc.strerror}") from exc
         print(f"{args.doc}: rewrote {len(changes)} block(s): {', '.join(c[0] for c in sorted(changes, key=lambda c: c[1]))}")
     else:
         print(f"{args.doc}: unchanged")
@@ -615,8 +674,12 @@ def cmd_check_doc(args) -> int:
         if not find_blocks(lines, args.doc):
             sys.stderr.write(f"factory: {args.doc} has no <!-- factory:ID --> markers; use --unmarked to check a doc before adding them\n")
             return FINDINGS
+        present = {b[0] for b in find_blocks(lines, args.doc)}
+        missing = [b for b in data.get("render", {}).get("blocks", []) if b not in present]
+        for b in missing:
+            out.append(f"{args.doc}: block {b}: declared in render.blocks but has no marker pair")
         diff, _ = block_diffs(args.doc, text, data)
-        if diff:
+        if diff or missing:
             ok = False
             out += diff
         else:
@@ -655,6 +718,29 @@ def parse_facts(data: dict, raw: list[str]) -> dict[str, bool]:
             raise FactoryError(f"--fact {name}: not declared under facts ({', '.join(data['facts']) or 'none'})")
         facts[name] = value == "true"
     return facts
+
+
+def task_needs(stages: dict[str, dict], keys: dict[str, list[str]], stage: dict, platform: str | None) -> list[str]:
+    """Board keys a stage's task waits on. A needed stage that is not a task in
+    this plan (skipped, not triggered, or untracked) passes its own needs on, so
+    skipping a stage never frees its dependents early."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def walk(s: dict) -> None:
+        for n in s.get("needs") or []:
+            if n in seen:
+                continue
+            seen.add(n)
+            if n in keys:
+                for k in keys[n]:
+                    if (platform is None or len(keys[n]) == 1 or k.endswith(f"-{platform}")) and k not in out:
+                        out.append(k)
+            elif n in stages:
+                walk(stages[n])
+
+    walk(stage)
+    return out
 
 
 def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[str]) -> dict:
@@ -770,10 +856,7 @@ def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[
             role = resolve_role(stages, sid)
             if platform and i > 0 and (s.get("role_variants") or {}).get("port"):
                 role = s["role_variants"]["port"]
-            needs = []
-            for n in s.get("needs") or []:
-                if n in keys:
-                    needs += [k for k in keys[n] if platform is None or len(keys[n]) == 1 or k.endswith(f"-{platform}")]
+            needs = task_needs(stages, keys, s, platform)
             labels = {"step": sid, "slice": "none", "role": role}
             if platform:
                 labels["platform"] = platform
@@ -993,8 +1076,7 @@ def cmd_scorecard(args) -> int:
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     sub = args.sc_cmd
     if sub in ("status",) and not ramp.log_path.exists() and not ramp.step_path.exists():
-        sys.stdout.write("step: 0\nrecords since last step change: 0\n")
-        return OK
+        return report_and_apply(ramp, policy, apply=False, as_json=args.json)
     with ramp:
         if sub == "init":
             if ramp.step() is not None:
@@ -1047,7 +1129,7 @@ def cmd_scorecard(args) -> int:
             check_record({**current, **changes})
             ev = ramp.append({"kind": "amend", "target": args.seq, "set": changes, "reason": args.reason})
             sys.stdout.write(f"amended seq {args.seq} (log seq {ev['seq']})\n")
-            return report_and_apply(ramp, policy, apply=False)
+            return report_and_apply(ramp, policy, apply=True)
         if sub in ("promote", "demote"):
             if not policy:
                 raise FactoryError(f"{sub} needs --policy")
