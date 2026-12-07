@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/bmcreations/factory/schema/factory.v1.schema.json",
   "title": "factory.yml, version 1",
-  "description": "How a project describes its factory: stages, roles, gates, checks and slices. Every object accepts extra keys that start with x-.",
+  "description": "How a project describes its factory: stages, roles, gates, checks and slices. Every object accepts extra keys that start with x-, except role {inherit}, role_variants, the object form of a fact and limits.two_strikes.",
   "type": "object",
   "$defs": {
     "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
