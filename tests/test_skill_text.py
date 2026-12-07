@@ -8,7 +8,7 @@ from tests.helpers import REPO
 
 class SkillText(unittest.TestCase):
     def test_skill_cites_only_real_factory_yml_keys(self):
-        schema = json.loads((REPO / "schema" / "factory.v1.schema.json").read_text())
+        schema = json.loads((REPO / "schema" / "factory.v2.schema.json").read_text())
         keys = set(schema["properties"])
         skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
         cited = set()

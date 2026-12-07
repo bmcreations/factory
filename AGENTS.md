@@ -17,9 +17,10 @@ uses a `factory.yml`. The tool depends on PyYAML and jsonschema only.
   codes: 0 clean, 1 findings, 2 usage/IO/parse, 3 unsupported version. A new command gets tests
   for each exit code it can return.
 - Fixtures under `tests/fixtures/` stay generic: invented platforms, stages and hotspots only.
-- `schema/factory.v1.schema.json` is the contract for `factory.yml`. A key added there is
+- `schema/factory.v2.schema.json` is the contract for `factory.yml`. A key added there is
   reflected in `factory.default.yml`, `bin/factory validate` and the README tool table in the
-  same change.
+  same change. `schema/factory.v1.schema.json` is read until v0.5.0 and takes no new keys; a new
+  check runs on version 2 files only, so a v1 file validates as it did.
 - Version bumps: edit `version` in `.claude-plugin/plugin.json` only.
 
 ## Check before committing

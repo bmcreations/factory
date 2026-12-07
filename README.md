@@ -49,7 +49,12 @@ It names two ways to start the orchestrator:
 The skill holds the generic rules. A project supplies its own stages, asks, triggers, skip rules,
 gates, review checks, roles and limits in a `factory.yml` at the repo root (or in `docs/`). Copy
 [`skills/factory/references/factory.default.yml`](skills/factory/references/factory.default.yml)
-and edit it; [`schema/factory.v1.schema.json`](schema/factory.v1.schema.json) describes every key.
+and edit it; [`schema/factory.v2.schema.json`](schema/factory.v2.schema.json) describes every key.
+
+Version 2 of the file declares each gate under the stage it guards (`stages[].gates`), lets a stage
+name where failed work returns (`on_fail`, bounded by `limits.two_strikes`), makes a stage's `name`
+default to its id, and accepts `x-` keys on every object. A version 1 file still reads, with a note,
+until v0.5.0; `bin/factory migrate` converts it and keeps its comments.
 
 A project that prefers prose can keep a `docs/pipeline.md` instead, copied from
 [`stages-template.md`](skills/factory/references/stages-template.md). Keep it readable on its
@@ -65,18 +70,20 @@ Model choice is per device, so the plugin ships only a shape for it:
 ```sh
 python3 -m pip install --require-hashes -r requirements.txt   # PyYAML and jsonschema, pinned
 bin/factory validate [PATH] [--root DIR] [--strict]
-bin/factory render DOC --write | --check [--config FILE]
-bin/factory check-doc DOC [--unmarked] [--config FILE]
+bin/factory render [DOC] --write | --check [--config FILE]
+bin/factory check-doc [DOC] [--unmarked] [--config FILE]
 bin/factory plan --ask ID [--fact NAME=true|false ...] [--platforms a,b] [--board-file OUT.json]
+bin/factory migrate [PATH] [--write | --check]
 bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|status|promote|demote
 ```
 
 | Command | Does |
 |---|---|
-| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. |
-| `render` | Rewrites the tables between `<!-- factory:ID -->` markers in a doc, or prints a diff of what differs. |
-| `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. |
-| `plan` | Prints the stage lines, gates and per-platform tasks an ask would take, and can write a board task file. |
+| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, and a skip rule that never applies warns. |
+| `render` | Rewrites the blocks between `<!-- factory:ID -->` markers in a doc (`gates` and `loops` among them), or prints a diff of what differs. Without DOC it uses `render.doc`. |
+| `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. Without DOC it uses `render.doc`. |
+| `plan` | Prints the stage lines, `loop:` lines, gates and per-platform tasks an ask would take, and can write a board task file. |
+| `migrate` | Converts a version 1 file to version 2 and prints it; `--write` replaces the file, `--check` exits 1 while it is still version 1. Refuses, and leaves the file alone, when the result would not validate or would hold different content. |
 | `scorecard` | Keeps an append-only log of finished tasks and derives streaks from it. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`.
@@ -89,7 +96,7 @@ Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `ver
 skills/factory/SKILL.md           the skill
 skills/factory/references/        default factory.yml, templates, scorecard notes
 schema/                           factory.yml, roles and ramp-policy schemas
-bin/factory                       the validate, render, check-doc, plan and scorecard tool
+bin/factory                       the validate, render, check-doc, plan, migrate and scorecard tool
 tests/                            unittest suite with generic fixtures
 requirements.txt                  hashed pins for PyYAML and jsonschema
 .github/workflows/check.yml       CI: unit tests and a validate run
@@ -97,7 +104,7 @@ requirements.txt                  hashed pins for PyYAML and jsonschema
 
 ## Status
 
-Version 0.3.0. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
+Version 0.4.0. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
 per arm, 3 scenarios, with and without the skill text) found the skill changes behaviour: under
 "skip the ceremony" pressure the main session started one orchestrator and kept review in 5 of 5
 runs against 0 of 5 without the skill, and after two failed attempts it re-scoped without a third
