@@ -76,6 +76,14 @@ class Converts(Tmp):
                 self.assertFalse(any("gates" in s for s in data["stages"]))
                 self.assertIn("\n\n# The review gate", path.read_text())
 
+    def test_gates_as_the_last_key_keeps_the_final_newline(self):
+        text = V1_DEFAULT.read_text()
+        start, end = text.index("\ngates:\n"), text.index("# The review gate")
+        last = text[:start] + "\n" + text[end:].rstrip("\n") + text[start:end].rstrip("\n") + "\n"
+        code, out, err = run("migrate", self.copy(None, last))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.endswith("\n") and not out.endswith("\n\n"), repr(out[-40:]))
+
 
 class ExitCodes(Tmp):
     def test_0_input_already_v2(self):
@@ -112,6 +120,38 @@ class ExitCodes(Tmp):
         code, _, err = run("migrate", self.copy(None, text[:start] + flow + text[end:]))
         self.assertEqual(code, 1)
         self.assertIn("gates is a flow sequence", err)
+
+    def test_1_v2_input_with_top_level_gates(self):
+        text = V1_DEFAULT.read_text().replace("version: 1", "version: 2", 1)
+        path = self.copy(None, text)
+        for args in ((), ("--check",), ("--write",)):
+            with self.subTest(args=args):
+                code, out, err = run("migrate", path, *args)
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("[gates-moved]", err)
+                self.assertIn("already version 2 and does not validate; to move top-level gates, set version: 1", err)
+                self.assertEqual(path.read_text(), text)
+
+    def test_1_gate_layouts_the_editor_does_not_handle(self):
+        gate = "  - id: spec-approval\n    stage: spec\n    at: after\n    approver: human\n"
+        cases = {
+            "takes 'stage' from a merge key": "  - id: spec-approval\n    <<: {stage: spec}\n    at: after\n    approver: human\n",
+            "has its dash on a line of its own": "  -\n    id: spec-approval\n    stage: spec\n    at: after\n    approver: human\n",
+            "starts with the two keys migrate drops": "  - stage: spec\n    approver: human\n    id: spec-approval\n    at: after\n",
+        }
+        text = V1_DEFAULT.read_text()
+        self.assertIn(gate, text)
+        for message, layout in cases.items():
+            with self.subTest(message=message):
+                changed = text.replace(gate, layout, 1)
+                path = self.copy(None, changed)
+                self.assertEqual(run("validate", path)[0], 0)
+                code, _, err = run("migrate", path, "--write")
+                self.assertEqual(code, 1)
+                self.assertIn(f"gate 'spec-approval' {message}", err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(path.read_text(), changed)
 
     def test_1_output_that_does_not_validate(self):
         factory = load_factory()

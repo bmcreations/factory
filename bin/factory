@@ -1109,6 +1109,13 @@ def _v2_in_memory(data: dict) -> dict:
     return out
 
 
+def _need(pairs: dict, key: str, node, what: str):
+    """The (key, value) nodes of a key written out in a mapping; refuse one that comes from a merge key."""
+    if key not in pairs:
+        raise MigrateError(f"line {node.start_mark.line + 1}: {what} takes {key!r} from a merge key; write the key out first")
+    return pairs[key]
+
+
 def migrate_text(text: str, data: dict) -> str:
     """Return the version 2 text of a valid version 1 file."""
     lines = text.split("\n")
@@ -1131,15 +1138,15 @@ def migrate_text(text: str, data: dict) -> str:
                     break
 
     # 1. the version line
-    vnode = top["version"][1]
+    vnode = _need(top, "version", root, "the file")[1]
     line = lines[vnode.start_mark.line]
     replace[vnode.start_mark.line] = line[:vnode.start_mark.column] + "2" + line[vnode.end_mark.column:]
 
     # 4. a stage's name line when it equals the id
     stage_nodes = {}
-    for item in top["stages"][1].value:
+    for item in _need(top, "stages", root, "the file")[1].value:
         pairs = _pairs(item)
-        sid = pairs["id"][1].value
+        sid = _need(pairs, "id", item, "a stage")[1].value
         stage_nodes[sid] = item
         name = pairs.get("name")
         if not item.flow_style and name and name[1].value == sid:
@@ -1158,14 +1165,19 @@ def migrate_text(text: str, data: dict) -> str:
         moved: dict[str, list[str]] = {}
         for item in seq.value:
             pairs = _pairs(item)
-            gid = pairs.get("id", (None, item))[1].value
+            gid = pairs["id"][1].value if "id" in pairs else "?"
             if item.flow_style:
                 raise MigrateError(f"line {item.start_mark.line + 1}: gate {gid!r} is a flow mapping; write it in block style first")
-            sid = pairs["stage"][1].value
+            sid = _need(pairs, "stage", item, f"gate {gid!r}")[1].value
             target = stage_nodes[sid]
             if target.flow_style:
                 raise MigrateError(f"line {target.start_mark.line + 1}: stage {sid!r} is a flow mapping; write it in block style first")
             first, last = item.start_mark.line, _last_line(item)
+            if not lines[first].lstrip().startswith("-"):
+                raise MigrateError(f"line {first + 1}: gate {gid!r} has its dash on a line of its own; move its first key onto the dash line first")
+            gone = [k.value == "stage" or (k.value == "approver" and v.value == "human") for k, v in item.value[:2]]
+            if len(gone) == 2 and all(gone):
+                raise MigrateError(f"line {first + 1}: gate {gid!r} starts with the two keys migrate drops (stage, approver: human); move another key to the top first")
             # comment lines above the gate move with it; blank lines between gates go
             body = [i for i in range(start, first) if _comment(lines[i])] + list(range(first, last + 1))
             for k, v in item.value:
@@ -1204,7 +1216,10 @@ def migrate_text(text: str, data: dict) -> str:
         if i not in drop:
             out.append(replace.get(i, line))
         out += insert.get(i, [])
-    return "\n".join(out)
+    new = "\n".join(out)
+    if text.endswith("\n") and not new.endswith("\n"):
+        new += "\n"
+    return new
 
 
 def cmd_migrate(args) -> int:
@@ -1212,6 +1227,12 @@ def cmd_migrate(args) -> int:
     data = load_config(path)  # exits 2 on parse, 3 on version
     text = read_text(path)
     if data.get("version") == 2:
+        report = check_config(data, None)
+        if report.errors:
+            for e in report.errors:
+                sys.stderr.write(f"{path}: error: {e}\n")
+            hint = "; to move top-level gates, set version: 1 and run factory migrate again" if "gates" in data else ""
+            raise MigrateError(f"{path} is already version 2 and does not validate{hint}")
         sys.stderr.write(f"{path}: already version 2, nothing to do\n")
         if not args.write and not args.check:
             sys.stdout.write(text)
@@ -1582,11 +1603,20 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
     c.add_argument("--unmarked", action="store_true", help="compare a doc that has no markers yet: stage, ask, trigger and skip names, gate count, hotspot names")
 
-    m = sub.add_parser("migrate", help="convert a version 1 factory.yml to version 2, keeping comments and layout")
+    m = sub.add_parser(
+        "migrate",
+        help="convert a version 1 factory.yml to version 2, keeping comments and layout",
+        description="Convert a version 1 factory.yml to version 2 by editing its text: each gate moves under its stage, "
+        "and the version line, stage: keys, approver: human and names equal to the id go. Comments and layout stay, "
+        "except a trailing comment on a dropped line, which goes with it; CRLF line endings come out as LF. "
+        "A layout the editor does not handle (a flow-style gates list or gate, a gate whose dash sits on its own line "
+        "or whose first two keys are both dropped, a key from a merge key) is refused with a message naming it, "
+        "and the file is left alone.",
+    )
     m.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml)")
     mmode = m.add_mutually_exclusive_group()
     mmode.add_argument("--write", action="store_true", help="replace the file")
-    mmode.add_argument("--check", action="store_true", help="print nothing on stdout; exit 1 when the file would change")
+    mmode.add_argument("--check", action="store_true", help="print nothing on stdout; exit 1 when the file would change or does not validate")
 
     pl = sub.add_parser("plan", help="print the stage lines a task would take, without writing to a board")
     pl.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
