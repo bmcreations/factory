@@ -72,7 +72,7 @@ class ExitCodes(unittest.TestCase):
     def test_3_unknown_version(self):
         code, _, err = run("validate", FIXTURES / "bad-version.yml")
         self.assertEqual(code, 3)
-        self.assertIn("unsupported version 2", err)
+        self.assertIn("unsupported version 3", err)
 
 
 class Discovery(unittest.TestCase):
