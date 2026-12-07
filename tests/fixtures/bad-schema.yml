@@ -106,5 +106,5 @@ slices:
   kinds: {interfaces: slice.interfaces, services: slice.services}
   seams: {alpha: [data layer, screens]}
 roles_extra:
-  - {id: implementer.contract, description: Changes a wire contract through the client packages.}
+  - {id: implementer.custom, description: A project-defined implementer role.}
 render: {blocks: [stages, asks, triggers, skip, review-gate]}

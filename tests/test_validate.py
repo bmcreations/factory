@@ -139,8 +139,8 @@ class SemanticRules(unittest.TestCase):
 
     def test_roles_extra_adds_a_role(self):
         def mut(d):
-            d["roles_extra"] = [{"id": "implementer.contract", "description": "x"}]
-            d["stages"][2]["role"] = "implementer.contract"
+            d["roles_extra"] = [{"id": "implementer.custom", "description": "x"}]
+            d["stages"][2]["role"] = "implementer.custom"
         code, _, _ = self.check(mut)
         self.assertEqual(code, 0)
 

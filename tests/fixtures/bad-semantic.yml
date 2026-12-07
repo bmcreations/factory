@@ -108,5 +108,5 @@ limits:
   two_strikes: {attempts: 2, rescopes: 1}
   specs_in_progress: null
 roles_extra:
-  - {id: implementer.contract, description: Changes a wire contract through the client packages.}
+  - {id: implementer.custom, description: A project-defined implementer role.}
 render: {blocks: [stages, asks, triggers, skip, review-gate]}
