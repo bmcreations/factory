@@ -1,0 +1,46 @@
+# Built-in role vocabulary for factory.yml version 1.
+# A role names a kind of work. It never names a model or an effort: a per-device
+# roster maps each role id to those. A project adds its own ids under `roles_extra`.
+# `human` is the only role that never resolves to a roster row.
+version: 1
+roles:
+  - id: human
+    description: A person. Clears gates; never resolves to a model.
+  - id: session.main
+    description: The thread the person talks to. Briefs the orchestrator and relays.
+  - id: orchestrator
+    description: Dispatches workers, runs checks, writes the final report. Writes no app code.
+  - id: spec.writer
+    description: Writes the frozen spec a task builds from.
+  - id: researcher
+    description: Read-only search and survey.
+  - id: implementer.first
+    description: Builds the first implementation of a novel change.
+  - id: implementer.port
+    description: Ports an approved first implementation to the next platform.
+  - id: implementer.mechanical
+    description: Makes a mechanical change that has a mechanical check.
+  - id: implementer.unstick
+    description: Takes a task that failed twice and hands the fix back.
+  - id: writer.docs
+    description: Writes small docs and text published under a person's name.
+  - id: reviewer.routine
+    description: Reviews a diff once for correctness against the spec.
+  - id: reviewer.parity
+    description: Checks that every platform landed the same behavior.
+  - id: reviewer.redteam
+    description: Adversarial review of a risky diff.
+  - id: reviewer.loop
+    description: Reviews in a loop until the findings stop.
+  - id: council
+    description: A panel of reviewers from different model families on a contested decision.
+  - id: slice.interfaces
+    description: Slice 0. Shared types and protocols with stub bodies.
+  - id: slice.services
+    description: A slice of models, services and APIs.
+  - id: slice.hotspot
+    description: A slice that changes a hotspot.
+  - id: slice.screens
+    description: A slice of user-facing screens.
+  - id: slice.config
+    description: A slice of analytics, flags or config.

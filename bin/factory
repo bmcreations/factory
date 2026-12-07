@@ -1,0 +1,1277 @@
+#!/usr/bin/env python3
+"""factory: check and use a project's factory.yml.
+
+    factory validate [PATH] [--root DIR] [--strict]
+    factory render DOC [--config PATH] (--write | --check)
+    factory check-doc DOC [--config PATH] [--unmarked]
+    factory plan --ask ID [--fact KEY=BOOL ...] [--platforms A,B] [--board-file PATH]
+    factory scorecard [--policy PATH] [--state-dir DIR] init|record|amend|status|promote|demote
+
+Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
+Depends on PyYAML and jsonschema only.
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import fcntl
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+try:
+    import yaml
+    from jsonschema import Draft202012Validator
+except ImportError as exc:  # pragma: no cover - environment problem
+    sys.stderr.write(
+        f"factory: missing dependency ({exc.name}). "
+        "Run: python3 -m pip install -r requirements.txt\n"
+    )
+    raise SystemExit(2)
+
+OK, FINDINGS, USAGE, VERSION = 0, 1, 2, 3
+SUPPORTED_VERSIONS = (1,)
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_DIR = ROOT / "schema"
+CONFIG_NAMES = ("factory.yml", "docs/factory.yml")
+
+
+class FactoryError(Exception):
+    """A failure that maps to an exit code."""
+
+    def __init__(self, message: str, code: int = USAGE):
+        super().__init__(message)
+        self.code = code
+
+
+# --------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------
+
+
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that records repeated mapping keys instead of keeping the last."""
+
+    duplicates: list[str]
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            try:
+                key = self.construct_object(key_node, deep=True)
+            except Exception:  # unhashable or odd keys: let the base class report them
+                continue
+            if isinstance(key, (str, int, float, bool)) or key is None:
+                if key in seen:
+                    self.duplicates.append(
+                        f"duplicate key {key!r} (line {key_node.start_mark.line + 1})"
+                    )
+                seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+class Doc(dict):
+    """A parsed mapping plus the duplicate keys the parser saw."""
+
+    duplicates: list[str]
+
+
+def read_text_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise FactoryError(f"cannot read {path}: not valid UTF-8 ({exc.reason})") from exc
+    except OSError as exc:
+        raise FactoryError(f"cannot read {path}: {exc.strerror}") from exc
+
+
+def read_yaml(path: Path, duplicates: list[str] | None = None):
+    text = read_text_file(path)
+    loader = _UniqueKeyLoader(text)
+    loader.duplicates = duplicates if duplicates is not None else []
+    try:
+        return loader.get_single_data()
+    except yaml.YAMLError as exc:
+        raise FactoryError(f"{path}: not valid YAML: {exc}") from exc
+    finally:
+        loader.dispose()
+
+
+def discover_config(start: Path | None = None) -> Path:
+    base = start or Path.cwd()
+    for name in CONFIG_NAMES:
+        candidate = base / name
+        if candidate.is_file():
+            return candidate
+    raise FactoryError(
+        f"no factory.yml found in {base} (looked for {', '.join(CONFIG_NAMES)})"
+    )
+
+
+def resolve_config(arg: str | None) -> Path:
+    if arg is None:
+        return discover_config()
+    path = Path(arg)
+    if path.is_dir():
+        return discover_config(path)
+    if not path.is_file():
+        raise FactoryError(f"cannot read {path}: no such file")
+    return path
+
+
+def load_roles() -> dict[str, str]:
+    data = read_yaml(SCHEMA_DIR / "roles.v1.yml")
+    return {r["id"]: r["description"] for r in data["roles"]}
+
+
+def schema_version(data: dict) -> int:
+    """The version to pick a schema by. A missing or null `version` falls through
+    to the latest schema, whose `version` rule reports it as a finding."""
+    version = data.get("version")
+    return SUPPORTED_VERSIONS[-1] if version is None else version
+
+
+def load_schema(version: int) -> dict:
+    path = SCHEMA_DIR / f"factory.v{version}.schema.json"
+    if not path.is_file():
+        raise FactoryError(f"no schema for version {version}", VERSION)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_config(path: Path) -> Doc:
+    """Parse a factory.yml and check its version. Does not run the schema."""
+    dupes: list[str] = []
+    raw = read_yaml(path, dupes)
+    if not isinstance(raw, dict):
+        raise FactoryError(f"{path}: the top level must be a mapping")
+    data = Doc(raw)
+    data.duplicates = dupes
+    version = data.get("version")
+    if version is not None and version not in SUPPORTED_VERSIONS:
+        raise FactoryError(
+            f"{path}: unsupported version {version!r} "
+            f"(this factory reads {', '.join(map(str, SUPPORTED_VERSIONS))})",
+            VERSION,
+        )
+    return data
+
+
+# --------------------------------------------------------------------------
+# Validation
+# --------------------------------------------------------------------------
+
+
+class Report:
+    def __init__(self):
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+
+    def error(self, where: str, msg: str):
+        self.errors.append(f"{where}: {msg}")
+
+    def warn(self, where: str, msg: str):
+        self.warnings.append(f"{where}: {msg}")
+
+
+def json_path(parts) -> str:
+    out = "$"
+    for p in parts:
+        out += f"[{p}]" if isinstance(p, int) else f".{p}"
+    return out
+
+
+def schema_errors(data: dict, schema: dict, report: Report) -> None:
+    validator = Draft202012Validator(schema)
+    for err in sorted(validator.iter_errors(data), key=lambda e: list(map(str, e.absolute_path))):
+        report.error(json_path(err.absolute_path), f"[schema] {err.message}")
+
+
+def _dupes(items):
+    seen, dup = set(), []
+    for item in items:
+        if item in seen and item not in dup:
+            dup.append(item)
+        seen.add(item)
+    return dup
+
+
+def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
+    builtin = load_roles()
+    stages = data.get("stages", [])
+    stage_ids = [s.get("id") for s in stages if isinstance(s, dict)]
+    stage_set = set(stage_ids)
+    by_id = {s["id"]: s for s in stages if isinstance(s, dict) and "id" in s}
+
+    # 1. unique ids, id == slug(name)
+    for dup in _dupes(stage_ids):
+        report.error("stages", f"[stage-id] duplicate stage id {dup!r}")
+    for i, s in enumerate(stages):
+        if isinstance(s, dict) and "id" in s and "name" in s and s["id"] != slug(s["name"]):
+            report.error(
+                f"stages[{i}]", f"[stage-id] id {s['id']!r} must equal slug(name) {slug(s['name'])!r}"
+            )
+
+    def ref(where: str, value, what: str):
+        if value not in stage_set:
+            report.error(where, f"[stage-ref] {what} refers to unknown stage {value!r}")
+
+    # 2. every stage reference resolves
+    for i, s in enumerate(stages):
+        if not isinstance(s, dict):
+            continue
+        for key in ("needs", "next"):
+            for v in s.get(key, []) or []:
+                ref(f"stages[{i}].{key}", v, key)
+        role = s.get("role")
+        if isinstance(role, dict) and "inherit" in role:
+            ref(f"stages[{i}].role.inherit", role["inherit"], "inherit")
+    for i, a in enumerate(data.get("asks", [])):
+        if isinstance(a, dict):
+            ref(f"asks[{i}].to", a.get("to"), "ask target")
+    for i, t in enumerate(data.get("triggers", [])):
+        if isinstance(t, dict):
+            for v in t.get("then", []) or []:
+                ref(f"triggers[{i}].then", v, "trigger target")
+    for key in ("skip", "gates", "checks"):
+        for i, item in enumerate(data.get(key, [])):
+            if isinstance(item, dict) and "stage" in item:
+                ref(f"{key}[{i}].stage", item["stage"], f"{key} entry")
+
+    check_ids = [c.get("id") for c in data.get("checks", []) if isinstance(c, dict)]
+    for dup in _dupes(check_ids):
+        report.error("checks", f"[check-id] duplicate check id {dup!r}")
+    for i, s in enumerate(stages):
+        if isinstance(s, dict):
+            for c in s.get("checks", []) or []:
+                if c not in check_ids:
+                    report.error(f"stages[{i}].checks", f"[check-ref] unknown check {c!r}")
+    for key in ("asks", "gates"):
+        ids = [x.get("id") for x in data.get(key, []) if isinstance(x, dict)]
+        for dup in _dupes(ids):
+            report.error(key, f"[{key}-id] duplicate id {dup!r}")
+
+    # 3. needs graph is acyclic; inherit chains end in a role id
+    graph = {
+        s["id"]: [n for n in (s.get("needs") or []) if n in stage_set]
+        for s in stages
+        if isinstance(s, dict) and "id" in s
+    }
+    state: dict[str, int] = {}
+
+    def visit(node: str, trail: list[str]) -> list[str] | None:
+        if state.get(node) == 1:
+            return trail[trail.index(node):] + [node]
+        if state.get(node) == 2:
+            return None
+        state[node] = 1
+        for nxt in graph.get(node, []):
+            cyc = visit(nxt, trail + [node])
+            if cyc:
+                return cyc
+        state[node] = 2
+        return None
+
+    for node in graph:
+        cyc = visit(node, [])
+        if cyc:
+            report.error("stages", f"[needs-cycle] needs cycle: {' -> '.join(cyc)}")
+            break
+
+    for sid, s in by_id.items():
+        seen, cur = [], sid
+        while isinstance(by_id.get(cur, {}).get("role"), dict):
+            if cur in seen:
+                report.error(f"stages.{sid}.role", f"[inherit-cycle] inherit cycle: {' -> '.join(seen + [cur])}")
+                break
+            seen.append(cur)
+            nxt = by_id[cur]["role"].get("inherit")
+            if nxt not in by_id:
+                break  # reported by check 2
+            cur = nxt
+
+    # 4. roles known; roles_extra do not shadow built-ins
+    extra = [r.get("id") for r in data.get("roles_extra", []) if isinstance(r, dict)]
+    for rid in extra:
+        if rid in builtin:
+            report.error("roles_extra", f"[role-shadow] {rid!r} shadows a built-in role")
+    for dup in _dupes(extra):
+        report.error("roles_extra", f"[role-id] duplicate role {dup!r}")
+    known = set(builtin) | set(extra)
+
+    def role(where: str, value):
+        if isinstance(value, str) and value not in known:
+            report.error(where, f"[role] unknown role {value!r}")
+
+    for i, s in enumerate(stages):
+        if not isinstance(s, dict):
+            continue
+        role(f"stages[{i}].role", s.get("role"))
+        for k, v in (s.get("role_variants") or {}).items():
+            if v != "from-slices":
+                role(f"stages[{i}].role_variants.{k}", v)
+    for k, v in ((data.get("slices") or {}).get("kinds") or {}).items():
+        role(f"slices.kinds.{k}", v)
+
+    # 5. gate approver is human or a known role
+    for i, g in enumerate(data.get("gates", [])):
+        if isinstance(g, dict) and g.get("approver") != "human":
+            role(f"gates[{i}].approver", g.get("approver"))
+
+    # 6. every fact used in `when` is declared
+    facts = set((data.get("facts") or {}).keys())
+
+    def when(where: str, w):
+        if isinstance(w, dict):
+            for f in w:
+                if f not in facts:
+                    report.error(where, f"[fact] fact {f!r} is not declared under facts")
+
+    for key in ("triggers", "skip", "gates", "checks"):
+        for i, item in enumerate(data.get(key, [])):
+            if isinstance(item, dict) and "when" in item:
+                when(f"{key}[{i}].when", item["when"])
+
+    # 7. every pre_pr stage is reachable
+    reachable = set()
+    for t in data.get("triggers", []):
+        if isinstance(t, dict):
+            reachable.update(t.get("then", []) or [])
+    for s in stages:
+        if isinstance(s, dict):
+            reachable.update(s.get("next", []) or [])
+    for a in data.get("asks", []):
+        if isinstance(a, dict):
+            reachable.add(a.get("to"))
+    for i, s in enumerate(stages):
+        if isinstance(s, dict) and s.get("pre_pr") and s.get("id") not in reachable:
+            report.error(
+                f"stages[{i}]",
+                f"[unreachable] pre_pr stage {s['id']!r} is not reachable from any trigger, ask or next",
+            )
+
+    # 8. skip rules
+    per_stage: dict[str, list[dict]] = {}
+    for item in data.get("skip", []):
+        if isinstance(item, dict) and "stage" in item:
+            per_stage.setdefault(item["stage"], []).append(item)
+    for sid, rules in per_stage.items():
+        nevers = [r for r in rules if r.get("never")]
+        whens = [r for r in rules if "when" in r]
+        if len(nevers) > 1:
+            report.error("skip", f"[skip-never] stage {sid!r} has more than one never: true rule")
+        if nevers and whens:
+            report.error("skip", f"[skip-never] stage {sid!r} has both a never rule and a when rule")
+
+    # 9. hotspots
+    hot = data.get("hotspots", []) or []
+    for dup in _dupes([h.get("id") for h in hot if isinstance(h, dict)]):
+        report.error("hotspots", f"[hotspot-id] duplicate hotspot id {dup!r}")
+    for i, h in enumerate(hot):
+        if not isinstance(h, dict):
+            continue
+        label = h.get("id", i)
+        if not h.get("paths"):
+            report.warn(f"hotspots[{i}]", f"hotspot {label!r} has no paths")
+        if not h.get("vectors"):
+            report.warn(f"hotspots[{i}]", f"hotspot {label!r} has no vectors")
+        if root is not None:
+            for v in h.get("vectors", []) or []:
+                if not (root / v).exists():
+                    report.error(f"hotspots[{i}].vectors", f"[vector-missing] {v} does not exist under {root}")
+
+    # 10. platforms and repos
+    repos = [r for r in data.get("repos", []) if isinstance(r, dict)]
+    repo_platforms = {r.get("platform") for r in repos if r.get("platform")}
+    for p in (data.get("platforms") or {}).get("order", []) or []:
+        if p not in repo_platforms:
+            report.error("platforms.order", f"[platform] {p!r} matches no repo platform")
+    for i, r in enumerate(repos):
+        if r.get("kind") not in ("stale", "secret") and not r.get("base_branch"):
+            report.error(f"repos[{i}]", f"[base-branch] repo {r.get('id')!r} has no base_branch")
+    for dup in _dupes([r.get("id") for r in repos]):
+        report.error("repos", f"[repo-id] duplicate repo id {dup!r}")
+
+    # 11. warnings
+    limits = data.get("limits") or {}
+    if "specs_in_progress" in limits and limits["specs_in_progress"] is None:
+        report.warn("limits.specs_in_progress", "null: no cap on specs in progress")
+
+
+def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, err=sys.stderr) -> int:
+    data = load_config(path)  # exits 2 on parse, 3 on version
+    report = Report()
+    report.errors += data.duplicates
+    schema_errors(data, load_schema(schema_version(data)), report)
+    # Semantic checks assume the structure; skip them when the schema already failed.
+    if not report.errors:
+        semantic_checks(data, report, root)
+    for w in report.warnings:
+        err.write(f"{path}: warning: {w}\n")
+    for e in report.errors:
+        err.write(f"{path}: error: {e}\n")
+    if report.errors:
+        err.write(f"{path}: {len(report.errors)} finding(s)\n")
+        return FINDINGS
+    if strict and report.warnings:
+        err.write(f"{path}: {len(report.warnings)} warning(s) with --strict\n")
+        return FINDINGS
+    out.write(f"{path}: ok ({len(data['stages'])} stages, {len(report.warnings)} warning(s))\n")
+    return OK
+
+
+# --------------------------------------------------------------------------
+# Shared helpers for commands that read a valid config
+# --------------------------------------------------------------------------
+
+
+def load_valid(path: Path) -> dict:
+    """Load a config and refuse it (exit 1) unless it validates."""
+    data = load_config(path)
+    report = Report()
+    report.errors += data.duplicates
+    schema_errors(data, load_schema(schema_version(data)), report)
+    if not report.errors:
+        semantic_checks(data, report, None)
+    if report.errors:
+        for e in report.errors:
+            sys.stderr.write(f"{path}: error: {e}\n")
+        raise FactoryError(f"{path} does not validate; run `factory validate {path}`", FINDINGS)
+    return data
+
+
+def stage_map(data: dict) -> dict[str, dict]:
+    return {s["id"]: s for s in data["stages"]}
+
+
+def read_text(path: Path) -> str:
+    return read_text_file(path)
+
+
+def matches(when: dict | None, facts: dict[str, bool]) -> bool:
+    return all(facts.get(k, False) == v for k, v in (when or {}).items())
+
+
+# --------------------------------------------------------------------------
+# render and check-doc
+# --------------------------------------------------------------------------
+
+BLOCK_IDS = ("stages", "asks", "triggers", "skip", "review-gate")
+OPEN_RE = re.compile(r"^<!-- factory:([a-z][a-z-]*) -->$")
+CLOSE_RE = re.compile(r"^<!-- /factory:([a-z][a-z-]*) -->$")
+
+
+def _verbatim(text: str) -> str:
+    return text.rstrip("\n")
+
+
+def _lines(items) -> list[str]:
+    joined = "\n".join(items)
+    return joined.split("\n") if joined else []
+
+
+def render_block(block: str, data: dict) -> list[str]:
+    stages = stage_map(data)
+    if block == "stages":
+        rows = ["| Stage | Does | Owner |", "|---|---|---|"]
+        rows += [f"| {s['name']} | {_verbatim(s['does'])} | {_verbatim(s['owner'])} |" for s in data["stages"]]
+        return rows
+    if block == "asks":
+        rows = ["| Ask | Goes to |", "|---|---|"]
+        for a in data["asks"]:
+            goes = a.get("goes_to_text") or stages[a["to"]]["name"]
+            rows.append(f"| {_verbatim(a['text'])} | {_verbatim(goes)} |")
+        return rows
+    if block == "triggers":
+        rows = ["| Trigger | Next stage |", "|---|---|"]
+        rows += [f"| {_verbatim(t['text'])} | {_verbatim(t['next_text'])} |" for t in data["triggers"]]
+        return rows
+    if block == "skip":
+        return _lines(f"- **{stages[r['stage']]['name']}** {_verbatim(r['text'])}" for r in data["skip"])
+    if block == "review-gate":
+        return _lines(f"- {_verbatim(c['text'])}" for c in data["checks"] if c["stage"] == "review")
+    raise FactoryError(f"unknown block {block!r}", USAGE)
+
+
+def find_blocks(lines: list[str], doc: str) -> list[tuple[str, int, int]]:
+    """Return (block id, open line index, close line index) for each marker pair."""
+    found: list[tuple[str, int, int]] = []
+    current: tuple[str, int] | None = None
+    for i, line in enumerate(lines):
+        m_open, m_close = OPEN_RE.match(line), CLOSE_RE.match(line)
+        if m_open:
+            if current:
+                raise FactoryError(f"{doc}:{i + 1}: marker {m_open.group(1)!r} opens inside {current[0]!r}", FINDINGS)
+            if m_open.group(1) not in BLOCK_IDS:
+                raise FactoryError(f"{doc}:{i + 1}: unknown block {m_open.group(1)!r}", FINDINGS)
+            if any(b[0] == m_open.group(1) for b in found):
+                raise FactoryError(f"{doc}:{i + 1}: block {m_open.group(1)!r} appears twice", FINDINGS)
+            current = (m_open.group(1), i)
+        elif m_close:
+            if not current or current[0] != m_close.group(1):
+                raise FactoryError(f"{doc}:{i + 1}: closing marker {m_close.group(1)!r} has no matching opener", FINDINGS)
+            found.append((current[0], current[1], i))
+            current = None
+    if current:
+        raise FactoryError(f"{doc}:{current[1] + 1}: block {current[0]!r} is never closed", FINDINGS)
+    return found
+
+
+def block_diffs(doc: str, text: str, data: dict) -> tuple[list[str], list[tuple[str, int, int, list[str]]]]:
+    """Compare each marked block with its rendering. Returns (diff text lines, changes)."""
+    lines = text.split("\n")
+    out: list[str] = []
+    changes = []
+    for block, start, end in find_blocks(lines, doc):
+        have = lines[start + 1:end]
+        want = render_block(block, data)
+        if have != want:
+            changes.append((block, start, end, want))
+            out.append(f"block {block}: differs from factory.yml")
+            out += list(
+                difflib.unified_diff(have, want, f"{doc} (block {block})", "rendered from factory.yml", lineterm="")
+            )
+    return out, changes
+
+
+def cmd_render(args) -> int:
+    doc = Path(args.doc)
+    data = load_valid(resolve_config(args.config))
+    text = read_text(doc)
+    lines = text.split("\n")
+    if not find_blocks(lines, args.doc):
+        sys.stderr.write(f"factory: {args.doc} has no <!-- factory:ID --> markers\n")
+        return FINDINGS
+    diff, changes = block_diffs(args.doc, text, data)
+    if args.check:
+        if diff:
+            sys.stdout.write("\n".join(diff) + "\n")
+            return FINDINGS
+        print(f"{args.doc}: marked blocks match factory.yml")
+        return OK
+    # --write: replace from the bottom up so earlier indexes stay valid
+    for block, start, end, want in sorted(changes, key=lambda c: -c[1]):
+        lines[start + 1:end] = want
+    if changes:
+        try:
+            doc.write_text("\n".join(lines), encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {doc}: {exc.strerror}") from exc
+        print(f"{args.doc}: rewrote {len(changes)} block(s): {', '.join(c[0] for c in sorted(changes, key=lambda c: c[1]))}")
+    else:
+        print(f"{args.doc}: unchanged")
+    return OK
+
+
+# -- extraction from a hand-written doc --------------------------------------
+
+
+def _section(lines: list[str], *headings: str) -> tuple[int, list[str]]:
+    for i, line in enumerate(lines):
+        if line.strip() in headings:
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            return i + 1, lines[i + 1:j]
+    return 0, []
+
+
+def _first_cells(lines: list[str], start: int, header: str) -> list[tuple[str, int]]:
+    """First column of the first table whose header's first cell is `header`."""
+    i = 0
+    while i < len(lines):
+        row = lines[i].strip()
+        if row.startswith("|") and row[1:].split("|", 1)[0].strip() == header:
+            cells = []
+            j = i + 2  # skip the separator row
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                cells.append((lines[j].strip()[1:].split("|", 1)[0].strip(), start + j + 1))
+                j += 1
+            return cells
+        i += 1
+    return []
+
+
+def _compare(label: str, doc: str, doc_items: list[tuple[str, int]], yml_items: list[str], noun: str, out: list[str]) -> bool:
+    names = [n for n, _ in doc_items]
+    if names == yml_items:
+        out.append(f"{label}: ok ({len(names)})")
+        return True
+    out.append(f"{label}: {doc} {len(names)}, factory.yml {len(yml_items)}")
+    for name, line in doc_items:
+        if name not in yml_items:
+            out.append(f"- {name}  {doc}:{line}, missing from factory.yml")
+    for name in yml_items:
+        if name not in names:
+            out.append(f"- {name}  factory.yml, missing from {doc}")
+    if sorted(names) == sorted(yml_items):
+        out.append(f"- {noun} are the same but in a different order")
+    return False
+
+
+def outside_checks(doc: str, lines: list[str], data: dict, out: list[str]) -> bool:
+    ok = True
+    start, body = _section(lines, "## Human checkpoints", "## Human gates")
+    bullets = [b for b in body if b.startswith("- ")]
+    if len(bullets) == len(data["gates"]):
+        out.append(f"gates: ok ({len(bullets)})")
+    else:
+        ok = False
+        out.append(f"gates: {doc} {len(bullets)} bullets, factory.yml {len(data['gates'])} gates")
+    hotspots = data.get("hotspots") or []
+    paragraph = ""
+    for i, line in enumerate(lines):
+        if line.startswith("**Hotspots**"):
+            j = i
+            while j < len(lines) and lines[j].strip():
+                j += 1
+            paragraph = " ".join(" ".join(lines[i:j]).split())
+            break
+    missing = [h["name"] for h in hotspots if " ".join(h["name"].split()) not in paragraph]
+    if not paragraph and hotspots:
+        ok = False
+        out.append("hotspots: no **Hotspots** paragraph found")
+    elif missing:
+        ok = False
+        out += [f'hotspots: "{m}" not found in the Hotspots paragraph' for m in missing]
+    else:
+        out.append(f"hotspots: ok ({len(hotspots)})")
+    return ok
+
+
+def cmd_check_doc(args) -> int:
+    data = load_valid(resolve_config(args.config))
+    text = read_text(Path(args.doc))
+    lines = text.split("\n")
+    out: list[str] = []
+    ok = True
+    if args.unmarked:
+        stages = stage_map(data)
+        s_start, s_body = _section(lines, "## Stages")
+        ok &= _compare("stages", args.doc, _first_cells(s_body, s_start, "Stage"), [s["name"] for s in data["stages"]], "stages", out)
+        ok &= _compare("asks", args.doc, _first_cells(lines, 0, "Ask"), [a["text"].strip() for a in data["asks"]], "asks", out)
+        ok &= _compare("triggers", args.doc, _first_cells(lines, 0, "Trigger"), [t["text"].strip() for t in data["triggers"]], "triggers", out)
+        k_start, k_body = _section(lines, "## Skip rules")
+        skip_names = [
+            (m.group(1), k_start + i + 1)
+            for i, l in enumerate(k_body)
+            if (m := re.match(r"^- \*\*(.+?)\*\*", l))
+        ]
+        ok &= _compare("skip", args.doc, skip_names, [stages[r["stage"]]["name"] for r in data["skip"]], "skip rules", out)
+    else:
+        if not find_blocks(lines, args.doc):
+            sys.stderr.write(f"factory: {args.doc} has no <!-- factory:ID --> markers; use --unmarked to check a doc before adding them\n")
+            return FINDINGS
+        present = {b[0] for b in find_blocks(lines, args.doc)}
+        missing = [b for b in data.get("render", {}).get("blocks", []) if b not in present]
+        for b in missing:
+            out.append(f"{args.doc}: block {b}: declared in render.blocks but has no marker pair")
+        diff, _ = block_diffs(args.doc, text, data)
+        if diff or missing:
+            ok = False
+            out += diff
+        else:
+            out.append("blocks: ok")
+    ok &= outside_checks(args.doc, lines, data, out)
+    sys.stdout.write("\n".join(out) + "\n")
+    return OK if ok else FINDINGS
+
+
+# --------------------------------------------------------------------------
+# plan
+# --------------------------------------------------------------------------
+
+
+def resolve_role(stages: dict[str, dict], sid: str) -> str:
+    role = stages[sid]["role"]
+    while isinstance(role, dict):
+        role = stages[role["inherit"]]["role"]
+    return role
+
+
+def declared_facts(data: dict) -> dict[str, bool]:
+    out = {}
+    for name, spec in data["facts"].items():
+        out[name] = spec.get("default", False) if isinstance(spec, dict) else False
+    return out
+
+
+def parse_facts(data: dict, raw: list[str]) -> dict[str, bool]:
+    facts = declared_facts(data)
+    for item in raw or []:
+        name, sep, value = item.partition("=")
+        if not sep or value not in ("true", "false"):
+            raise FactoryError(f"--fact expects name=true or name=false, got {item!r}")
+        if name not in data["facts"]:
+            raise FactoryError(f"--fact {name}: not declared under facts ({', '.join(data['facts']) or 'none'})")
+        facts[name] = value == "true"
+    return facts
+
+
+def task_needs(stages: dict[str, dict], keys: dict[str, list[str]], stage: dict, platform: str | None) -> list[str]:
+    """Board keys a stage's task waits on. A needed stage that is not a task in
+    this plan (skipped, not triggered, or untracked) passes its own needs on, so
+    skipping a stage never frees its dependents early."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def walk(s: dict) -> None:
+        for n in s.get("needs") or []:
+            if n in seen:
+                continue
+            seen.add(n)
+            if n in keys:
+                for k in keys[n]:
+                    if (platform is None or len(keys[n]) == 1 or k.endswith(f"-{platform}")) and k not in out:
+                        out.append(k)
+            elif n in stages:
+                walk(stages[n])
+
+    walk(stage)
+    return out
+
+
+def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[str]) -> dict:
+    stages = stage_map(data)
+    order = {s["id"]: i for i, s in enumerate(data["stages"])}
+    asks = {a["id"]: a for a in data["asks"]}
+    if ask_id not in asks:
+        raise FactoryError(f"--ask {ask_id}: unknown ask ({', '.join(asks)})")
+    seed = asks[ask_id]["to"]
+    fired = set()
+    included = {seed}
+    changed = True
+    while changed:
+        changed = False
+        for sid in list(included):
+            for n in stages[sid].get("next", []) or []:
+                if n not in included:
+                    included.add(n)
+                    changed = True
+        if any(stages[s].get("produces_diff") for s in included):
+            for i, t in enumerate(data["triggers"]):
+                if i not in fired and matches(t["when"], facts):
+                    fired.add(i)
+                    for n in t["then"]:
+                        if n not in included:
+                            included.add(n)
+                    changed = True
+    included.discard("start")
+
+    skipped: dict[str, str] = {}
+    for rule in data["skip"]:
+        sid = rule["stage"]
+        if sid in included and sid != seed and "when" in rule and matches(rule["when"], facts):
+            skipped.setdefault(sid, rule["reason"])
+
+    # seed first, then the rest ordered by needs with document order as the tiebreak
+    rest = sorted(included - {seed}, key=order.get)
+    seq = [seed]
+    while rest:
+        for sid in rest:
+            if not (set(stages[sid].get("needs") or []) & set(rest)):
+                seq.append(sid)
+                rest.remove(sid)
+                break
+        else:  # pragma: no cover - cycles are rejected by validate
+            seq += rest
+            break
+    if "start" in stages:
+        seq.insert(0, "start")
+
+    kept = [s for s in seq if s not in skipped]
+    notes: dict[str, list[str]] = {}
+    last_kept = None
+    for sid in seq:
+        if sid in skipped:
+            notes.setdefault(last_kept, []).append(f"{stages[sid]['name']} skipped: {skipped[sid]}")
+        else:
+            last_kept = sid
+    lines = []
+    for i, sid in enumerate(kept[:-1]):
+        note = f" ({'; '.join(notes[sid])})" if sid in notes else ""
+        lines.append(f"stage: {stages[sid]['name']} → {stages[kept[i + 1]]['name']}{note}")
+    if kept[-1] in notes:
+        lines.append(f"stage: {stages[kept[-1]]['name']} ({'; '.join(notes[kept[-1]])})")
+
+    gates = []
+    for g in data["gates"]:
+        if g["stage"] in kept and matches(g.get("when"), facts):
+            name = stages[g["stage"]]["name"]
+            when = {"before": f"before {name}", "after": f"after {name}", "on-finding": f"on finding in {name}"}[g["at"]]
+            gates.append(f"{g['id']} ({when})")
+
+    tasks = []
+    explicit, per_platform, once = [], [], []
+    for sid in kept:
+        s = stages[sid]
+        if sid == "start" or s.get("plan_task") is False:
+            continue
+        if s.get("per_platform") and platforms:
+            if s.get("role_variants"):
+                explicit.append(sid)
+            else:
+                per_platform.append(sid)
+        else:
+            once.append(sid)
+    texts = []
+    for sid in explicit:
+        s = stages[sid]
+        for i, p in enumerate(platforms):
+            role = resolve_role(stages, sid)
+            if i > 0 and s["role_variants"].get("port"):
+                role = s["role_variants"]["port"]
+            texts.append(f"{sid} {p} {role}")
+    if per_platform:
+        scope = "per platform" if len(platforms) > 1 else f"on {platforms[0]}"
+        texts.append(f"{', '.join(per_platform)} {scope}")
+    if once:
+        texts.append(f"{', '.join(once)} once")
+
+    # board tasks: one per stage, per platform where the stage is per-platform
+    keys: dict[str, list[str]] = {}
+    for sid in explicit + per_platform:
+        keys[sid] = [f"{sid}-{p}" for p in platforms]
+    for sid in once:
+        keys[sid] = [sid]
+    board = []
+    for sid in kept:
+        if sid not in keys:
+            continue
+        s = stages[sid]
+        for i, key in enumerate(keys[sid]):
+            platform = platforms[i] if sid in explicit + per_platform else None
+            role = resolve_role(stages, sid)
+            if platform and i > 0 and (s.get("role_variants") or {}).get("port"):
+                role = s["role_variants"]["port"]
+            needs = task_needs(stages, keys, s, platform)
+            labels = {"step": sid, "slice": "none", "role": role}
+            if platform:
+                labels["platform"] = platform
+            board.append({
+                "key": key,
+                "text": f"{s['name']}" + (f" ({platform})" if platform else ""),
+                "labels": labels,
+                "needs": needs,
+            })
+    return {"stage_lines": lines, "gates": gates, "tasks": texts, "board": board}
+
+
+def cmd_plan(args) -> int:
+    data = load_valid(resolve_config(args.config))
+    facts = parse_facts(data, args.fact)
+    platforms = [p for p in (args.platforms or "").split(",") if p]
+    known = (data.get("platforms") or {}).get("order")
+    if known:
+        bad = [p for p in platforms if p not in known]
+        if bad:
+            raise FactoryError(f"--platforms {','.join(bad)}: not in platforms.order ({', '.join(known)})")
+        platforms.sort(key=known.index)
+    plan = build_plan(data, args.ask, facts, platforms)
+    out = list(plan["stage_lines"])
+    if plan["gates"]:
+        out.append("gates: " + ", ".join(plan["gates"]))
+    if plan["tasks"]:
+        out.append("tasks: " + "; ".join(plan["tasks"]))
+    sys.stdout.write("\n".join(out) + "\n")
+    if args.board_file:
+        try:
+            Path(args.board_file).write_text(json.dumps(plan["board"], indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {args.board_file}: {exc.strerror}") from exc
+    return OK
+
+
+# --------------------------------------------------------------------------
+# Scorecard: an append-only ramp log, counters derived from it
+# --------------------------------------------------------------------------
+
+SEVERITIES = ("none", "nit", "minor", "major", "blocker")
+AMENDABLE = ("first_run_pass", "findings", "worst", "fix_rounds", "overridden", "note")
+POLICY_SCHEMA = "ramp-policy.v1.schema.json"
+
+
+def default_state_dir() -> Path:
+    env = os.environ.get("FACTORY_STATE_DIR")
+    return Path(env) if env else Path.home() / ".claude" / "state" / "factory"
+
+
+class Ramp:
+    """The state dir: ramp-log.yml (append-only), ramp-step.yml, ramp.lock."""
+
+    def __init__(self, directory: Path):
+        self.dir = directory
+        self.log_path = directory / "ramp-log.yml"
+        self.step_path = directory / "ramp-step.yml"
+        self.lock_path = directory / "ramp.lock"
+        self._lock = None
+
+    def __enter__(self):
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            self._lock = open(self.lock_path, "a")
+            fcntl.flock(self._lock, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise FactoryError(f"cannot lock {self.dir}: {exc.strerror}") from exc
+        return self
+
+    def __exit__(self, *exc):
+        if self._lock:
+            self._lock.close()  # closing releases the flock
+
+    def events(self) -> list[dict]:
+        if not self.log_path.exists():
+            return []
+        data = read_yaml(self.log_path)
+        if data is None:
+            return []
+        if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
+            raise FactoryError(f"{self.log_path}: expected a list of events")
+        seqs = [e.get("seq") for e in data]
+        if seqs != list(range(1, len(seqs) + 1)):
+            raise FactoryError(f"{self.log_path}: seq values are not 1..N in order; the log was edited by hand")
+        return data
+
+    def append(self, event: dict) -> dict:
+        events = self.events()
+        event = {"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **event}
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as fh:
+                fh.write("- " + json.dumps(event, sort_keys=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            raise FactoryError(f"cannot write {self.log_path}: {exc.strerror}") from exc
+        return event
+
+    def step(self) -> dict | None:
+        if not self.step_path.exists():
+            return None
+        data = read_yaml(self.step_path)
+        if not isinstance(data, dict) or not isinstance(data.get("step"), int) or not isinstance(data.get("since_seq"), int):
+            raise FactoryError(f"{self.step_path}: expected {{step: N, since_seq: M}}")
+        return data
+
+    def set_step(self, step: int, since_seq: int) -> None:
+        tmp = self.step_path.with_suffix(".yml.tmp")
+        try:
+            tmp.write_text(json.dumps({"step": step, "since_seq": since_seq}) + "\n", encoding="utf-8")
+            os.replace(tmp, self.step_path)
+        except OSError as exc:
+            raise FactoryError(f"cannot write {self.step_path}: {exc.strerror}") from exc
+
+
+def load_policy(path: str | None) -> dict | None:
+    if not path:
+        return None
+    data = read_yaml(Path(path))
+    if not isinstance(data, dict):
+        raise FactoryError(f"{path}: the top level must be a mapping")
+    if data.get("version") not in (1, None):
+        raise FactoryError(f"{path}: unsupported policy version {data.get('version')!r}", VERSION)
+    schema = json.loads((SCHEMA_DIR / POLICY_SCHEMA).read_text(encoding="utf-8"))
+    errs = sorted(Draft202012Validator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    if errs:
+        for e in errs:
+            sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
+        raise FactoryError(f"{path} is not a valid ramp policy")
+    lo, start, n = data.get("min_step", 0), data.get("start_step", data.get("min_step", 0)), len(data["steps"])
+    for key, val in (("min_step", lo), ("start_step", start)):
+        if val >= n:
+            raise FactoryError(f"{path}: {key} {val} is not one of the {n} steps")
+    if start < lo:
+        raise FactoryError(f"{path}: start_step {start} is below min_step {lo}")
+    return data
+
+
+def effective_records(events: list[dict], since_seq: int = 0) -> list[dict]:
+    """Records after since_seq with every amendment applied, in log order."""
+    by_seq: dict[int, dict] = {}
+    for e in events:
+        if e.get("kind") == "record":
+            by_seq[e["seq"]] = dict(e)
+        elif e.get("kind") == "amend" and e.get("target") in by_seq:
+            by_seq[e["target"]].update(e.get("set", {}))
+    return [r for s, r in sorted(by_seq.items()) if s > since_seq]
+
+
+def is_clean(rec: dict, promote: dict) -> bool:
+    return (
+        (rec["first_run_pass"] or not promote["first_run_pass"])
+        and rec["fix_rounds"] <= promote["fix_rounds"]
+        and SEVERITIES.index(rec["worst"]) <= SEVERITIES.index(promote["worst_at_most"])
+        and not (rec["overridden"] and promote["override_breaks_streak"])
+    )
+
+
+def is_bad(rec: dict, demote: dict) -> bool:
+    return rec["fix_rounds"] >= demote["fix_rounds_at_least"]
+
+
+def trailing(records: list[dict], pred) -> int:
+    n = 0
+    for rec in reversed(records):
+        if not pred(rec):
+            break
+        n += 1
+    return n
+
+
+def start_step(policy: dict | None) -> int:
+    """The step a fresh log starts at: the policy's start_step, else its min_step, else 0."""
+    if not policy:
+        return 0
+    return policy.get("start_step", policy.get("min_step", 0))
+
+
+def derive(ramp: Ramp, policy: dict | None) -> dict:
+    st = ramp.step() or {"step": start_step(policy), "since_seq": 0}
+    recs = effective_records(ramp.events(), st["since_seq"])
+    out = {"step": st["step"], "since_seq": st["since_seq"], "records": len(recs),
+           "clean_streak": None, "bad_streak": None, "promote_eligible": False, "demote_eligible": False}
+    if policy:
+        steps = policy["steps"]
+        if st["step"] >= len(steps):
+            raise FactoryError(f"{ramp.step_path}: step {st['step']} is not in the policy ({len(steps)} steps)")
+        out["step_name"] = steps[st["step"]]
+        pro, dem = policy.get("promote"), policy.get("demote")
+        if pro:
+            out["clean_streak"] = trailing(recs, lambda r: is_clean(r, pro))
+            out["promote_eligible"] = out["clean_streak"] >= pro["streak"] and st["step"] + 1 < len(steps)
+        if dem:
+            out["bad_streak"] = trailing(recs, lambda r: is_bad(r, dem))
+            out["demote_eligible"] = out["bad_streak"] >= dem["streak"] and st["step"] > policy.get("min_step", 0)
+    return out
+
+
+def change_step(ramp: Ramp, policy: dict, to: int, reason: str, by: str) -> None:
+    cur = ramp.step() or {"step": 0, "since_seq": 0}
+    ev = ramp.append({"kind": "step", "from": cur["step"], "to": to, "reason": reason, "by": by})
+    ramp.set_step(to, ev["seq"])
+    sys.stdout.write(f"step: {cur['step']} -> {to} ({policy['steps'][to]}), by {by}: {reason}\n")
+
+
+def ensure_started(ramp: Ramp, step: int = 0) -> None:
+    if ramp.step() is None:
+        ev = ramp.append({"kind": "step", "from": None, "to": step, "reason": "init", "by": "factory"})
+        ramp.set_step(step, ev["seq"])
+
+
+def int_arg(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an integer")
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return n
+
+
+def check_record(rec: dict) -> None:
+    if (rec["findings"] == 0) != (rec["worst"] == "none"):
+        raise FactoryError("--findings and --worst disagree: 0 findings means worst none, and the reverse")
+
+
+def cmd_scorecard(args) -> int:
+    policy = load_policy(args.policy)
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    sub = args.sc_cmd
+    if sub in ("status",) and not ramp.log_path.exists() and not ramp.step_path.exists():
+        return report_and_apply(ramp, policy, apply=False, as_json=args.json)
+    with ramp:
+        if sub == "init":
+            if args.step is None:
+                args.step = start_step(policy)
+            if ramp.step() is not None:
+                raise FactoryError(f"{ramp.dir} is already initialised; use promote/demote to move the step")
+            if policy and args.step < policy.get("min_step", 0):
+                raise FactoryError(f"--step {args.step}: below the policy's min_step {policy['min_step']}")
+            if policy and args.step >= len(policy["steps"]):
+                raise FactoryError(f"--step {args.step}: the policy has {len(policy['steps'])} steps")
+            ensure_started(ramp, args.step)
+            sys.stdout.write(f"initialised at step {args.step}\n")
+            return OK
+        if sub == "record":
+            ensure_started(ramp, start_step(policy))
+            rec = {"kind": "record", "task": args.task, "first_run_pass": args.first_run == "pass",
+                   "findings": args.findings, "worst": args.worst, "fix_rounds": args.fix_rounds,
+                   "overridden": args.overridden}
+            if args.model:
+                rec["model"] = args.model
+            if args.note:
+                rec["note"] = args.note
+            check_record(rec)
+            for e in ramp.events():
+                if e.get("kind") == "record" and e.get("task") == args.task:
+                    raise FactoryError(f"task {args.task!r} is already recorded (seq {e['seq']}); use `scorecard amend {e['seq']}`")
+            ev = ramp.append(rec)
+            sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
+            return report_and_apply(ramp, policy, apply=True)
+        if sub == "amend":
+            events = ramp.events()
+            target = next((e for e in events if e["seq"] == args.seq and e.get("kind") == "record"), None)
+            if not target:
+                raise FactoryError(f"seq {args.seq} is not a record")
+            changes: dict = {}
+            for item in args.set:
+                key, _, raw = item.partition("=")
+                if key not in AMENDABLE:
+                    raise FactoryError(f"--set {key}: amendable fields are {', '.join(AMENDABLE)}")
+                if key in ("first_run_pass", "overridden"):
+                    if raw not in ("true", "false"):
+                        raise FactoryError(f"--set {key}: expected true or false")
+                    changes[key] = raw == "true"
+                elif key in ("findings", "fix_rounds"):
+                    changes[key] = int_arg(raw)
+                elif key == "worst":
+                    if raw not in SEVERITIES:
+                        raise FactoryError(f"--set worst: one of {', '.join(SEVERITIES)}")
+                    changes[key] = raw
+                else:
+                    changes[key] = raw
+            merged = effective_records(events)  # all records, amendments applied
+            current = next(r for r in merged if r["seq"] == args.seq)
+            check_record({**current, **changes})
+            ev = ramp.append({"kind": "amend", "target": args.seq, "set": changes, "reason": args.reason})
+            sys.stdout.write(f"amended seq {args.seq} (log seq {ev['seq']})\n")
+            return report_and_apply(ramp, policy, apply=True)
+        if sub in ("promote", "demote"):
+            if not policy:
+                raise FactoryError(f"{sub} needs --policy")
+            ensure_started(ramp, start_step(policy))
+            state = derive(ramp, policy)
+            rule = policy.get("promote" if sub == "promote" else "demote")
+            if not rule:
+                raise FactoryError(f"the policy has no {sub} rule")
+            if not state[f"{sub}_eligible"]:
+                raise FactoryError(f"not eligible to {sub}: see `scorecard status`", FINDINGS)
+            needs = rule["needs_human"]
+            if needs and not args.approved_by:
+                raise FactoryError(f"the policy says {sub} needs a human: pass --approved-by NAME", FINDINGS)
+            change_step(ramp, policy, state["step"] + (1 if sub == "promote" else -1), f"{sub} (policy)", args.approved_by or "factory")
+            return OK
+        if sub == "status":
+            return report_and_apply(ramp, policy, apply=False, as_json=args.json)
+    return USAGE  # pragma: no cover
+
+
+def report_and_apply(ramp: Ramp, policy: dict | None, apply: bool, as_json: bool = False) -> int:
+    state = derive(ramp, policy)
+    if apply and policy and state["demote_eligible"] and not policy["demote"]["needs_human"]:
+        change_step(ramp, policy, state["step"] - 1, "demote (policy)", "factory")
+        state = derive(ramp, policy)
+    if as_json:
+        sys.stdout.write(json.dumps(state) + "\n")
+        return OK
+    name = f" ({state['step_name']})" if "step_name" in state else ""
+    lines = [f"step: {state['step']}{name}", f"records since last step change: {state['records']}"]
+    if policy:
+        if policy.get("promote"):
+            lines.append(f"clean streak: {state['clean_streak']}/{policy['promote']['streak']}"
+                         f"  promote eligible: {'yes' if state['promote_eligible'] else 'no'}")
+        if policy.get("demote"):
+            lines.append(f"bad streak: {state['bad_streak']}/{policy['demote']['streak']}"
+                         f"  demote eligible: {'yes' if state['demote_eligible'] else 'no'}")
+    else:
+        lines.append("no --policy: counters only, no thresholds applied")
+    sys.stdout.write("\n".join(lines) + "\n")
+    return OK
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):  # argparse exits 2 already; keep the message shape
+        self.print_usage(sys.stderr)
+        sys.stderr.write(f"factory: {message}\n")
+        raise SystemExit(USAGE)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = Parser(prog="factory", description="Check and use a project's factory.yml.")
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=Parser)
+
+    v = sub.add_parser("validate", help="check a factory.yml against the schema and the semantic rules")
+    v.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml)")
+    v.add_argument("--root", help="repo root; checks that hotspot vector files exist under it")
+    v.add_argument("--strict", action="store_true", help="treat warnings as findings")
+
+    r = sub.add_parser("render", help="rewrite or check the blocks between <!-- factory:ID --> markers")
+    r.add_argument("doc", help="the markdown doc holding the markers")
+    r.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    mode = r.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--write", action="store_true", help="rewrite blocks that differ")
+    mode.add_argument("--check", action="store_true", help="print a diff and exit 1 when a block differs")
+
+    c = sub.add_parser("check-doc", help="check a doc against factory.yml")
+    c.add_argument("doc", help="the markdown doc")
+    c.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    c.add_argument("--unmarked", action="store_true", help="compare a doc that has no markers yet: stage, ask, trigger and skip names, gate count, hotspot names")
+
+    pl = sub.add_parser("plan", help="print the stage lines a task would take, without writing to a board")
+    pl.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    pl.add_argument("--ask", required=True, help="an ask id from factory.yml")
+    pl.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="decide a fact; repeatable")
+    pl.add_argument("--platforms", help="comma-separated platforms the task touches")
+    pl.add_argument("--board-file", metavar="OUT.json", help="write a `vercel board tasks create --file` payload")
+    sc = sub.add_parser("scorecard", help="keep an append-only ramp log and derive streaks from it")
+    sc.add_argument("--policy", help="a ramp policy file (schema/ramp-policy.v1.schema.json); without one only counters are shown")
+    sc.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    ssub = sc.add_subparsers(dest="sc_cmd", required=True, parser_class=Parser)
+    si = ssub.add_parser("init", help="start the log at a step")
+    si.add_argument("--step", type=int_arg, default=None, help="default: the policy's start_step, else min_step, else 0")
+    sr = ssub.add_parser("record", help="append one finished task")
+    sr.add_argument("--task", required=True)
+    sr.add_argument("--first-run", required=True, choices=["pass", "fail"], help="did the task's checks pass on the first run")
+    sr.add_argument("--fix-rounds", required=True, type=int_arg)
+    sr.add_argument("--findings", type=int_arg, default=0, help="review findings")
+    sr.add_argument("--worst", choices=SEVERITIES, default="none", help="worst review finding")
+    sr.add_argument("--overridden", action="store_true", help="the human overrode the result")
+    sr.add_argument("--model")
+    sr.add_argument("--note")
+    sa = ssub.add_parser("amend", help="correct a record by appending an amendment")
+    sa.add_argument("seq", type=int_arg)
+    sa.add_argument("--set", action="append", required=True, metavar="FIELD=VALUE")
+    sa.add_argument("--reason", required=True)
+    for name in ("promote", "demote"):
+        sp = ssub.add_parser(name, help=f"{name} one step when the policy says the record allows it")
+        sp.add_argument("--approved-by", metavar="NAME", help="who approved; required when the policy sets needs_human")
+    st = ssub.add_parser("status", help="show the step, streaks and eligibility")
+    st.add_argument("--json", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.cmd == "validate":
+            return validate_file(
+                resolve_config(args.path),
+                Path(args.root) if args.root else None,
+                args.strict,
+            )
+        if args.cmd == "render":
+            return cmd_render(args)
+        if args.cmd == "check-doc":
+            return cmd_check_doc(args)
+        if args.cmd == "plan":
+            return cmd_plan(args)
+        if args.cmd == "scorecard":
+            return cmd_scorecard(args)
+    except FactoryError as exc:
+        sys.stderr.write(f"factory: {exc}\n")
+        return exc.code
+    return USAGE  # pragma: no cover
+
+
+if __name__ == "__main__":
+    sys.exit(main())

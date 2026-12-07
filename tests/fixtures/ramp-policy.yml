@@ -1,0 +1,5 @@
+version: 1
+steps: [step-a, step-b, step-c]
+min_step: 0
+promote: {streak: 2, fix_rounds: 0, worst_at_most: nit, override_breaks_streak: true, first_run_pass: true, needs_human: true}
+demote: {streak: 2, fix_rounds_at_least: 1, needs_human: false}

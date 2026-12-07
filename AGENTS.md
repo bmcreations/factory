@@ -1,7 +1,8 @@
 # AGENTS.md
 
-This repo is a Claude Code plugin. Its product is `skills/factory/SKILL.md` and the templates next
-to it. There is no code, build or test suite.
+This repo is a Claude Code plugin. Its product is `skills/factory/SKILL.md`, the templates and
+default `factory.yml` next to it, and `bin/factory`, a single-file Python tool that validates and
+uses a `factory.yml`. The tool depends on PyYAML and jsonschema only.
 
 ## Rules for changes
 
@@ -12,15 +13,25 @@ to it. There is no code, build or test suite.
 - Keep `SKILL.md` short enough to read in one pass. Move reference material to `references/`.
 - A rule that tells agents what to do goes in as a recipe (what the output is, in order), not as
   a list of prohibitions.
+- `bin/factory` stays one file, Python 3.10+, with no dependency beyond `requirements.txt`. Exit
+  codes: 0 clean, 1 findings, 2 usage/IO/parse, 3 unsupported version. A new command gets tests
+  for each exit code it can return.
+- Fixtures under `tests/fixtures/` stay generic: invented platforms, stages and hotspots only.
+- `schema/factory.v1.schema.json` is the contract for `factory.yml`. A key added there is
+  reflected in `factory.default.yml`, `bin/factory validate` and the README tool table in the
+  same change.
 - Version bumps: edit `version` in `.claude-plugin/plugin.json` only.
 
 ## Check before committing
 
 ```sh
+python3 -m pip install --require-hashes -r requirements.txt
+python3 -m unittest
+bin/factory validate skills/factory/references/factory.default.yml --strict
 claude plugin validate .
 ```
 
-It should report no errors. Warnings about a missing icon are known.
+All four should pass; `claude plugin validate` should report no errors. Warnings about a missing icon are known.
 
 ## Install from a checkout
 
@@ -31,5 +42,5 @@ claude plugin install factory@factory --scope project
 
 ## If you are an agent using the skill
 
-Read `skills/factory/SKILL.md`. The project's own `docs/pipeline.md`, if any, supplies the stage
-table and gates; where the two disagree on stages, the project file wins.
+Read `skills/factory/SKILL.md`. The project's own `factory.yml` (or `docs/pipeline.md`), if any,
+supplies the stage table and gates; where the two disagree on stages, the project file wins.

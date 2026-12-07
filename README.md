@@ -29,7 +29,7 @@ For one repository only, run the second command inside it with `--scope project`
 `enabledPlugins` to the repo's `.claude/settings.json`, so teammates are prompted to install it too.
 
 Check it loaded: start a session and ask which skills it has; `factory:factory` should be listed.
-It has no build step and no runtime dependencies.
+The skill itself needs nothing else. The optional `bin/factory` tool needs Python 3.10+ and two packages; see [The `factory` tool](#the-factory-tool).
 
 ## Use it
 
@@ -46,13 +46,40 @@ It names two ways to start the orchestrator:
 
 ## Extend it for a project
 
-The skill holds the generic rules. A project supplies its own stages, triggers, gates and skip
-rules in `docs/pipeline.md`. Copy
-[`skills/factory/references/stages-template.md`](skills/factory/references/stages-template.md)
-and edit it. Keep the file readable on its own, so it still works for someone without the plugin.
+The skill holds the generic rules. A project supplies its own stages, asks, triggers, skip rules,
+gates, review checks, roles and limits in a `factory.yml` at the repo root (or in `docs/`). Copy
+[`skills/factory/references/factory.default.yml`](skills/factory/references/factory.default.yml)
+and edit it; [`schema/factory.v1.schema.json`](schema/factory.v1.schema.json) describes every key.
+
+A project that prefers prose can keep a `docs/pipeline.md` instead, copied from
+[`stages-template.md`](skills/factory/references/stages-template.md). Keep it readable on its
+own, so it still works for someone without the plugin.
 
 Model choice is per device, so the plugin ships only a shape for it:
 [`roster-template.md`](skills/factory/references/roster-template.md).
+
+## The `factory` tool
+
+`bin/factory` is one Python file. It checks and uses a `factory.yml`:
+
+```sh
+python3 -m pip install --require-hashes -r requirements.txt   # PyYAML and jsonschema, pinned
+bin/factory validate [PATH] [--root DIR] [--strict]
+bin/factory render DOC --write | --check [--config FILE]
+bin/factory check-doc DOC [--unmarked] [--config FILE]
+bin/factory plan --ask ID [--fact NAME=true|false ...] [--platforms a,b] [--board-file OUT.json]
+bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|status|promote|demote
+```
+
+| Command | Does |
+|---|---|
+| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. |
+| `render` | Rewrites the tables between `<!-- factory:ID -->` markers in a doc, or prints a diff of what differs. |
+| `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. |
+| `plan` | Prints the stage lines, gates and per-platform tasks an ask would take, and can write a board task file. |
+| `scorecard` | Keeps an append-only log of finished tasks and derives streaks from it. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
+
+Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`.
 
 ## Layout
 
@@ -60,12 +87,17 @@ Model choice is per device, so the plugin ships only a shape for it:
 .claude-plugin/plugin.json        plugin manifest
 .claude-plugin/marketplace.json   makes this repo installable as a marketplace
 skills/factory/SKILL.md           the skill
-skills/factory/references/        templates a project copies
+skills/factory/references/        default factory.yml, templates, scorecard notes
+schema/                           factory.yml, roles and ramp-policy schemas
+bin/factory                       the validate, render, check-doc, plan and scorecard tool
+tests/                            unittest suite with generic fixtures
+requirements.txt                  hashed pins for PyYAML and jsonschema
+.github/workflows/check.yml       CI: unit tests and a validate run
 ```
 
 ## Status
 
-Version 0.1.0. A small role-play check (Sonnet, no tools, no user-level instructions, 5 runs
+Version 0.3.0. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
 per arm, 3 scenarios, with and without the skill text) found the skill changes behaviour: under
 "skip the ceremony" pressure the main session started one orchestrator and kept review in 5 of 5
 runs against 0 of 5 without the skill, and after two failed attempts it re-scoped without a third
