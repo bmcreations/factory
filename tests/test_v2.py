@@ -165,6 +165,38 @@ class StricterChecks(Tmp):
         code, _, _ = self.validate(mutate, V1_DEFAULT)
         self.assertEqual(code, 1)
 
+    def test_an_x_key_in_slices_kinds_is_still_a_role_in_version_1(self):
+        code, _, err = self.validate(lambda d: d["slices"]["kinds"].update({"x-note": "kept"}), V1_DEFAULT)
+        self.assertEqual(code, 1)
+        self.assertIn("slices.kinds.x-note: [role] unknown role 'kept'", err)
+
+    def test_x_keys_reach_no_output(self):
+        def mutate(d):
+            d["repos"][0]["platform"] = "alpha"
+            d["platforms"] = {"order": ["alpha"]}
+            d["stages"][2]["role_variants"] = {"slice": "from-slices", "x-why": "kept"}
+            d["slices"]["kinds"]["x-why"] = "not a role"
+            d["slices"]["seams"] = {"alpha": ["screens"], "x-note": "kept"}
+            d["hotspots"] = [{"id": "h", "name": "H", "paths": {"alpha": ["a/**"], "x-note": "kept"}, "vectors": ["h.json"]}]
+            d["render"] = {"blocks": ["stages", "asks", "triggers", "skip", "review-gate", "gates", "loops"]}
+        path = self.config(mutate)
+        code, _, err = run("validate", path)
+        self.assertEqual(code, 0, err)
+        doc = self.dir / "pipeline.md"
+        doc.write_text("".join(f"<!-- factory:{b} -->\n<!-- /factory:{b} -->\n" for b in yaml.safe_load(path.read_text())["render"]["blocks"]))
+        code, _, err = run("render", doc, "--config", path, "--write")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("x-", doc.read_text())
+        board = self.dir / "board.json"
+        for ask in ("plan-or-spec", "change", "ambiguous"):
+            for extra in ((), ("--platforms", "alpha", "--board-file", board)):
+                with self.subTest(ask=ask, extra=extra):
+                    code, out, err = run("plan", "--config", path, "--ask", ask, *extra)
+                    self.assertEqual(code, 0, err)
+                    self.assertNotIn("x-", out + err)
+                    if extra:
+                        self.assertNotIn("x-", board.read_text())
+
     def test_a_when_skip_on_an_entry_only_stage_warns(self):
         rule = {"stage": "spec", "reason": "r", "text": "is skipped.", "when": {"behavior_change": True}}
         code, _, err = self.validate(lambda d: d["skip"].append(rule))
