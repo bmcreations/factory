@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import fcntl
 import json
+import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -809,6 +812,286 @@ def cmd_plan(args) -> int:
 
 
 # --------------------------------------------------------------------------
+# Scorecard: an append-only ramp log, counters derived from it
+# --------------------------------------------------------------------------
+
+SEVERITIES = ("none", "nit", "minor", "major", "blocker")
+AMENDABLE = ("first_run_pass", "findings", "worst", "fix_rounds", "overridden", "note")
+POLICY_SCHEMA = "ramp-policy.v1.schema.json"
+
+
+def default_state_dir() -> Path:
+    env = os.environ.get("FACTORY_STATE_DIR")
+    return Path(env) if env else Path.home() / ".claude" / "state" / "factory"
+
+
+class Ramp:
+    """The state dir: ramp-log.yml (append-only), ramp-step.yml, ramp.lock."""
+
+    def __init__(self, directory: Path):
+        self.dir = directory
+        self.log_path = directory / "ramp-log.yml"
+        self.step_path = directory / "ramp-step.yml"
+        self.lock_path = directory / "ramp.lock"
+        self._lock = None
+
+    def __enter__(self):
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            self._lock = open(self.lock_path, "a")
+            fcntl.flock(self._lock, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise FactoryError(f"cannot lock {self.dir}: {exc.strerror}") from exc
+        return self
+
+    def __exit__(self, *exc):
+        if self._lock:
+            self._lock.close()  # closing releases the flock
+
+    def events(self) -> list[dict]:
+        if not self.log_path.exists():
+            return []
+        data = read_yaml(self.log_path)
+        if data is None:
+            return []
+        if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
+            raise FactoryError(f"{self.log_path}: expected a list of events")
+        seqs = [e.get("seq") for e in data]
+        if seqs != list(range(1, len(seqs) + 1)):
+            raise FactoryError(f"{self.log_path}: seq values are not 1..N in order; the log was edited by hand")
+        return data
+
+    def append(self, event: dict) -> dict:
+        events = self.events()
+        event = {"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **event}
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as fh:
+                fh.write("- " + json.dumps(event, sort_keys=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            raise FactoryError(f"cannot write {self.log_path}: {exc.strerror}") from exc
+        return event
+
+    def step(self) -> dict | None:
+        if not self.step_path.exists():
+            return None
+        data = read_yaml(self.step_path)
+        if not isinstance(data, dict) or not isinstance(data.get("step"), int) or not isinstance(data.get("since_seq"), int):
+            raise FactoryError(f"{self.step_path}: expected {{step: N, since_seq: M}}")
+        return data
+
+    def set_step(self, step: int, since_seq: int) -> None:
+        tmp = self.step_path.with_suffix(".yml.tmp")
+        try:
+            tmp.write_text(json.dumps({"step": step, "since_seq": since_seq}) + "\n", encoding="utf-8")
+            os.replace(tmp, self.step_path)
+        except OSError as exc:
+            raise FactoryError(f"cannot write {self.step_path}: {exc.strerror}") from exc
+
+
+def load_policy(path: str | None) -> dict | None:
+    if not path:
+        return None
+    data = read_yaml(Path(path))
+    if not isinstance(data, dict):
+        raise FactoryError(f"{path}: the top level must be a mapping")
+    if data.get("version") not in (1, None):
+        raise FactoryError(f"{path}: unsupported policy version {data.get('version')!r}", VERSION)
+    schema = json.loads((SCHEMA_DIR / POLICY_SCHEMA).read_text(encoding="utf-8"))
+    errs = sorted(Draft202012Validator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    if errs:
+        for e in errs:
+            sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
+        raise FactoryError(f"{path} is not a valid ramp policy")
+    return data
+
+
+def effective_records(events: list[dict], since_seq: int = 0) -> list[dict]:
+    """Records after since_seq with every amendment applied, in log order."""
+    by_seq: dict[int, dict] = {}
+    for e in events:
+        if e.get("kind") == "record":
+            by_seq[e["seq"]] = dict(e)
+        elif e.get("kind") == "amend" and e.get("target") in by_seq:
+            by_seq[e["target"]].update(e.get("set", {}))
+    return [r for s, r in sorted(by_seq.items()) if s > since_seq]
+
+
+def is_clean(rec: dict, promote: dict) -> bool:
+    return (
+        bool(rec["first_run_pass"])
+        and rec["fix_rounds"] <= promote.get("fix_rounds", 0)
+        and SEVERITIES.index(rec["worst"]) <= SEVERITIES.index(promote.get("worst_at_most", "none"))
+        and not (rec["overridden"] and promote.get("override_breaks_streak", True))
+    )
+
+
+def is_bad(rec: dict, demote: dict) -> bool:
+    return rec["fix_rounds"] >= demote["fix_rounds_at_least"]
+
+
+def trailing(records: list[dict], pred) -> int:
+    n = 0
+    for rec in reversed(records):
+        if not pred(rec):
+            break
+        n += 1
+    return n
+
+
+def derive(ramp: Ramp, policy: dict | None) -> dict:
+    st = ramp.step() or {"step": 0, "since_seq": 0}
+    recs = effective_records(ramp.events(), st["since_seq"])
+    out = {"step": st["step"], "since_seq": st["since_seq"], "records": len(recs),
+           "clean_streak": None, "bad_streak": None, "promote_eligible": False, "demote_eligible": False}
+    if policy:
+        steps = policy["steps"]
+        if st["step"] >= len(steps):
+            raise FactoryError(f"{ramp.step_path}: step {st['step']} is not in the policy ({len(steps)} steps)")
+        out["step_name"] = steps[st["step"]]
+        pro, dem = policy.get("promote"), policy.get("demote")
+        if pro:
+            out["clean_streak"] = trailing(recs, lambda r: is_clean(r, pro))
+            out["promote_eligible"] = out["clean_streak"] >= pro["streak"] and st["step"] + 1 < len(steps)
+        if dem:
+            out["bad_streak"] = trailing(recs, lambda r: is_bad(r, dem))
+            out["demote_eligible"] = out["bad_streak"] >= dem["streak"] and st["step"] > policy.get("min_step", 0)
+    return out
+
+
+def change_step(ramp: Ramp, policy: dict, to: int, reason: str, by: str) -> None:
+    cur = ramp.step() or {"step": 0, "since_seq": 0}
+    ev = ramp.append({"kind": "step", "from": cur["step"], "to": to, "reason": reason, "by": by})
+    ramp.set_step(to, ev["seq"])
+    sys.stdout.write(f"step: {cur['step']} -> {to} ({policy['steps'][to]}), by {by}: {reason}\n")
+
+
+def ensure_started(ramp: Ramp, step: int = 0) -> None:
+    if ramp.step() is None:
+        ev = ramp.append({"kind": "step", "from": None, "to": step, "reason": "init", "by": "factory"})
+        ramp.set_step(step, ev["seq"])
+
+
+def int_arg(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an integer")
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return n
+
+
+def check_record(rec: dict) -> None:
+    if (rec["findings"] == 0) != (rec["worst"] == "none"):
+        raise FactoryError("--findings and --worst disagree: 0 findings means worst none, and the reverse")
+
+
+def cmd_scorecard(args) -> int:
+    policy = load_policy(args.policy)
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    sub = args.sc_cmd
+    if sub in ("status",) and not ramp.log_path.exists() and not ramp.step_path.exists():
+        sys.stdout.write("step: 0\nrecords since last step change: 0\n")
+        return OK
+    with ramp:
+        if sub == "init":
+            if ramp.step() is not None:
+                raise FactoryError(f"{ramp.dir} is already initialised; use promote/demote to move the step")
+            if policy and args.step >= len(policy["steps"]):
+                raise FactoryError(f"--step {args.step}: the policy has {len(policy['steps'])} steps")
+            ensure_started(ramp, args.step)
+            sys.stdout.write(f"initialised at step {args.step}\n")
+            return OK
+        if sub == "record":
+            ensure_started(ramp)
+            rec = {"kind": "record", "task": args.task, "first_run_pass": args.first_run == "pass",
+                   "findings": args.findings, "worst": args.worst, "fix_rounds": args.fix_rounds,
+                   "overridden": args.overridden}
+            if args.model:
+                rec["model"] = args.model
+            if args.note:
+                rec["note"] = args.note
+            check_record(rec)
+            for e in ramp.events():
+                if e.get("kind") == "record" and e.get("task") == args.task:
+                    raise FactoryError(f"task {args.task!r} is already recorded (seq {e['seq']}); use `scorecard amend {e['seq']}`")
+            ev = ramp.append(rec)
+            sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
+            return report_and_apply(ramp, policy, apply=True)
+        if sub == "amend":
+            events = ramp.events()
+            target = next((e for e in events if e["seq"] == args.seq and e.get("kind") == "record"), None)
+            if not target:
+                raise FactoryError(f"seq {args.seq} is not a record")
+            changes: dict = {}
+            for item in args.set:
+                key, _, raw = item.partition("=")
+                if key not in AMENDABLE:
+                    raise FactoryError(f"--set {key}: amendable fields are {', '.join(AMENDABLE)}")
+                if key in ("first_run_pass", "overridden"):
+                    if raw not in ("true", "false"):
+                        raise FactoryError(f"--set {key}: expected true or false")
+                    changes[key] = raw == "true"
+                elif key in ("findings", "fix_rounds"):
+                    changes[key] = int_arg(raw)
+                elif key == "worst":
+                    if raw not in SEVERITIES:
+                        raise FactoryError(f"--set worst: one of {', '.join(SEVERITIES)}")
+                    changes[key] = raw
+                else:
+                    changes[key] = raw
+            merged = effective_records(events)  # all records, amendments applied
+            current = next(r for r in merged if r["seq"] == args.seq)
+            check_record({**current, **changes})
+            ev = ramp.append({"kind": "amend", "target": args.seq, "set": changes, "reason": args.reason})
+            sys.stdout.write(f"amended seq {args.seq} (log seq {ev['seq']})\n")
+            return report_and_apply(ramp, policy, apply=False)
+        if sub in ("promote", "demote"):
+            if not policy:
+                raise FactoryError(f"{sub} needs --policy")
+            ensure_started(ramp)
+            state = derive(ramp, policy)
+            rule = policy.get("promote" if sub == "promote" else "demote")
+            if not rule:
+                raise FactoryError(f"the policy has no {sub} rule")
+            if not state[f"{sub}_eligible"]:
+                raise FactoryError(f"not eligible to {sub}: see `scorecard status`", FINDINGS)
+            needs = rule.get("needs_human", sub == "promote")
+            if needs and not args.approved_by:
+                raise FactoryError(f"the policy says {sub} needs a human: pass --approved-by NAME", FINDINGS)
+            change_step(ramp, policy, state["step"] + (1 if sub == "promote" else -1), f"{sub} (policy)", args.approved_by or "factory")
+            return OK
+        if sub == "status":
+            return report_and_apply(ramp, policy, apply=False, as_json=args.json)
+    return USAGE  # pragma: no cover
+
+
+def report_and_apply(ramp: Ramp, policy: dict | None, apply: bool, as_json: bool = False) -> int:
+    state = derive(ramp, policy)
+    if apply and policy and state["demote_eligible"] and not policy["demote"].get("needs_human", False):
+        change_step(ramp, policy, state["step"] - 1, "demote (policy)", "factory")
+        state = derive(ramp, policy)
+    if as_json:
+        sys.stdout.write(json.dumps(state) + "\n")
+        return OK
+    name = f" ({state['step_name']})" if "step_name" in state else ""
+    lines = [f"step: {state['step']}{name}", f"records since last step change: {state['records']}"]
+    if policy:
+        if policy.get("promote"):
+            lines.append(f"clean streak: {state['clean_streak']}/{policy['promote']['streak']}"
+                         f"  promote eligible: {'yes' if state['promote_eligible'] else 'no'}")
+        if policy.get("demote"):
+            lines.append(f"bad streak: {state['bad_streak']}/{policy['demote']['streak']}"
+                         f"  demote eligible: {'yes' if state['demote_eligible'] else 'no'}")
+    else:
+        lines.append("no --policy: counters only, no thresholds applied")
+    sys.stdout.write("\n".join(lines) + "\n")
+    return OK
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -847,6 +1130,30 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="decide a fact; repeatable")
     pl.add_argument("--platforms", help="comma-separated platforms the task touches")
     pl.add_argument("--board-file", metavar="OUT.json", help="write a `vercel board tasks create --file` payload")
+    sc = sub.add_parser("scorecard", help="keep an append-only ramp log and derive streaks from it")
+    sc.add_argument("--policy", help="a ramp policy file (schema/ramp-policy.v1.schema.json); without one only counters are shown")
+    sc.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    ssub = sc.add_subparsers(dest="sc_cmd", required=True, parser_class=Parser)
+    si = ssub.add_parser("init", help="start the log at a step")
+    si.add_argument("--step", type=int_arg, default=0)
+    sr = ssub.add_parser("record", help="append one finished task")
+    sr.add_argument("--task", required=True)
+    sr.add_argument("--first-run", required=True, choices=["pass", "fail"], help="did the task's checks pass on the first run")
+    sr.add_argument("--fix-rounds", required=True, type=int_arg)
+    sr.add_argument("--findings", type=int_arg, default=0, help="review findings")
+    sr.add_argument("--worst", choices=SEVERITIES, default="none", help="worst review finding")
+    sr.add_argument("--overridden", action="store_true", help="the human overrode the result")
+    sr.add_argument("--model")
+    sr.add_argument("--note")
+    sa = ssub.add_parser("amend", help="correct a record by appending an amendment")
+    sa.add_argument("seq", type=int_arg)
+    sa.add_argument("--set", action="append", required=True, metavar="FIELD=VALUE")
+    sa.add_argument("--reason", required=True)
+    for name in ("promote", "demote"):
+        sp = ssub.add_parser(name, help=f"{name} one step when the policy says the record allows it")
+        sp.add_argument("--approved-by", metavar="NAME", help="who approved; required when the policy sets needs_human")
+    st = ssub.add_parser("status", help="show the step, streaks and eligibility")
+    st.add_argument("--json", action="store_true")
     return p
 
 
@@ -865,6 +1172,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_check_doc(args)
         if args.cmd == "plan":
             return cmd_plan(args)
+        if args.cmd == "scorecard":
+            return cmd_scorecard(args)
     except FactoryError as exc:
         sys.stderr.write(f"factory: {exc}\n")
         return exc.code
