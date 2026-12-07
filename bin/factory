@@ -2,10 +2,11 @@
 """factory: check and use a project's factory.yml.
 
     factory validate [PATH] [--root DIR] [--strict]
-    factory render DOC [--config PATH] (--write | --check)
-    factory check-doc DOC [--config PATH] [--unmarked]
+    factory render [DOC] [--config PATH] (--write | --check)
+    factory check-doc [DOC] [--config PATH] [--unmarked]
     factory plan --ask ID [--fact KEY=BOOL ...] [--platforms A,B] [--board-file PATH]
     factory scorecard [--policy PATH] [--state-dir DIR] init|record|amend|status|promote|demote
+    factory migrate [PATH] [--write | --check]
 
 Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
 Depends on PyYAML and jsonschema only.
@@ -33,7 +34,7 @@ except ImportError as exc:  # pragma: no cover - environment problem
     raise SystemExit(2)
 
 OK, FINDINGS, USAGE, VERSION = 0, 1, 2, 3
-SUPPORTED_VERSIONS = (1,)
+SUPPORTED_VERSIONS = (1, 2)
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_DIR = ROOT / "schema"
 CONFIG_NAMES = ("factory.yml", "docs/factory.yml")
@@ -202,6 +203,47 @@ def _dupes(items):
     return dup
 
 
+def gates_of(data: dict) -> list[dict]:
+    """Every gate as one flat list. Each copy carries its stage id, its approver
+    (default human) and `path`, the place findings name. Version 1 reads the
+    top-level list; version 2 reads stages[].gates in stage order, then list order."""
+    out: list[dict] = []
+    if data.get("version") == 1:
+        for i, g in enumerate(data.get("gates") or []):
+            if isinstance(g, dict):
+                out.append({**g, "approver": g.get("approver", "human"), "path": f"gates[{i}]"})
+        return out
+    for i, s in enumerate(data.get("stages") or []):
+        if not isinstance(s, dict):
+            continue
+        for j, g in enumerate(s.get("gates") or []):
+            if isinstance(g, dict):
+                out.append({
+                    **g, "stage": s.get("id"), "approver": g.get("approver", "human"),
+                    "path": f"stages[{i}].gates[{j}]",
+                })
+    return out
+
+
+def runs_before(data: dict, sid: str) -> set[str]:
+    """Stages that run before `sid` through needs, or through next read backwards."""
+    preds: dict[str, set[str]] = {}
+    for s in data.get("stages") or []:
+        if not isinstance(s, dict) or "id" not in s:
+            continue
+        preds.setdefault(s["id"], set()).update(s.get("needs") or [])
+        for n in s.get("next") or []:
+            preds.setdefault(n, set()).add(s["id"])
+    seen: set[str] = set()
+    todo = list(preds.get(sid, ()))
+    while todo:
+        cur = todo.pop()
+        if cur not in seen:
+            seen.add(cur)
+            todo += preds.get(cur, ())
+    return seen
+
+
 def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
     builtin = load_roles()
     stages = data.get("stages", [])
@@ -252,8 +294,9 @@ def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
             for c in s.get("checks", []) or []:
                 if c not in check_ids:
                     report.error(f"stages[{i}].checks", f"[check-ref] unknown check {c!r}")
-    for key in ("asks", "gates"):
-        ids = [x.get("id") for x in data.get(key, []) if isinstance(x, dict)]
+    gates = gates_of(data)
+    for key, items in (("asks", data.get("asks", [])), ("gates", gates)):
+        ids = [x.get("id") for x in items if isinstance(x, dict)]
         for dup in _dupes(ids):
             report.error(key, f"[{key}-id] duplicate id {dup!r}")
 
@@ -314,15 +357,16 @@ def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
             continue
         role(f"stages[{i}].role", s.get("role"))
         for k, v in (s.get("role_variants") or {}).items():
-            if v != "from-slices":
+            if v != "from-slices" and not k.startswith("x-"):
                 role(f"stages[{i}].role_variants.{k}", v)
     for k, v in ((data.get("slices") or {}).get("kinds") or {}).items():
-        role(f"slices.kinds.{k}", v)
+        if not (k.startswith("x-") and data.get("version") == 2):  # version 1 checks x- kinds as roles
+            role(f"slices.kinds.{k}", v)
 
     # 5. gate approver is human or a known role
-    for i, g in enumerate(data.get("gates", [])):
-        if isinstance(g, dict) and g.get("approver") != "human":
-            role(f"gates[{i}].approver", g.get("approver"))
+    for g in gates:
+        if g["approver"] != "human":
+            role(f"{g['path']}.approver", g["approver"])
 
     # 6. every fact used in `when` is declared
     facts = set((data.get("facts") or {}).keys())
@@ -334,9 +378,12 @@ def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
                     report.error(where, f"[fact] fact {f!r} is not declared under facts")
 
     for key in ("triggers", "skip", "gates", "checks"):
-        for i, item in enumerate(data.get(key, [])):
+        items = [(g["path"], g) for g in gates] if key == "gates" else [
+            (f"{key}[{i}]", item) for i, item in enumerate(data.get(key, []))
+        ]
+        for where, item in items:
             if isinstance(item, dict) and "when" in item:
-                when(f"{key}[{i}].when", item["when"])
+                when(f"{where}.when", item["when"])
 
     # 7. every pre_pr stage is reachable
     reachable = set()
@@ -403,15 +450,100 @@ def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
     if "specs_in_progress" in limits and limits["specs_in_progress"] is None:
         report.warn("limits.specs_in_progress", "null: no cap on specs in progress")
 
+    if data.get("version") == 2:
+        v2_checks(data, report)
 
-def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, err=sys.stderr) -> int:
-    data = load_config(path)  # exits 2 on parse, 3 on version
+
+def v2_checks(data: dict, report: Report) -> None:
+    """Checks that version 1 files never got, so their output stays as in v0.3.0."""
+    stages = data.get("stages", [])
+    stage_set = {s.get("id") for s in stages if isinstance(s, dict)}
+
+    # 12. on_fail returns to a stage that runs earlier
+    for i, s in enumerate(stages):
+        if not isinstance(s, dict) or "on_fail" not in s:
+            continue
+        target = s["on_fail"]
+        if target not in stage_set:
+            report.error(f"stages[{i}].on_fail", f"[stage-ref] on_fail refers to unknown stage {target!r}")
+        elif target not in runs_before(data, s.get("id")):
+            report.error(
+                f"stages[{i}].on_fail",
+                f"[on-fail] {target!r} does not run before {s.get('id')!r} through needs or next",
+            )
+
+    # 13. checks[].stage and the deprecated stages[].checks agree
+    checks = [c for c in data.get("checks", []) if isinstance(c, dict)]
+    stage_of = {c.get("id"): c.get("stage") for c in checks}
+    for i, s in enumerate(stages):
+        if not isinstance(s, dict) or "checks" not in s:
+            continue
+        listed = s.get("checks") or []
+        for c in listed:
+            if c in stage_of and stage_of[c] != s.get("id"):
+                report.error(
+                    f"stages[{i}].checks",
+                    f"[check-stage] check {c!r} is listed here but its stage is {stage_of[c]!r}",
+                )
+        for c in checks:
+            if c.get("stage") == s.get("id") and c.get("id") not in listed:
+                report.error(
+                    f"stages[{i}].checks",
+                    f"[check-stage] check {c.get('id')!r} has stage {s.get('id')!r} but is not listed here",
+                )
+
+    # 14. platform keys are declared platforms
+    order = (data.get("platforms") or {}).get("order")
+    if order:
+        for k in ((data.get("slices") or {}).get("seams") or {}):
+            if k not in order and not k.startswith("x-"):
+                report.error("slices.seams", f"[platform] {k!r} is not in platforms.order")
+        for i, h in enumerate(data.get("hotspots", []) or []):
+            for k in ((h.get("paths") or {}) if isinstance(h, dict) else {}):
+                if k not in order and not k.startswith("x-"):
+                    report.error(f"hotspots[{i}].paths", f"[platform] {k!r} is not in platforms.order")
+
+    # 15. a when skip rule on a stage reached only as an ask's entry never applies
+    reached = set()
+    for t in data.get("triggers", []):
+        if isinstance(t, dict):
+            reached.update(t.get("then", []) or [])
+    for s in stages:
+        if isinstance(s, dict):
+            reached.update(s.get("next", []) or [])
+    for i, r in enumerate(data.get("skip", [])):
+        if isinstance(r, dict) and "when" in r and r.get("stage") not in reached:
+            report.warn(
+                f"skip[{i}]",
+                f"never applies: {r.get('stage')!r} is reached only as an ask's entry, and plan never skips that",
+            )
+
+
+GATES_MOVED = "[gates-moved] gates is not a v2 key; declare each gate under its stage (factory migrate does this)"
+V1_NOTE = "note: version 1 is read until v0.5.0; run factory migrate"
+
+
+def check_config(data: Doc, root: Path | None) -> Report:
     report = Report()
     report.errors += data.duplicates
-    schema_errors(data, load_schema(schema_version(data)), report)
+    version = schema_version(data)
+    checked: dict = data
+    if version != 1 and "gates" in data:
+        # One finding instead of a schema error per gate.
+        report.error("gates", GATES_MOVED)
+        checked = {k: v for k, v in data.items() if k != "gates"}
+    schema_errors(checked, load_schema(version), report)
     # Semantic checks assume the structure; skip them when the schema already failed.
     if not report.errors:
         semantic_checks(data, report, root)
+    return report
+
+
+def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, err=sys.stderr) -> int:
+    data = load_config(path)  # exits 2 on parse, 3 on version
+    if data.get("version") == 1:
+        err.write(f"{path}: {V1_NOTE}\n")
+    report = check_config(data, root)
     for w in report.warnings:
         err.write(f"{path}: warning: {w}\n")
     for e in report.errors:
@@ -434,15 +566,13 @@ def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, e
 def load_valid(path: Path) -> dict:
     """Load a config and refuse it (exit 1) unless it validates."""
     data = load_config(path)
-    report = Report()
-    report.errors += data.duplicates
-    schema_errors(data, load_schema(schema_version(data)), report)
-    if not report.errors:
-        semantic_checks(data, report, None)
+    report = check_config(data, None)
     if report.errors:
         for e in report.errors:
             sys.stderr.write(f"{path}: error: {e}\n")
         raise FactoryError(f"{path} does not validate; run `factory validate {path}`", FINDINGS)
+    for s in data["stages"]:
+        s.setdefault("name", s["id"])
     return data
 
 
@@ -462,7 +592,7 @@ def matches(when: dict | None, facts: dict[str, bool]) -> bool:
 # render and check-doc
 # --------------------------------------------------------------------------
 
-BLOCK_IDS = ("stages", "asks", "triggers", "skip", "review-gate")
+BLOCK_IDS = ("stages", "asks", "triggers", "skip", "review-gate", "gates", "loops")
 OPEN_RE = re.compile(r"^<!-- factory:([a-z][a-z-]*) -->$")
 CLOSE_RE = re.compile(r"^<!-- /factory:([a-z][a-z-]*) -->$")
 
@@ -474,6 +604,24 @@ def _verbatim(text: str) -> str:
 def _lines(items) -> list[str]:
     joined = "\n".join(items)
     return joined.split("\n") if joined else []
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def loop_lines(data: dict, kept: list[str] | None = None) -> list[str]:
+    """One line per on_fail edge, in stage order; with `kept`, only edges whose
+    two stages are both in that list, in its order."""
+    stages = stage_map(data)
+    strikes = data["limits"]["two_strikes"]
+    bound = f"two strikes: {_count(strikes['attempts'], 'attempt')}, {_count(strikes['rescopes'], 'rescope')}"
+    ids = kept if kept is not None else [s["id"] for s in data["stages"]]
+    return [
+        f"{stages[sid]['name']} fails → {stages[stages[sid]['on_fail']]['name']} ({bound})"
+        for sid in ids
+        if "on_fail" in stages[sid] and (kept is None or stages[sid]["on_fail"] in kept)
+    ]
 
 
 def render_block(block: str, data: dict) -> list[str]:
@@ -496,6 +644,10 @@ def render_block(block: str, data: dict) -> list[str]:
         return _lines(f"- **{stages[r['stage']]['name']}** {_verbatim(r['text'])}" for r in data["skip"])
     if block == "review-gate":
         return _lines(f"- {_verbatim(c['text'])}" for c in data["checks"] if c["stage"] == "review")
+    if block == "gates":
+        return _lines(f"- {_verbatim(g['text'])}" for g in gates_of(data))
+    if block == "loops":
+        return [f"- {line}" for line in loop_lines(data)]
     raise FactoryError(f"unknown block {block!r}", USAGE)
 
 
@@ -540,9 +692,18 @@ def block_diffs(doc: str, text: str, data: dict) -> tuple[list[str], list[tuple[
     return out, changes
 
 
+def doc_arg(args, data: dict) -> str:
+    """The doc argument, or render.doc from the config (relative to the current directory)."""
+    doc = args.doc or (data.get("render") or {}).get("doc")
+    if not doc:
+        raise FactoryError(f"{args.cmd}: no DOC given and render.doc is not set")
+    return doc
+
+
 def cmd_render(args) -> int:
-    doc = Path(args.doc)
     data = load_valid(resolve_config(args.config))
+    args.doc = doc_arg(args, data)
+    doc = Path(args.doc)
     text = read_text(doc)
     lines = text.split("\n")
     if not find_blocks(lines, args.doc):
@@ -615,15 +776,17 @@ def _compare(label: str, doc: str, doc_items: list[tuple[str, int]], yml_items: 
     return False
 
 
-def outside_checks(doc: str, lines: list[str], data: dict, out: list[str]) -> bool:
+def outside_checks(doc: str, lines: list[str], data: dict, out: list[str], count_gates: bool = True) -> bool:
     ok = True
-    start, body = _section(lines, "## Human checkpoints", "## Human gates")
-    bullets = [b for b in body if b.startswith("- ")]
-    if len(bullets) == len(data["gates"]):
-        out.append(f"gates: ok ({len(bullets)})")
-    else:
-        ok = False
-        out.append(f"gates: {doc} {len(bullets)} bullets, factory.yml {len(data['gates'])} gates")
+    if count_gates:  # a marked gates block is compared as text instead
+        start, body = _section(lines, "## Human checkpoints", "## Human gates")
+        bullets = [b for b in body if b.startswith("- ")]
+        gates = gates_of(data)
+        if len(bullets) == len(gates):
+            out.append(f"gates: ok ({len(bullets)})")
+        else:
+            ok = False
+            out.append(f"gates: {doc} {len(bullets)} bullets, factory.yml {len(gates)} gates")
     hotspots = data.get("hotspots") or []
     paragraph = ""
     for i, line in enumerate(lines):
@@ -647,10 +810,12 @@ def outside_checks(doc: str, lines: list[str], data: dict, out: list[str]) -> bo
 
 def cmd_check_doc(args) -> int:
     data = load_valid(resolve_config(args.config))
+    args.doc = doc_arg(args, data)
     text = read_text(Path(args.doc))
     lines = text.split("\n")
     out: list[str] = []
     ok = True
+    count_gates = True
     if args.unmarked:
         stages = stage_map(data)
         s_start, s_body = _section(lines, "## Stages")
@@ -669,6 +834,7 @@ def cmd_check_doc(args) -> int:
             sys.stderr.write(f"factory: {args.doc} has no <!-- factory:ID --> markers; use --unmarked to check a doc before adding them\n")
             return FINDINGS
         present = {b[0] for b in find_blocks(lines, args.doc)}
+        count_gates = "gates" not in present
         missing = [b for b in data.get("render", {}).get("blocks", []) if b not in present]
         for b in missing:
             out.append(f"{args.doc}: block {b}: declared in render.blocks but has no marker pair")
@@ -678,7 +844,7 @@ def cmd_check_doc(args) -> int:
             out += diff
         else:
             out.append("blocks: ok")
-    ok &= outside_checks(args.doc, lines, data, out)
+    ok &= outside_checks(args.doc, lines, data, out, count_gates)
     sys.stdout.write("\n".join(out) + "\n")
     return OK if ok else FINDINGS
 
@@ -801,7 +967,7 @@ def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[
         lines.append(f"stage: {stages[kept[-1]]['name']} ({'; '.join(notes[kept[-1]])})")
 
     gates = []
-    for g in data["gates"]:
+    for g in gates_of(data):
         if g["stage"] in kept and matches(g.get("when"), facts):
             name = stages[g["stage"]]["name"]
             when = {"before": f"before {name}", "after": f"after {name}", "on-finding": f"on finding in {name}"}[g["at"]]
@@ -860,7 +1026,7 @@ def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[
                 "labels": labels,
                 "needs": needs,
             })
-    return {"stage_lines": lines, "gates": gates, "tasks": texts, "board": board}
+    return {"stage_lines": lines, "loops": loop_lines(data, kept), "gates": gates, "tasks": texts, "board": board}
 
 
 def cmd_plan(args) -> int:
@@ -875,6 +1041,7 @@ def cmd_plan(args) -> int:
         platforms.sort(key=known.index)
     plan = build_plan(data, args.ask, facts, platforms)
     out = list(plan["stage_lines"])
+    out += [f"loop: {line}" for line in plan["loops"]]
     if plan["gates"]:
         out.append("gates: " + ", ".join(plan["gates"]))
     if plan["tasks"]:
@@ -885,6 +1052,225 @@ def cmd_plan(args) -> int:
             Path(args.board_file).write_text(json.dumps(plan["board"], indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
             raise FactoryError(f"cannot write {args.board_file}: {exc.strerror}") from exc
+    return OK
+
+
+# --------------------------------------------------------------------------
+# migrate: version 1 to version 2, line by line so comments and layout stay
+# --------------------------------------------------------------------------
+
+
+class MigrateError(FactoryError):
+    def __init__(self, message: str):
+        super().__init__(message, FINDINGS)
+
+
+def _last_line(node) -> int:
+    """0-based line of the last character a node holds."""
+    if isinstance(node, yaml.ScalarNode):
+        end = node.end_mark
+        line = end.line - 1 if end.column == 0 and end.line > node.start_mark.line else end.line
+        return line
+    if node.flow_style:
+        return node.end_mark.line
+    children = node.value if isinstance(node, yaml.SequenceNode) else [n for pair in node.value for n in pair]
+    return max([node.start_mark.line] + [_last_line(c) for c in children])
+
+
+def _pairs(node) -> dict:
+    return {k.value: (k, v) for k, v in node.value}
+
+
+def _blank(line: str) -> bool:
+    return not line.strip()
+
+
+def _comment(line: str) -> bool:
+    return line.lstrip().startswith("#")
+
+
+def _v2_in_memory(data: dict) -> dict:
+    """What migrate's output must parse to: the same content, gates under their stages."""
+    out = {k: v for k, v in data.items() if k != "gates"}
+    out["version"] = 2
+    stages = []
+    for s in data["stages"]:
+        s = dict(s)
+        if s.get("name") == s["id"]:
+            del s["name"]
+        own = [
+            {k: v for k, v in g.items() if k != "stage" and not (k == "approver" and v == "human")}
+            for g in data.get("gates") or [] if g["stage"] == s["id"]
+        ]
+        if own:
+            s["gates"] = own
+        stages.append(s)
+    out["stages"] = stages
+    return out
+
+
+def _need(pairs: dict, key: str, node, what: str):
+    """The (key, value) nodes of a key written out in a mapping; refuse one that comes from a merge key."""
+    if key not in pairs:
+        raise MigrateError(f"line {node.start_mark.line + 1}: {what} takes {key!r} from a merge key; write the key out first")
+    return pairs[key]
+
+
+def migrate_text(text: str, data: dict) -> str:
+    """Return the version 2 text of a valid version 1 file."""
+    lines = text.split("\n")
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    top = _pairs(root)
+    drop: set[int] = set()
+    replace: dict[int, str] = {}
+    insert: dict[int, list[str]] = {}
+
+    def drop_key(item, key_node, value_node):
+        """Drop a key's lines from a block mapping; a dropped dash moves to the next kept line."""
+        first, last = key_node.start_mark.line, _last_line(value_node)
+        drop.update(range(first, last + 1))
+        if first == item.start_mark.line and lines[first].lstrip().startswith("-"):
+            dash_col = len(lines[first]) - len(lines[first].lstrip())
+            for i in range(last + 1, _last_line(item) + 1):
+                if i not in drop and not _blank(lines[i]) and not _comment(lines[i]):
+                    line = replace.get(i, lines[i])
+                    replace[i] = line[:dash_col] + "- " + line[dash_col + 2:]
+                    break
+
+    # 1. the version line
+    vnode = _need(top, "version", root, "the file")[1]
+    line = lines[vnode.start_mark.line]
+    replace[vnode.start_mark.line] = line[:vnode.start_mark.column] + "2" + line[vnode.end_mark.column:]
+
+    # 4. a stage's name line when it equals the id
+    stage_nodes = {}
+    for item in _need(top, "stages", root, "the file")[1].value:
+        pairs = _pairs(item)
+        sid = _need(pairs, "id", item, "a stage")[1].value
+        stage_nodes[sid] = item
+        name = pairs.get("name")
+        if not item.flow_style and name and name[1].value == sid:
+            drop_key(item, *name)
+
+    # 2, 3, 5. move each gate under its stage
+    if "gates" in top:
+        key, seq = top["gates"]
+        header = key.start_mark.line
+        if seq.flow_style and seq.value:
+            raise MigrateError(f"line {header + 1}: gates is a flow sequence; write it in block style first")
+        if not re.match(r"^gates:\s*(#.*)?$", lines[header]) and not seq.flow_style:
+            raise MigrateError(f"line {header + 1}: gates is not a top-level block key")
+        end = header
+        start = header + 1
+        moved: dict[str, list[str]] = {}
+        for item in seq.value:
+            pairs = _pairs(item)
+            gid = pairs["id"][1].value if "id" in pairs else "?"
+            if item.flow_style:
+                raise MigrateError(f"line {item.start_mark.line + 1}: gate {gid!r} is a flow mapping; write it in block style first")
+            sid = _need(pairs, "stage", item, f"gate {gid!r}")[1].value
+            target = stage_nodes[sid]
+            if target.flow_style:
+                raise MigrateError(f"line {target.start_mark.line + 1}: stage {sid!r} is a flow mapping; write it in block style first")
+            first, last = item.start_mark.line, _last_line(item)
+            if not lines[first].lstrip().startswith("-"):
+                raise MigrateError(f"line {first + 1}: gate {gid!r} has its dash on a line of its own; move its first key onto the dash line first")
+            gone = [k.value == "stage" or (k.value == "approver" and v.value == "human") for k, v in item.value[:2]]
+            if len(gone) == 2 and all(gone):
+                raise MigrateError(f"line {first + 1}: gate {gid!r} starts with the two keys migrate drops (stage, approver: human); move another key to the top first")
+            # comment lines above the gate move with it; blank lines between gates go
+            body = [i for i in range(start, first) if _comment(lines[i])] + list(range(first, last + 1))
+            for k, v in item.value:
+                if k.value == "stage" or (k.value == "approver" and v.value == "human"):
+                    drop_key(item, k, v)
+            key_col = _pairs(target)["id"][0].start_mark.column
+            dash_col = len(lines[first]) - len(lines[first].lstrip())
+            shift = key_col + 2 - dash_col
+            out = moved.setdefault(sid, [])
+            for i in body:
+                if i in drop:
+                    continue
+                text_i = replace.get(i, lines[i])
+                if _blank(text_i):
+                    out.append("")
+                elif shift >= 0:
+                    out.append(" " * shift + text_i)
+                elif text_i[:-shift].strip():
+                    raise MigrateError(f"line {i + 1}: cannot indent gate {gid!r} under stage {sid!r}")
+                else:
+                    out.append(text_i[-shift:])
+            drop.update(range(start, last + 1))
+            start, end = last + 1, last
+        if not seq.value:  # `gates: []`, possibly split over lines
+            end = seq.end_mark.line
+        drop.update(range(header, end + 1))
+        if end + 1 < len(lines) and _blank(lines[end + 1]):
+            drop.add(end + 1)
+        for sid, glines in moved.items():
+            target = stage_nodes[sid]
+            key_col = _pairs(target)["id"][0].start_mark.column
+            insert[_last_line(target)] = [" " * key_col + "gates:"] + glines
+
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        if i not in drop:
+            out.append(replace.get(i, line))
+        out += insert.get(i, [])
+    new = "\n".join(out)
+    if text.endswith("\n") and not new.endswith("\n"):
+        new += "\n"
+    return new
+
+
+def cmd_migrate(args) -> int:
+    path = resolve_config(args.path)
+    data = load_config(path)  # exits 2 on parse, 3 on version
+    text = read_text(path)
+    if data.get("version") == 2:
+        report = check_config(data, None)
+        if report.errors:
+            for e in report.errors:
+                sys.stderr.write(f"{path}: error: {e}\n")
+            hint = "; to move top-level gates, set version: 1 and run factory migrate again" if "gates" in data else ""
+            raise MigrateError(f"{path} is already version 2 and does not validate{hint}")
+        sys.stderr.write(f"{path}: already version 2, nothing to do\n")
+        if not args.write and not args.check:
+            sys.stdout.write(text)
+        return OK
+    report = check_config(data, None)
+    if report.errors:
+        for e in report.errors:
+            sys.stderr.write(f"{path}: error: {e}\n")
+        raise MigrateError(f"{path} does not validate; fix it before migrating")
+    new = migrate_text(text, data)
+    try:
+        after = Doc(yaml.safe_load(new))
+    except yaml.YAMLError as exc:
+        sys.stderr.write(f"{path}: migrated text: error: {exc}\n")
+        raise MigrateError(f"{path}: the migrated text does not parse; file left unchanged") from exc
+    after.duplicates = []
+    report = check_config(after, None)
+    if report.errors:
+        for e in report.errors:
+            sys.stderr.write(f"{path}: migrated text: error: {e}\n")
+        raise MigrateError(f"{path}: the migrated text does not validate as version 2; file left unchanged")
+    if dict(after) != _v2_in_memory(data):
+        raise MigrateError(f"{path}: the migrated text does not hold the same content; file left unchanged")
+    diff = [l for l in difflib.unified_diff(text.split("\n"), new.split("\n"), lineterm="", n=0) if not l.startswith(("---", "+++", "@@"))]
+    added = sum(l.startswith("+") for l in diff)
+    removed = sum(l.startswith("-") for l in diff)
+    summary = f"{path}: version 1 to 2 (+{added} −{removed} lines)"
+    if args.check:
+        sys.stderr.write(f"{summary}; run factory migrate --write\n")
+        return FINDINGS
+    if args.write:
+        try:
+            path.write_text(new, encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {path}: {exc.strerror}") from exc
+        print(summary)
+        return OK
+    sys.stdout.write(new)
     return OK
 
 
@@ -1206,16 +1592,31 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--strict", action="store_true", help="treat warnings as findings")
 
     r = sub.add_parser("render", help="rewrite or check the blocks between <!-- factory:ID --> markers")
-    r.add_argument("doc", help="the markdown doc holding the markers")
+    r.add_argument("doc", nargs="?", help="the markdown doc holding the markers (default: render.doc, relative to the current directory)")
     r.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
     mode = r.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="rewrite blocks that differ")
     mode.add_argument("--check", action="store_true", help="print a diff and exit 1 when a block differs")
 
     c = sub.add_parser("check-doc", help="check a doc against factory.yml")
-    c.add_argument("doc", help="the markdown doc")
+    c.add_argument("doc", nargs="?", help="the markdown doc (default: render.doc, relative to the current directory)")
     c.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
     c.add_argument("--unmarked", action="store_true", help="compare a doc that has no markers yet: stage, ask, trigger and skip names, gate count, hotspot names")
+
+    m = sub.add_parser(
+        "migrate",
+        help="convert a version 1 factory.yml to version 2, keeping comments and layout",
+        description="Convert a version 1 factory.yml to version 2 by editing its text: each gate moves under its stage, "
+        "and the version line, stage: keys, approver: human and names equal to the id go. Comments and layout stay, "
+        "except a trailing comment on a dropped line, which goes with it; CRLF line endings come out as LF. "
+        "A layout the editor does not handle (a flow-style gates list or gate, a gate whose dash sits on its own line "
+        "or whose first two keys are both dropped, a key from a merge key) is refused with a message naming it, "
+        "and the file is left alone.",
+    )
+    m.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml)")
+    mmode = m.add_mutually_exclusive_group()
+    mmode.add_argument("--write", action="store_true", help="replace the file")
+    mmode.add_argument("--check", action="store_true", help="print nothing on stdout; exit 1 when the file would change or does not validate")
 
     pl = sub.add_parser("plan", help="print the stage lines a task would take, without writing to a board")
     pl.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
@@ -1267,6 +1668,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_plan(args)
         if args.cmd == "scorecard":
             return cmd_scorecard(args)
+        if args.cmd == "migrate":
+            return cmd_migrate(args)
     except FactoryError as exc:
         sys.stderr.write(f"factory: {exc}\n")
         return exc.code

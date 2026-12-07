@@ -1,0 +1,87 @@
+# A version 1 file with each gate shape `factory migrate` converts. Names are made up.
+version: 2
+project: shapes
+repos:
+  - id: app
+    path: app
+    base_branch: main
+    kind: app
+facts:
+  ui_change: The change alters a screen.
+  release: The task publishes a build.
+stages:
+  - id: start
+    does: Classify the ask
+    owner: orchestrator
+    role: orchestrator
+    plan_task: false
+  - id: spec
+    does: One frozen text
+    owner: orchestrator
+    role: spec.writer
+    next: [build]
+    plan_task: false
+    gates:
+      - id: spec-approval
+        at: after
+        text: |
+          the end of spec, before the build starts.
+            A second line, indented further, stays as written;
+      - id: spec-cap
+        at: before
+        text: a new spec when the cap is reached;
+  # build is written name-first, so dropping its name line moves the dash.
+  - id: build
+    does: The change
+    owner: worker
+    role: implementer.first
+    produces_diff: true
+    needs: [spec]
+  - id: check
+    does: Review the diff
+    owner: reviewer
+    role: reviewer.routine
+    pre_pr: true
+    needs: [build]
+    gates:
+      - id: findings
+        at: on-finding
+        approver: reviewer.routine
+        text: when the check returns findings.
+  - id: open-pr
+    name: open PR
+    does: Open the PR
+    owner: worker
+    role: {inherit: build}
+    needs: [check]
+    gates:
+      # a release gate, listed before the check gate although its stage runs later
+      - id: release
+        at: before
+        when: {release: true}
+        text: before a release;
+asks:
+  - id: change
+    text: A change
+    to: build
+  - id: plan
+    text: A plan
+    to: spec
+triggers:
+  - text: Any diff
+    next_text: check, then open PR
+    when: {}
+    then: [check, open-pr]
+skip: []
+
+# Checks a review must pass.
+checks:
+  - id: tests-pass
+    stage: check
+    text: The tests pass.
+slices:
+  min_independent_pieces: 3
+  interfaces_slice: 0
+  kinds: {interfaces: slice.interfaces}
+limits:
+  two_strikes: {attempts: 2, rescopes: 1}

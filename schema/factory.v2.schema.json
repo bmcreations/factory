@@ -1,0 +1,370 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bmcreations/factory/schema/factory.v2.schema.json",
+  "title": "factory.yml, version 2",
+  "description": "How a project describes its factory: stages with their gates and fix loops, roles, checks and slices. Every object accepts extra keys that start with x-, except `facts` and a `when` map, whose keys are fact names. `factory migrate` converts a version 1 file.",
+  "type": "object",
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+    "roleId": { "type": "string", "pattern": "^[a-z]+(\\.[a-z-]+)*$" },
+    "stageRef": { "$ref": "#/$defs/slug" },
+    "markdownText": { "type": "string", "minLength": 1 },
+    "factsWhen": {
+      "type": "object",
+      "description": "Fact names mapped to the boolean they must equal. An empty object always matches.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "type": "boolean" }
+    },
+    "role": {
+      "oneOf": [
+        { "$ref": "#/$defs/roleId" },
+        {
+          "type": "object",
+          "properties": { "inherit": { "$ref": "#/$defs/stageRef" } },
+          "required": ["inherit"],
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "repo": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/slug" },
+        "path": { "type": "string", "minLength": 1 },
+        "base_branch": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["app", "client", "orchestrator", "stale", "secret"] },
+        "platform": { "$ref": "#/$defs/slug" },
+        "never": { "enum": ["edit", "read"] }
+      },
+      "required": ["id", "path", "kind"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "stage": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/slug" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Display name. Defaults to the id."
+        },
+        "does": { "$ref": "#/$defs/markdownText" },
+        "owner": { "$ref": "#/$defs/markdownText" },
+        "role": { "$ref": "#/$defs/role" },
+        "role_variants": {
+          "type": "object",
+          "properties": {
+            "port": { "$ref": "#/$defs/roleId" },
+            "slice": {
+              "anyOf": [{ "$ref": "#/$defs/roleId" }, { "const": "from-slices" }]
+            }
+          },
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        },
+        "uses": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "pre_pr": { "type": "boolean", "default": false },
+        "needs": { "type": "array", "items": { "$ref": "#/$defs/stageRef" } },
+        "next": {
+          "type": "array",
+          "description": "Stages that follow this one whenever it runs.",
+          "items": { "$ref": "#/$defs/stageRef" }
+        },
+        "produces_diff": {
+          "type": "boolean",
+          "default": false,
+          "description": "Triggers fire only in a plan that includes a stage with this set."
+        },
+        "per_platform": {
+          "type": "boolean",
+          "default": false,
+          "description": "One task per platform in a plan."
+        },
+        "plan_task": {
+          "type": "boolean",
+          "default": true,
+          "description": "False when the orchestrator does this stage itself and it gets no task in a plan."
+        },
+        "reviewer_lab": { "const": "differs-from-builder" },
+        "checks": {
+          "type": "array",
+          "description": "Deprecated: checks[].stage is the link. When present it must name exactly the checks whose stage is this one.",
+          "items": { "$ref": "#/$defs/slug" }
+        },
+        "on_fail": {
+          "$ref": "#/$defs/stageRef",
+          "description": "Where the work returns when this stage fails or reports a finding: a stage that runs earlier through needs or next. Bounded by limits.two_strikes."
+        },
+        "gates": {
+          "type": "array",
+          "description": "Human checkpoints that stop this stage. A stage without the key has none.",
+          "items": { "$ref": "#/$defs/gate" }
+        }
+      },
+      "required": ["id", "does", "owner", "role"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "ask": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/slug" },
+        "text": { "$ref": "#/$defs/markdownText" },
+        "to": { "$ref": "#/$defs/stageRef" },
+        "goes_to_text": {
+          "$ref": "#/$defs/markdownText",
+          "description": "Display text for the Goes to column when it says more than the stage name."
+        }
+      },
+      "required": ["id", "text", "to"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "trigger": {
+      "type": "object",
+      "properties": {
+        "text": { "$ref": "#/$defs/markdownText" },
+        "next_text": { "$ref": "#/$defs/markdownText" },
+        "when": { "$ref": "#/$defs/factsWhen" },
+        "then": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/stageRef" },
+          "minItems": 1
+        }
+      },
+      "required": ["text", "next_text", "when", "then"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "skipRule": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "stage": { "$ref": "#/$defs/stageRef" },
+            "reason": { "$ref": "#/$defs/markdownText" },
+            "text": { "$ref": "#/$defs/markdownText" },
+            "when": { "$ref": "#/$defs/factsWhen" }
+          },
+          "required": ["stage", "reason", "text", "when"],
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Rendered as text in the skip block; never applied by plan.",
+          "properties": {
+            "stage": { "$ref": "#/$defs/stageRef" },
+            "reason": { "$ref": "#/$defs/markdownText" },
+            "text": { "$ref": "#/$defs/markdownText" },
+            "never": { "const": true }
+          },
+          "required": ["stage", "text", "never"],
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Rendered as text in the skip block; never applied by plan.",
+          "properties": {
+            "stage": { "$ref": "#/$defs/stageRef" },
+            "reason": { "$ref": "#/$defs/markdownText" },
+            "text": { "$ref": "#/$defs/markdownText" },
+            "optional": { "const": true }
+          },
+          "required": ["stage", "text", "optional"],
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "gate": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/slug" },
+        "at": { "enum": ["before", "after", "on-finding"] },
+        "when": { "$ref": "#/$defs/factsWhen" },
+        "approver": {
+          "description": "Who clears the gate. Defaults to human.",
+          "anyOf": [{ "const": "human" }, { "$ref": "#/$defs/roleId" }]
+        },
+        "text": { "$ref": "#/$defs/markdownText" }
+      },
+      "required": ["id", "at", "text"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/slug" },
+        "stage": { "$ref": "#/$defs/stageRef" },
+        "text": { "$ref": "#/$defs/markdownText" },
+        "when": { "$ref": "#/$defs/factsWhen" },
+        "params": {
+          "type": "object",
+          "properties": {
+            "tail_lines": { "type": "integer", "minimum": 1 }
+          },
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "stage", "text"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "hotspot": {
+      "type": "object",
+      "description": "A shared-logic area where a change on one side must be mirrored and checked on the other. The core schema defines the field; each project fills the list.",
+      "properties": {
+        "id": { "$ref": "#/$defs/slug" },
+        "name": { "type": "string", "minLength": 1 },
+        "paths": {
+          "type": "object",
+          "description": "Platform id mapped to path globs.",
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "minItems": 1
+          }
+        },
+        "vectors": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        }
+      },
+      "required": ["id", "name"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "roleExtra": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/roleId" },
+        "description": { "$ref": "#/$defs/markdownText" }
+      },
+      "required": ["id", "description"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "version": { "const": 2 },
+    "project": { "$ref": "#/$defs/slug" },
+    "repos": { "type": "array", "items": { "$ref": "#/$defs/repo" }, "minItems": 1 },
+    "platforms": {
+      "type": "object",
+      "properties": {
+        "order": {
+          "type": "array",
+          "description": "The first platform builds first; the rest port.",
+          "items": { "$ref": "#/$defs/slug" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["order"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "facts": {
+      "type": "object",
+      "description": "Booleans the orchestrator decides per task. Triggers, skips, gates and checks reference them.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": {
+        "oneOf": [
+          { "$ref": "#/$defs/markdownText" },
+          {
+            "type": "object",
+            "properties": {
+              "description": { "$ref": "#/$defs/markdownText" },
+              "default": { "type": "boolean" }
+            },
+            "required": ["description"],
+            "patternProperties": { "^x-": {} },
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "stages": { "type": "array", "items": { "$ref": "#/$defs/stage" }, "minItems": 1 },
+    "asks": { "type": "array", "items": { "$ref": "#/$defs/ask" } },
+    "triggers": { "type": "array", "items": { "$ref": "#/$defs/trigger" } },
+    "skip": { "type": "array", "items": { "$ref": "#/$defs/skipRule" } },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+    "hotspots": { "type": "array", "items": { "$ref": "#/$defs/hotspot" } },
+    "slices": {
+      "type": "object",
+      "properties": {
+        "min_independent_pieces": { "type": "integer", "minimum": 2 },
+        "interfaces_slice": { "type": "integer", "minimum": 0 },
+        "kinds": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/slug" },
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": { "$ref": "#/$defs/roleId" }
+        },
+        "seams": {
+          "type": "object",
+          "description": "Platform id mapped to the seams its slices are cut along.",
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/markdownText" }
+          }
+        }
+      },
+      "required": ["min_independent_pieces", "interfaces_slice", "kinds"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "two_strikes": {
+          "type": "object",
+          "properties": {
+            "attempts": { "type": "integer", "minimum": 1 },
+            "rescopes": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["attempts", "rescopes"],
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        },
+        "specs_in_progress": { "type": ["integer", "null"], "minimum": 1 }
+      },
+      "required": ["two_strikes"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    },
+    "roles_extra": { "type": "array", "items": { "$ref": "#/$defs/roleExtra" } },
+    "render": {
+      "type": "object",
+      "properties": {
+        "doc": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The doc that render and check-doc use when no path is given, resolved against the current directory, not the directory holding factory.yml."
+        },
+        "blocks": {
+          "type": "array",
+          "items": { "enum": ["stages", "asks", "triggers", "skip", "review-gate", "gates", "loops"] },
+          "uniqueItems": true
+        }
+      },
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version", "project", "repos", "facts", "stages", "asks", "triggers",
+    "skip", "checks", "slices", "limits"
+  ],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false
+}

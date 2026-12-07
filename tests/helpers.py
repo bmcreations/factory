@@ -6,6 +6,7 @@ REPO = Path(__file__).resolve().parent.parent
 FACTORY = REPO / "bin" / "factory"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 DEFAULT = REPO / "skills" / "factory" / "references" / "factory.default.yml"
+V1_DEFAULT = FIXTURES / "v1" / "default.yml"  # the default as v0.3.0 shipped it
 
 
 def run(*args, cwd=None, env=None):

@@ -6,13 +6,14 @@ from pathlib import Path
 import yaml
 from jsonschema import Draft202012Validator
 
-from tests.helpers import DEFAULT, FIXTURES, REPO, run
+from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, run
 
 
 class SchemaFiles(unittest.TestCase):
     def test_schema_is_valid_draft_2020_12(self):
-        schema = json.loads((REPO / "schema" / "factory.v1.schema.json").read_text())
-        Draft202012Validator.check_schema(schema)
+        for version in (1, 2):
+            schema = json.loads((REPO / "schema" / f"factory.v{version}.schema.json").read_text())
+            Draft202012Validator.check_schema(schema)
 
     def test_roles_have_no_duplicates_and_no_models(self):
         roles = yaml.safe_load((REPO / "schema" / "roles.v1.yml").read_text())["roles"]
@@ -72,7 +73,7 @@ class ExitCodes(unittest.TestCase):
     def test_3_unknown_version(self):
         code, _, err = run("validate", FIXTURES / "bad-version.yml")
         self.assertEqual(code, 3)
-        self.assertIn("unsupported version 2", err)
+        self.assertIn("unsupported version 3", err)
 
 
 class Discovery(unittest.TestCase):
@@ -95,8 +96,8 @@ class Discovery(unittest.TestCase):
 
 
 class SemanticRules(unittest.TestCase):
-    def check(self, mutate):
-        data = yaml.safe_load(DEFAULT.read_text())
+    def check(self, mutate, base=DEFAULT):
+        data = yaml.safe_load(base.read_text())
         mutate(data)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "factory.yml")
@@ -145,9 +146,14 @@ class SemanticRules(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_gate_approver_must_be_known(self):
-        code, _, err = self.check(lambda d: d["gates"][0].update(approver="nobody.here"))
+        code, _, err = self.check(lambda d: d["stages"][1]["gates"][0].update(approver="nobody.here"))
         self.assertEqual(code, 1)
-        self.assertIn("unknown role 'nobody.here'", err)
+        self.assertIn("stages[1].gates[0].approver: [role] unknown role 'nobody.here'", err)
+
+    def test_v1_gate_approver_must_be_known(self):
+        code, _, err = self.check(lambda d: d["gates"][0].update(approver="nobody.here"), V1_DEFAULT)
+        self.assertEqual(code, 1)
+        self.assertIn("gates[0].approver: [role] unknown role 'nobody.here'", err)
 
     def test_two_never_skips(self):
         def mut(d):

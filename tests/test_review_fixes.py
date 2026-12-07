@@ -125,8 +125,8 @@ class NullVersion(Tmp):
 
     def test_null_version_matches_missing_version(self):
         text = DEFAULT.read_text()
-        null = self.write("null.yml", text.replace("version: 1", "version:", 1))
-        missing = self.write("missing.yml", text.replace("version: 1\n", "", 1))
+        null = self.write("null.yml", text.replace("version: 2", "version:", 1))
+        missing = self.write("missing.yml", text.replace("version: 2\n", "", 1))
         a, b = run("validate", null), run("validate", missing)
         self.assertEqual((a[0], b[0]), (1, 1))
         self.assertIn("version", a[2])

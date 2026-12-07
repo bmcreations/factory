@@ -2,7 +2,7 @@
 # project as factory.yml (or docs/factory.yml) and edit. It names no model or effort:
 # a per-device roster maps each role id to those.
 # Check it with: bin/factory validate factory.yml
-version: 1
+version: 2
 project: example
 
 repos:
@@ -21,34 +21,34 @@ facts:
 
 stages:
   - id: start
-    name: start
     does: Classify the ask and pick the first stage
     owner: orchestrator
     role: orchestrator
     plan_task: false
   - id: spec
-    name: spec
     does: One frozen text the workers build from
     owner: orchestrator
     role: spec.writer
     next: [implement]
     plan_task: false
+    gates:
+      - id: spec-approval
+        at: after
+        text: the frozen spec is approved before implementation starts
   - id: implement
-    name: implement
     does: The change, in the repo that owns it
     owner: worker
     role: implementer.first
     produces_diff: true
     needs: [spec]
   - id: verify
-    name: verify
     does: Acceptance checks, with the observed result captured
     owner: implementing worker
     role: {inherit: implement}
     pre_pr: true
     needs: [implement]
+    on_fail: implement
   - id: review
-    name: review
     does: Review the diff for correctness against the spec's GOAL, DONE MEANS and NEVER lines, by a model from another family than the one that wrote it
     owner: reviewer worker
     role: reviewer.routine
@@ -56,6 +56,7 @@ stages:
     pre_pr: true
     needs: [verify]
     checks: [tests-pass, build-clean, ui-exercised, owned-paths, never-and-done]
+    on_fail: implement
   - id: open-pr
     name: open PR
     does: Open the PR once every triggered stage has passed
@@ -63,7 +64,6 @@ stages:
     role: {inherit: implement}
     needs: [review]
   - id: land
-    name: land
     does: Drive CI and comments to merge
     owner: implementing worker
     role: {inherit: implement}
@@ -113,13 +113,6 @@ skip:
       may be skipped when the whole diff is copy, a flag flip, or config. Say in the
         report that it was skipped and why.
     when: {copy_flag_or_config_only: true}
-
-gates:
-  - id: spec-approval
-    stage: spec
-    at: after
-    approver: human
-    text: the frozen spec is approved before implementation starts
 
 # The review gate: a review passes only when all of these hold.
 checks:
