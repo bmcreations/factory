@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/bmcreations/factory/schema/factory.v2.schema.json",
   "title": "factory.yml, version 2",
-  "description": "How a project describes its factory: stages with their gates and fix loops, roles, checks and slices. Every object accepts extra keys that start with x-. `factory migrate` converts a version 1 file.",
+  "description": "How a project describes its factory: stages with their gates and fix loops, roles, checks and slices. Every object accepts extra keys that start with x-, except `facts` and a `when` map, whose keys are fact names. `factory migrate` converts a version 1 file.",
   "type": "object",
   "$defs": {
     "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
@@ -225,6 +225,7 @@
         "paths": {
           "type": "object",
           "description": "Platform id mapped to path globs.",
+          "patternProperties": { "^x-": {} },
           "additionalProperties": {
             "type": "array",
             "items": { "type": "string", "minLength": 1 },
@@ -305,11 +306,13 @@
         "kinds": {
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/slug" },
+          "patternProperties": { "^x-": {} },
           "additionalProperties": { "$ref": "#/$defs/roleId" }
         },
         "seams": {
           "type": "object",
           "description": "Platform id mapped to the seams its slices are cut along.",
+          "patternProperties": { "^x-": {} },
           "additionalProperties": {
             "type": "array",
             "items": { "$ref": "#/$defs/markdownText" }

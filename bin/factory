@@ -360,7 +360,8 @@ def semantic_checks(data: dict, report: Report, root: Path | None) -> None:
             if v != "from-slices" and not k.startswith("x-"):
                 role(f"stages[{i}].role_variants.{k}", v)
     for k, v in ((data.get("slices") or {}).get("kinds") or {}).items():
-        role(f"slices.kinds.{k}", v)
+        if not k.startswith("x-"):
+            role(f"slices.kinds.{k}", v)
 
     # 5. gate approver is human or a known role
     for g in gates:

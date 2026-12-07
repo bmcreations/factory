@@ -138,8 +138,8 @@ class StricterChecks(Tmp):
         def mutate(d):
             d["repos"][0]["platform"] = "alpha"
             d["platforms"] = {"order": ["alpha"]}
-            d["slices"]["seams"] = {"alpha": ["screens"], "x-note": ["kept"]}
-            d["hotspots"] = [{"id": "h", "name": "H", "paths": {"alpha": ["a/**"], "x-note": ["kept"]}}]
+            d["slices"]["seams"] = {"alpha": ["screens"], "x-note": "kept"}
+            d["hotspots"] = [{"id": "h", "name": "H", "paths": {"alpha": ["a/**"], "x-note": "kept"}}]
         code, _, err = self.validate(mutate)
         self.assertEqual(code, 0, err)
 
@@ -149,6 +149,7 @@ class StricterChecks(Tmp):
             d["stages"][2]["role_variants"] = {"port": "implementer.first", "x-why": "a note, not a role"}
             d["facts"]["ui_change"] = {"description": "The diff changes something a user sees.", "x-why": "kept"}
             d["limits"]["two_strikes"]["x-why"] = "default"
+            d["slices"]["kinds"]["x-why"] = "not a role"
         code, _, err = self.validate(mutate)
         self.assertEqual(code, 0, err)
         code, _, _ = self.validate(mutate, V1_DEFAULT)

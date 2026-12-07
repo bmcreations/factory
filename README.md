@@ -53,8 +53,10 @@ and edit it; [`schema/factory.v2.schema.json`](schema/factory.v2.schema.json) de
 
 Version 2 of the file declares each gate under the stage it guards (`stages[].gates`), lets a stage
 name where failed work returns (`on_fail`, bounded by `limits.two_strikes`), makes a stage's `name`
-default to its id, and accepts `x-` keys on every object. A version 1 file still reads, with a note,
-until v0.5.0; `bin/factory migrate` converts it and keeps its comments.
+default to its id, and accepts `x-` keys on every object except `facts` and a `when` map, whose keys
+are fact names. A version 1 file still reads, with a note, until v0.5.0; `bin/factory migrate`
+converts it and keeps its comments, except a trailing comment on a line it drops. CRLF line endings
+come out as LF.
 
 A project that prefers prose can keep a `docs/pipeline.md` instead, copied from
 [`stages-template.md`](skills/factory/references/stages-template.md). Keep it readable on its
