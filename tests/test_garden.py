@@ -27,9 +27,10 @@ class Garden(unittest.TestCase):
         path.write_text(text)
         return path
 
-    def policy(self, **findings):
+    def policy(self, review=None, **findings):
         data = yaml.safe_load(POLICY.read_text())
         data["findings"].update(findings)
+        data["review_category"].update(review or {})
         return self.write("policy.yml", yaml.safe_dump(data))
 
     def config(self, name="other.yml", project="example", extra=""):
@@ -369,12 +370,150 @@ class SmallWindow(Garden):
         self.assertEqual(err, "")
 
 
+REVIEWED = "start,implement,verify,review"
+
+
+class ReviewCategory(Garden):
+    """review_category_recurs: a category in at least review_category.min_runs_with of the window's
+    runs with a review stage. The fixture has min_runs_with 2 and min_runs 3."""
+
+    def reviewed(self, task, *findings, stages=REVIEWED):
+        return self.rec(task, *(a for f in findings for a in ("--review-finding", f)), stages=stages)
+
+    def review_rows(self, policy=POLICY):
+        _, data = self.report(policy=policy)
+        return {r["key"]: r for r in data["rows"] if r["kind"] == "review_category_recurs"}
+
+    def test_a_category_in_min_runs_with_runs_is_a_finding(self):
+        first = self.reviewed("r1", "1:correctness:minor:1")
+        self.reviewed("r2", "1:correctness:major:2")
+        self.reviewed("r3")
+        row = self.review_rows()["review/correctness"]
+        self.assertEqual((row["k"], row["n"], row["threshold"], row["state"], row["worst"]),
+                         (2, 3, 2, "finding", "major"))
+        quiet = self.policy(skip_never_fires_min_runs=99)  # the review skip rule's row stays out of the exit code
+        self.assertEqual(self.garden(policy=quiet)[0], 1)
+        self.amend(first, "review_findings=1:test-coverage:nit:1")
+        rows = self.review_rows()
+        self.assertEqual((rows["review/correctness"]["k"], rows["review/correctness"]["state"]), (1, "ok"))
+        self.assertEqual((rows["review/test-coverage"]["k"], rows["review/test-coverage"]["worst"]), (1, "nit"))
+        self.assertEqual(self.garden(policy=quiet)[0], 0)
+
+    def test_n_at_min_runs_has_enough_data(self):
+        self.reviewed("r1", "1:correctness:minor:1")
+        self.reviewed("r2", "1:correctness:minor:1")
+        row = self.review_rows()["review/correctness"]
+        self.assertEqual((row["k"], row["n"], row["value"], row["state"]),
+                         (2, 2, None, "not enough data (n < 3)"))
+        self.reviewed("r3")
+        self.assertEqual(self.review_rows()["review/correctness"]["state"], "finding")
+
+    def test_n_counts_runs_with_a_review_stage_and_only_those(self):
+        self.reviewed("r1", "1:correctness:minor:1")
+        self.reviewed("r2")
+        self.reviewed("r3")
+        self.reviewed("x1", "1:correctness:blocker:1", stages=BASE)  # no review stage: not counted
+        self.rec("x2")
+        row = self.review_rows()["review/correctness"]
+        self.assertEqual((row["k"], row["n"], row["worst"]), (1, 3, "minor"))
+
+    def test_a_category_counts_once_per_run(self):
+        self.reviewed("r1", "1:correctness:minor:1", "1:correctness:nit:3", "2:correctness:major:1")
+        self.reviewed("r2")
+        self.reviewed("r3")
+        row = self.review_rows()["review/correctness"]
+        self.assertEqual((row["k"], row["n"], row["state"], row["worst"]), (1, 3, "ok", "major"))
+
+    def test_the_window_counts_runs_with_a_review_stage(self):
+        self.reviewed("r0", "1:style:nit:1")
+        self.reviewed("r1", "1:correctness:minor:1")
+        self.reviewed("r2", "1:correctness:minor:1")
+        for i in range(3):
+            self.reviewed(f"r{i + 3}")
+        for i in range(5):
+            self.rec(f"x{i}")  # runs without a review stage take no place in the window
+        rows = self.review_rows(policy=self.policy(window=5))
+        self.assertEqual(sorted(rows), ["review/correctness"])
+        self.assertEqual((rows["review/correctness"]["k"], rows["review/correctness"]["n"]), (2, 5))
+        rows = self.review_rows(policy=None)
+        self.assertEqual({k: (r["k"], r["n"], r["state"]) for k, r in rows.items()},
+                         {"review/style": (1, 6, "no policy"), "review/correctness": (2, 6, "no policy")})
+
+    def test_the_text_row_prints_k_over_n_the_category_and_the_worst_severity(self):
+        self.reviewed("r1", "1:correctness:minor:1")
+        self.reviewed("r2", "1:correctness:major:1", "1:style:nit:1")
+        self.reviewed("r3")
+        code, out, _ = self.garden()
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"(?m)^review/correctness\s+review_category_recurs\s+2/3\s+0\.67\s+>= 2 runs\s+finding; worst major$")
+        self.assertRegex(out, r"(?m)^review/style\s+review_category_recurs\s+1/3\s+0\.33\s+>= 2 runs\s+ok; worst nit$")
+        for line in out.splitlines():
+            if line.startswith("review/"):
+                m = ROW_RE.match(line)
+                self.assertIsNotNone(m, line)
+
+    def test_without_a_policy_counts_only(self):
+        self.reviewed("r1", "1:correctness:minor:1")
+        self.reviewed("r2", "1:correctness:minor:1")
+        code, out, err = self.garden(policy=None)
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"(?m)^review/correctness\s+review_category_recurs\s+2/2\s+1\.00\s+-\s+no policy; worst minor$")
+        row = self.review_rows(policy=None)["review/correctness"]
+        self.assertEqual((row["threshold"], row["state"]), (None, "no policy"))
+
+    def test_no_review_findings_no_rows(self):
+        for i in range(3):
+            self.reviewed(f"r{i}")
+        self.assertEqual(self.review_rows(), {})
+
+    def test_a_window_below_review_category_min_runs_warns(self):
+        self.reviewed("r1")
+        _, _, err = self.garden(policy=self.policy(window=4, review={"min_runs": 5}))
+        self.assertIn("factory: warning: findings.window 4 is below review_category.min_runs 5: "
+                      "review_category_recurs rows cannot leave \"not enough data\"", err)
+
+    def test_a_window_equal_to_review_category_min_runs_is_not_a_warning(self):
+        self.reviewed("r1")
+        _, _, err = self.garden(policy=self.policy(window=4, review={"min_runs": 4}))
+        self.assertNotIn("review_category", err)
+
+    def test_a_policy_without_review_category_is_refused(self):
+        self.reviewed("r1")
+        data = yaml.safe_load(POLICY.read_text())
+        del data["review_category"]
+        code, _, err = self.garden(policy=self.write("old.yml", yaml.safe_dump(data)))
+        self.assertEqual(code, 2)
+        self.assertIn("review_category", err)
+
+    def test_propose_does_not_take_a_review_row(self):
+        self.reviewed("r1", "1:correctness:minor:1")
+        edit = self.write("edit.txt", "x\n")
+        code, _, err = self.garden("propose", "--stage", "review", "--finding", "review/correctness:review_category_recurs",
+                                   "--metric", "stage/review:fail_rate", "--direction", "down", "--target", "0.2",
+                                   "--min-runs", "4", "--edit-file", edit, "--by", "tester")
+        self.assertEqual(code, 2)
+        self.assertIn("not a garden row", err)
+
+
 class PolicySchema(unittest.TestCase):  # 24
     def test_schema_is_valid_and_the_fixture_fits(self):
         schema = json.loads(POLICY_SCHEMA.read_text())
         Draft202012Validator.check_schema(schema)
         errs = [e.message for e in Draft202012Validator(schema).iter_errors(yaml.safe_load(POLICY.read_text()))]
         self.assertEqual(errs, [])
+
+    def test_review_category_and_both_its_keys_are_required(self):
+        validator = Draft202012Validator(json.loads(POLICY_SCHEMA.read_text()))
+        fixture = yaml.safe_load(POLICY.read_text())
+        self.assertEqual(fixture["review_category"], {"min_runs_with": 2, "min_runs": 3})
+        for change in (lambda d: d.pop("review_category"),
+                       lambda d: d["review_category"].pop("min_runs_with"),
+                       lambda d: d["review_category"].pop("min_runs"),
+                       lambda d: d["review_category"].update(window=5),
+                       lambda d: d["review_category"].update(min_runs=0)):
+            data = yaml.safe_load(POLICY.read_text())
+            change(data)
+            self.assertTrue(list(validator.iter_errors(data)), data)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
   "title": "factory garden policy, version 1",
   "description": "Thresholds for `factory garden`. The tool ships no policy and has no default for any key: a project supplies this file with --policy.",
   "type": "object",
-  "required": ["version", "findings", "verify"],
+  "required": ["version", "findings", "review_category", "verify"],
   "additionalProperties": false,
   "patternProperties": {"^x-": {}},
   "properties": {
@@ -24,6 +24,16 @@
         "role_fix_rounds": {"description": "Mean fix rounds per run that includes the role; at or above this is a finding.", "type": "number", "minimum": 0},
         "gate_never_rejects_min_asks": {"description": "A gate that rejected none of at least this many runs that asked it is a finding.", "type": "integer", "minimum": 1},
         "skip_never_fires_min_runs": {"description": "A skip rule that fired in none of at least this many runs is a finding.", "type": "integer", "minimum": 1}
+      }
+    },
+    "review_category": {
+      "description": "review_category_recurs rows: one per review category in the run records' review_findings, over the most recent findings.window runs that ran a stage whose role is reviewer.*.",
+      "type": "object",
+      "required": ["min_runs_with", "min_runs"],
+      "additionalProperties": false,
+      "properties": {
+        "min_runs_with": {"description": "A category in at least this many of those runs is a finding.", "type": "integer", "minimum": 1},
+        "min_runs": {"description": "Below this many runs with a review stage a review_category_recurs row prints \"not enough data\".", "type": "integer", "minimum": 1}
       }
     },
     "verify": {

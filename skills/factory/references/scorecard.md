@@ -122,7 +122,8 @@ letters, digits, `-` and `_` (`correctness`, `test-coverage`, `simplification`).
 `minor`, `major` or `blocker`, the same words `--worst` takes without `none`. `count` is a whole
 number of 1 or more. A pass, category and severity given twice, or a flag that does not split into
 four parts, exits 2. It adds no counter: `findings`, `worst` and `fix_rounds` still come from their
-own flags, and the tool does not check that they agree with the list.
+own flags, and the tool does not check that they agree with the list. `garden` reads it for its
+`review_category_recurs` rows (see [`garden.md`](garden.md)).
 
 ### Stage lines
 

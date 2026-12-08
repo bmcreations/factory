@@ -2,7 +2,8 @@
 
 `bin/factory garden` reads the run records in the scorecard log and prints, for each stage, role,
 gate and skip rule in a project's `factory.yml`, how often it failed, stopped a run, struck out,
-woke the main session, or never did its job. Each row carries its count beside the value, so a
+woke the main session, or never did its job, and for each review category, how many runs it came up
+in. Each row carries its count beside the value, so a
 reader can see how little data a number stands on. `garden propose`, `mark` and `verify` then
 track one edit to `factory.yml` per stage: the edit is registered with a hypothesis, the person
 makes it by hand, and `verify` compares the runs before and after. No command edits `factory.yml`.
@@ -69,6 +70,7 @@ summed count and the value is `k / n`. A map key that is absent on a record coun
 | `run` `stop_rate` | every run record | `status` is not `completed` |
 | `run` `spec_changed_rate` | every run record | `spec_changed` |
 | `gate/<g>` `override_rate` | `g` in `gates` | `overridden` in `gates[g]` |
+| `review/<c>` `review_category_recurs` | a stage in `stages` resolves to a `reviewer.*` role | `c` is a category in `review_findings`, once per run |
 
 So a loop at `review` in the default file counts against `implementer.first`: `review` sends failed
 work back to `implement`, and `implement` is that role's stage. A loop at `land` counts there too,
@@ -77,7 +79,16 @@ because `land` inherits the role of `implement`.
 There is one row per stage and kind, per role a stage resolves to (not `human`), per gate, and per
 stage with a `when` skip rule. Skip rules have no id, so two `when` rules on one stage share the
 `skip/<s>` row. A gate row's `n` counts records that hold the gate, not asks: a run that asked the
-gate twice counts once, and counts as a rejection if any ask was rejected. The default file gives 38 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule.
+gate twice counts once, and counts as a rejection if any ask was rejected. The default file gives 38 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule, plus one per review category.
+
+Review rows come from the records, not the config: one per category that a run in the window
+names, after the config's rows, in name order, with the worst severity any of those runs gave it.
+`n` is every run in the window with a review stage, including the runs that recorded no
+`review_findings`. Counting only the runs that carry the field would leave out the clean reviews,
+since a run with no findings records none, and every category would look more frequent than it is.
+The cost: a run recorded before `--review-finding` existed counts as a clean review. The window is
+the most recent `findings.window` runs with a review stage, so runs without one take no place in
+it. No improvement entry changes these rows, and `propose --finding` does not take them.
 
 The `run` metrics and `gate/<g>` `override_rate` have no row; `propose --metric` and the verify
 guards use them. As a metric, a gate's `never_rejects` row is `reject_rate` and a skip row's
@@ -91,15 +102,16 @@ state:
 
 | State | When |
 |---|---|
-| `not enough data (n < MIN)` | `n` is below the row's minimum: `min_runs` for stage and role rows, `gate_never_rejects_min_asks` for a gate, `skip_never_fires_min_runs` for a skip rule |
-| `finding` | stage and role rows: the value is at or above its threshold (`stage_fail_rate`, `stage_stop_rate`, `stage_strike_rate`, `stage_wake_ups`, `role_fix_rounds`); gate and skip rows: `k` is 0 |
+| `not enough data (n < MIN)` | `n` is below the row's minimum: `min_runs` for stage and role rows, `gate_never_rejects_min_asks` for a gate, `skip_never_fires_min_runs` for a skip rule, `review_category.min_runs` for a review row |
+| `finding` | stage and role rows: the value is at or above its threshold (`stage_fail_rate`, `stage_stop_rate`, `stage_strike_rate`, `stage_wake_ups`, `role_fix_rounds`); gate and skip rows: `k` is 0; review rows: `k` is at least `review_category.min_runs_with` |
 | `ok` | otherwise |
 
 A row's `n` never exceeds `findings.window`, so a minimum above the window keeps its rows at `not
 enough data` for good. The table then prints one warning on stderr per such minimum, naming the
 row kinds it holds back and both numbers:
 `factory: warning: findings.window 3 is below findings.min_runs 4: fail_rate, stop_rate,
-strike_rate, wake_ups and fix_rounds rows cannot leave "not enough data"`.
+strike_rate, wake_ups and fix_rounds rows cannot leave "not enough data"`. `review_category.min_runs`
+above the window gets the same warning.
 
 Without `--policy` every record is read, each row's state is `no policy`, and the output ends with
 `no --policy: counts only, no thresholds applied`. With or without a policy, an improvement entry
@@ -109,30 +121,32 @@ changes the rows as the table under Commands says.
 
 ```
 garden: example  38 records (20 run, 18 task; 0 other projects)  factory.yml 3f2a9c01d4e7
-key                  kind           k/n     value  threshold  state
-stage/verify         fail_rate      9/20    0.45   >= 0.40    finding
-stage/review         fail_rate      3/17    0.18   >= 0.40    improvement #31 open
-stage/finalize-spec  fail_rate      1/6     -      >= 0.40    not enough data (n < 8)
-gate/spec-approval   never_rejects  0/10    -      15 asks    not enough data (n < 15)
+key                  kind                    k/n   value  threshold  state
+stage/verify         fail_rate               9/20  0.45   >= 0.40    finding
+stage/review         fail_rate               3/17  0.18   >= 0.40    improvement #31 open
+stage/finalize-spec  fail_rate               1/6   -      >= 0.40    not enough data (n < 8)
+gate/spec-approval   never_rejects           0/10  -      15 asks    not enough data (n < 15)
 ...
-findings: 1   not enough data: 6   open improvements: 1
+review/correctness   review_category_recurs  6/17  0.35   >= 5 runs  finding; worst major
+findings: 2   not enough data: 6   open improvements: 1
 ids in records but not in factory.yml: stage/design (4)
 ```
 
-The last line appears when records name a stage, gate or role the config no longer has, with the
-number of records that name each.
+A review row's state ends with `; worst <severity>`. The last line appears when records name a
+stage, gate or role the config no longer has, with the number of records that name each.
 
 `--json` prints `{"project", "records": {"run", "task", "other"}, "factory_sha256", "rows": [{"key",
 "kind", "k", "n", "value", "threshold", "state"}], "open": [ID], "unknown_ids": {}}`, where `open`
 lists the project's open entries. `value` is null
-where the text shows `-`; `threshold` is the row's minimum for a gate or skip row, and null without
-a policy.
+where the text shows `-`; `threshold` is the row's minimum for a gate or skip row,
+`review_category.min_runs_with` for a review row, and null without a policy. A review row also has
+`worst`, and its `state` has no `; worst` suffix.
 
 ## Policy
 
 Schema: `schema/garden-policy.v1.schema.json`. Every key is required and the tool has no default
-for any of them. `findings` is read by the table, `verify` by `propose`, `mark kept|reverted` and
-`verify`.
+for any of them. `findings` and `review_category` are read by the table, `verify` by `propose`,
+`mark kept|reverted` and `verify`.
 
 ```yaml
 version: 1
@@ -146,6 +160,9 @@ findings:
   role_fix_rounds: 1.0              # mean per run that includes the role
   gate_never_rejects_min_asks: 15
   skip_never_fires_min_runs: 15
+review_category:
+  min_runs_with: 5                  # a category in this many runs with a review stage is a finding
+  min_runs: 10                      # below this many such runs a review row prints "not enough data"
 verify:
   min_runs_floor: 10
   min_baseline_runs: 8
@@ -153,11 +170,13 @@ verify:
   margin: {rate: 0.10, mean: 0.25}
 ```
 
-These are starter values, an example and not a recommendation. With them every row reads "not
+These are starter values, an example and not a recommendation; the tool ships none of them as a
+default, and a policy without one of these keys exits 2. With them every row reads "not
 enough data" until the eighth run record that includes a stage, and a gate asked in half the runs
 needs about 30 runs before its `never_rejects` row can fire. A finding can be chance: at n = 20, a
 stage that truly fails a quarter of the time crosses the 0.40 fail-rate threshold in about 10% of
-logs.
+logs. With `review_category` as above, a category fires once it comes up in 5 of the last 30 runs
+with a review stage, and no review row can fire before the tenth such run.
 
 ## Improvements
 

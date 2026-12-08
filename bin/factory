@@ -2061,6 +2061,7 @@ METRICS = {
     "skip": ("skip_rate",),
     "run": ("fix_rounds", "wake_ups", "override_rate", "stop_rate", "spec_changed_rate"),
 }
+REVIEW_KIND = "review_category_recurs"
 GUARDS = ("run:fix_rounds", "run:wake_ups", "run:override_rate")  # lower is better for all three
 OPEN_STATES = ("proposed", "applied")
 MOVES = {"proposed": ("applied", "withdrawn"), "applied": ("kept", "reverted")}
@@ -2151,6 +2152,9 @@ def window_warnings(data: dict, policy: dict) -> list[str]:
         listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
         out.append(f"findings.window {findings['window']} is below findings.{min_key} {findings[min_key]}: "
                    f"{listed} rows cannot leave \"not enough data\"")
+    if policy["review_category"]["min_runs"] > findings["window"]:
+        out.append(f"findings.window {findings['window']} is below review_category.min_runs "
+                   f"{policy['review_category']['min_runs']}: {REVIEW_KIND} rows cannot leave \"not enough data\"")
     return out
 
 
@@ -2194,6 +2198,39 @@ def garden_rows(records: list[dict], data: dict, policy: dict | None,
         if open_id is not None:
             state = f"improvement #{open_id} open"  # an open entry's rows never fire
         rows.append({"key": key, "kind": kind, "k": k, "n": n, "value": value, "threshold": threshold, "state": state})
+    return rows + review_rows(records, stages, policy)
+
+
+def review_rows(records: list[dict], stages: dict[str, dict], policy: dict | None) -> list[dict]:
+    """One review_category_recurs row per category in the window's runs that ran a reviewer.* stage.
+    n is those runs, with or without review_findings; k is the runs that name the category, once per
+    run whatever its passes and severities."""
+    runs = [r for r in records
+            if any(s in stages and resolve_role(stages, s).startswith("reviewer.") for s in r.get("stages") or [])]
+    if policy:
+        runs = runs[-policy["findings"]["window"]:]
+    n, seen = len(runs), {}  # category -> (k, index of the worst severity)
+    for r in runs:
+        worst: dict[str, int] = {}
+        for f in r.get("review_findings") or []:
+            sev = REVIEW_SEVERITIES.index(f["severity"]) if f.get("severity") in REVIEW_SEVERITIES else 0
+            worst[f.get("category")] = max(worst.get(f.get("category"), 0), sev)
+        for cat, sev in worst.items():
+            k, w = seen.get(cat, (0, 0))
+            seen[cat] = (k + 1, max(w, sev))
+    rule = policy["review_category"] if policy else None
+    rows = []
+    for cat in sorted(seen, key=str):
+        k, w = seen[cat]
+        value, threshold = k / n, rule["min_runs_with"] if rule else None
+        if not rule:
+            state = "no policy"
+        elif n < rule["min_runs"]:
+            value, state = None, f"not enough data (n < {rule['min_runs']})"
+        else:
+            state = "finding" if k >= threshold else "ok"
+        rows.append({"key": f"review/{cat}", "kind": REVIEW_KIND, "k": k, "n": n, "value": value,
+                     "threshold": threshold, "state": state, "worst": REVIEW_SEVERITIES[w]})
     return rows
 
 
@@ -2459,6 +2496,8 @@ def _threshold_text(row: dict) -> str:
         return f"{row['threshold']} asks"
     if row["kind"] == "never_fires":
         return f"{row['threshold']} runs"
+    if row["kind"] == REVIEW_KIND:
+        return f">= {row['threshold']} runs"
     t = row["threshold"]
     return f">= {t:.2f}" if round(t, 2) == t else f">= {t:g}"
 
@@ -2512,7 +2551,8 @@ def cmd_garden(args) -> int:
     table = [("key", "kind", "k/n", "value", "threshold", "state")]
     for r in rows:
         value = "-" if r["value"] is None else f"{r['value']:.2f}"
-        table.append((r["key"], r["kind"], f"{r['k']}/{r['n']}", value, _threshold_text(r), r["state"]))
+        state = f"{r['state']}; worst {r['worst']}" if r["kind"] == REVIEW_KIND else r["state"]
+        table.append((r["key"], r["kind"], f"{r['k']}/{r['n']}", value, _threshold_text(r), state))
     widths = [max(len(line[i]) for line in table) for i in range(5)]
     lines = [f"garden: {project}  {len(every)} records ({len(runs)} run, {task} task; {other} other projects)  "
              f"factory.yml {digest[:12]}"]
