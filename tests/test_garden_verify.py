@@ -776,6 +776,17 @@ class GardenRows(Verify):  # 37
         data, _ = self.rows("stage/verify")
         self.assertEqual(data["open"], [])
 
+    def test_an_open_entry_after_a_kept_one_counts_what_its_baseline_counts(self):
+        first = self.applied(3, 3, target="0.25")
+        self.fails(1)
+        self.runs(3)
+        self.mark(first, "kept")
+        data = self.propose(target="0.1")
+        _, rows = self.rows("stage/verify")
+        fail = next(r for r in rows if r["kind"] == "fail_rate")
+        self.assertEqual((fail["k"], fail["n"]), (data["baseline"]["k"], data["baseline"]["n"]))
+        self.assertEqual(fail["state"], f"improvement #{data['id']} open")
+
     def test_after_reverted_the_rows_read_only_records_after_the_mark(self):
         iid = self.applied(3, 3)
         self.fails(4)

@@ -2117,14 +2117,15 @@ def improvements(events: list[dict]) -> dict[int, dict]:
 def stage_decider(entries: dict[int, dict], project: str, stage: str, before: float = float("inf")) -> tuple[int | None, int]:
     """(open entry id or None, cut) from the most recent entry on this project and stage with a seq
     below `before`. A withdrawn entry changed nothing, so the one before it decides. The cut is the
-    effective seq of a kept entry, the reverted mark's seq of a reverted one, else 0."""
+    effective seq of a kept entry, the reverted mark's seq of a reverted one, else 0; an open entry
+    keeps the cut of the entries before it, so its rows count what its baseline counts."""
     for seq in sorted(entries, reverse=True):
         x = entries[seq]
         e = x["entry"]
         if seq >= before or e.get("project") != project or e.get("stage") != stage or x["state"] == "withdrawn":
             continue
         if x["state"] in OPEN_STATES:
-            return seq, 0
+            return seq, stage_decider(entries, project, stage, seq)[1]
         if x["state"] == "kept":
             return None, x["applied"] or 0
         if x["state"] == "reverted":
