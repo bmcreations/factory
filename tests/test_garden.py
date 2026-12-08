@@ -290,6 +290,16 @@ class ExitCodes(Garden):  # 23
         data["version"] = 2
         self.assertEqual(self.garden(policy=self.write("p.yml", yaml.safe_dump(data)))[0], 3)
 
+    def test_policy_float_or_bool_for_an_integer_key_exits_2(self):
+        for i in range(4):
+            self.rec(f"r{i}")
+        for key, val in (("window", 4.0), ("min_runs", 8.0), ("window", True)):
+            with self.subTest(key=key, val=val):
+                code, out, err = self.garden(policy=self.policy(**{key: val}))
+                self.assertEqual(code, 2, err)
+                self.assertIn(f"$.findings.{key}: {val!r} is not of type 'integer'", err)
+                self.assertEqual(out, "")
+
     def test_unreadable_policy_exits_2(self):
         code, _, err = self.garden(policy=self.root / "missing.yml")
         self.assertEqual(code, 2)

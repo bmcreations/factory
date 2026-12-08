@@ -168,6 +168,14 @@ class Transitions(Card):
         self.assertEqual(state["step"], 0)
         self.assertFalse(state["demote_eligible"])
 
+    def test_policy_float_for_an_integer_key_exits_2(self):
+        pol = Path(self._dir.name) / "p.yml"
+        pol.write_text(POLICY.read_text().replace("promote: {streak: 2,", "promote: {streak: 2.0,"))
+        code, _, err = self.sc("init", "--step", "1", policy=pol)
+        self.assertEqual(code, 2, err)
+        self.assertIn("$.promote.streak: 2.0 is not of type 'integer'", err)
+        self.assertFalse(self.state.exists())
+
     def test_min_step_is_a_floor_above_zero(self):
         pol = Path(self._dir.name) / "p.yml"
         pol.write_text(POLICY.read_text().replace("min_step: 0", "min_step: 1"))

@@ -27,7 +27,7 @@ from pathlib import Path
 
 try:
     import yaml
-    from jsonschema import Draft202012Validator
+    from jsonschema import Draft202012Validator, validators
     from jsonschema.exceptions import best_match
 except ImportError as exc:  # pragma: no cover - environment problem
     sys.stderr.write(
@@ -1396,6 +1396,11 @@ class Ramp:
             raise FactoryError(f"cannot write {self.step_path}: {exc.strerror}") from exc
 
 
+# JSON Schema's "integer" accepts 4.0; policy values feed slices and counts, so only an int passes.
+PolicyValidator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+    "integer", lambda _checker, v: isinstance(v, int) and not isinstance(v, bool)))
+
+
 def read_policy(path: str, schema_name: str, what: str) -> dict:
     """A policy file checked against its schema: exit 3 on an unsupported version, 2 otherwise."""
     data = read_yaml(Path(path))
@@ -1404,7 +1409,7 @@ def read_policy(path: str, schema_name: str, what: str) -> dict:
     if data.get("version") not in (1, None):
         raise FactoryError(f"{path}: unsupported policy version {data.get('version')!r}", VERSION)
     schema = json.loads((SCHEMA_DIR / schema_name).read_text(encoding="utf-8"))
-    errs = sorted(Draft202012Validator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    errs = sorted(PolicyValidator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
     if errs:
         for e in errs:
             sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
