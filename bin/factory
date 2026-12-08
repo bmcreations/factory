@@ -1783,6 +1783,8 @@ def amend_changes(current: dict, items: list[str]) -> dict:
             elif field == "gates":
                 m[sub] = gate_outcomes(raw, what)
             else:
+                if sub == "human":
+                    raise FactoryError(f"{what}: human is not a role a model can fill")
                 if not raw:
                     raise FactoryError(f"{what}: expected a model")
                 m[sub] = raw
@@ -1810,8 +1812,8 @@ def amend_changes(current: dict, items: list[str]) -> dict:
                 if raw not in STATUSES:
                     raise FactoryError(f"{what}: one of {', '.join(STATUSES)}")
                 changes[key] = raw
-            elif key == "role" and not raw:
-                raise FactoryError(f"{what}: expected a role id")
+            elif key in ("role", "model") and not raw:
+                raise FactoryError(f"{what}: expected a {'role id' if key == 'role' else 'model'}")
             else:
                 changes[key] = raw
         else:

@@ -643,13 +643,13 @@ class AmendRuns(Card):
                   "loops.land=1", "strikes.land=1", "wake_ups.land=1", "loops.verify=-1", "loops.verify=x",
                   "skipped=implement", "stages=start,spec,implement", "stages=", "stages=start,start",
                   "status=done", "gates.spec-approval=maybe", "gates.spec-approval=", "models.orchestrator=",
-                  "spec_changed=yes", "loops=1"):
+                  "spec_changed=yes", "loops=1", "models.human=x"):
             code, _, err = self.amend(s)
             self.assertEqual(code, 2, f"{s}: {err}")
         self.rec("t1")
         task_seq = self.last_record()["seq"]
         for s in ("stages=start", "skipped=review", "spec_changed=true", "loops.verify=1",
-                  "gates.spec-approval=approved", "models.orchestrator=m", "project=x"):
+                  "gates.spec-approval=approved", "models.orchestrator=m", "project=x", "model=", "role="):
             code, _, err = self.amend(s, seq=task_seq)
             self.assertEqual(code, 2, f"{s}: {err}")
 
