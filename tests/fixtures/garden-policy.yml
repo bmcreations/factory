@@ -1,0 +1,18 @@
+# Test policy for `factory garden`. The minimums are small so a test needs few records; they are
+# not a recommendation (see skills/factory/references/garden.md for starter values).
+version: 1
+findings:
+  window: 10
+  min_runs: 4
+  stage_fail_rate: 0.5
+  stage_stop_rate: 0.5
+  stage_strike_rate: 0.5
+  stage_wake_ups: 1.0
+  role_fix_rounds: 1.0
+  gate_never_rejects_min_asks: 3
+  skip_never_fires_min_runs: 3
+verify:
+  min_runs_floor: 4
+  min_baseline_runs: 4
+  baseline_max: 10
+  margin: {rate: 0.10, mean: 0.25}

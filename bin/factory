@@ -6,6 +6,7 @@
     factory check-doc [DOC] [--config PATH] [--unmarked]
     factory plan --ask ID [--fact KEY=BOOL ...] [--platforms A,B] [--board-file PATH]
     factory scorecard [--policy PATH] [--state-dir DIR] init|record|amend|status|promote|demote
+    factory garden [--policy PATH] [--state-dir DIR] [--config PATH] [--json]
     factory migrate [PATH] [--write | --check]
 
 Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
@@ -26,7 +27,7 @@ from pathlib import Path
 
 try:
     import yaml
-    from jsonschema import Draft202012Validator
+    from jsonschema import Draft202012Validator, validators
     from jsonschema.exceptions import best_match
 except ImportError as exc:  # pragma: no cover - environment problem
     sys.stderr.write(
@@ -1398,20 +1399,31 @@ class Ramp:
             raise FactoryError(f"cannot write {self.step_path}: {exc.strerror}") from exc
 
 
-def load_policy(path: str | None) -> dict | None:
-    if not path:
-        return None
+# JSON Schema's "integer" accepts 4.0; policy values feed slices and counts, so only an int passes.
+PolicyValidator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+    "integer", lambda _checker, v: isinstance(v, int) and not isinstance(v, bool)))
+
+
+def read_policy(path: str, schema_name: str, what: str) -> dict:
+    """A policy file checked against its schema: exit 3 on an unsupported version, 2 otherwise."""
     data = read_yaml(Path(path))
     if not isinstance(data, dict):
         raise FactoryError(f"{path}: the top level must be a mapping")
     if data.get("version") not in (1, None):
         raise FactoryError(f"{path}: unsupported policy version {data.get('version')!r}", VERSION)
-    schema = json.loads((SCHEMA_DIR / POLICY_SCHEMA).read_text(encoding="utf-8"))
-    errs = sorted(Draft202012Validator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    schema = json.loads((SCHEMA_DIR / schema_name).read_text(encoding="utf-8"))
+    errs = sorted(PolicyValidator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
     if errs:
         for e in errs:
             sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
-        raise FactoryError(f"{path} is not a valid ramp policy")
+        raise FactoryError(f"{path} is not a valid {what}")
+    return data
+
+
+def load_policy(path: str | None) -> dict | None:
+    if not path:
+        return None
+    data = read_policy(path, POLICY_SCHEMA, "ramp policy")
     lo, start, n = data.get("min_step", 0), data.get("start_step", data.get("min_step", 0)), len(data["steps"])
     for key, val in (("min_step", lo), ("start_step", start)):
         if val >= n:
@@ -1641,7 +1653,7 @@ def read_stage_lines(path: Path, stages: dict[str, dict]) -> tuple[list[str], li
     return ran, skipped
 
 
-def record_config(arg: str | None, run: bool) -> tuple[Path, str, dict] | None:
+def record_config(arg: str | None, run: bool, who: str = "a run record") -> tuple[Path, str, dict] | None:
     """The config a record is stamped from: (path, sha256 of its bytes, data), or None.
 
     A run record needs one that validates. A task record never fails because of it, since
@@ -1666,14 +1678,14 @@ def record_config(arg: str | None, run: bool) -> tuple[Path, str, dict] | None:
     except (OSError, FactoryError) as exc:
         problem = exc.strerror if isinstance(exc, OSError) else str(exc)
         if run:
-            raise FactoryError(f"a run record needs a factory.yml that loads: {problem}") from exc
+            raise FactoryError(f"{who} needs a factory.yml that loads: {problem}") from exc
         sys.stderr.write(f"factory: warning: {path} not used ({problem}); the record is written without project and factory_sha256\n")
         return None
     if report.errors:
         if run:
             for e in report.errors:
                 sys.stderr.write(f"{path}: error: {e}\n")
-            raise FactoryError(f"{path} does not validate; a run record needs one that does (`factory validate {path}`)")
+            raise FactoryError(f"{path} does not validate; {who} needs one that does (`factory validate {path}`)")
         sys.stderr.write(f"factory: warning: {path} does not validate ({len(report.errors)} errors); "
                          "the record is written without project and factory_sha256\n")
         return None
@@ -1958,6 +1970,177 @@ def report_and_apply(ramp: Ramp, policy: dict | None, apply: bool, as_json: bool
 
 
 # --------------------------------------------------------------------------
+# garden: findings from run records, keyed to factory.yml ids
+# --------------------------------------------------------------------------
+
+GARDEN_POLICY_SCHEMA = "garden-policy.v1.schema.json"
+STAGE_KINDS = ("fail_rate", "stop_rate", "strike_rate", "wake_ups")
+MEAN_METRICS = ("wake_ups", "fix_rounds")
+
+
+def metric_point(rec: dict, key: str, name: str, stages: dict[str, dict]) -> int | None:
+    """One run record's part in metric `key:name`: None when the record is not eligible, else
+    0 or 1 for a rate and the record's count for a mean. Absent map keys count as 0. Stage-to-role
+    and on_fail come from `stages`, the config garden was given."""
+    kind, _, ident = key.partition("/")
+    ran = rec.get("stages") or []
+    status = rec.get("status", "completed")
+    reached = rec.get("stage_reached", ran[-1] if ran else None)
+    loops = rec.get("loops") or {}
+    if kind == "stage":
+        if ident not in ran:
+            return None
+        if name == "fail_rate":
+            return int(loops.get(ident, 0) >= 1 or (status == "failed" and reached == ident))
+        if name == "stop_rate":
+            return int(status != "completed" and reached == ident)
+        if name == "strike_rate":
+            return int((rec.get("strikes") or {}).get(ident, 0) >= 1)
+        if name == "wake_ups":
+            return (rec.get("wake_ups") or {}).get(ident, 0)
+    elif kind == "gate":
+        gates = rec.get("gates") or {}
+        if ident not in gates:
+            return None
+        if name == "reject_rate":
+            return int("rejected" in gates[ident])
+    elif kind == "role":
+        if not any(s in stages and resolve_role(stages, s) == ident for s in ran):
+            return None
+        if name == "fix_rounds":
+            return sum(n for t, n in loops.items()
+                       if t in stages and resolve_role(stages, stages[t].get("on_fail") or t) == ident)
+    elif kind == "skip":
+        skipped = rec.get("skipped") or []
+        if ident not in ran and ident not in skipped:
+            return None
+        if name == "skip_rate":
+            return int(ident in skipped)
+    raise FactoryError(f"no metric {key}:{name}")  # pragma: no cover - rows only ask for known ones
+
+
+def garden_specs(data: dict) -> list[tuple[str, str, str, str | None, str]]:
+    """(key, finding kind, metric name, threshold key or None, minimum key) per row, in config order."""
+    stages = stage_map(data)
+    specs = [(f"stage/{s}", k, k, f"stage_{k}", "min_runs") for s in stages for k in STAGE_KINDS]
+    roles: list[str] = []
+    for sid in stages:
+        role = resolve_role(stages, sid)
+        if role != "human" and role not in roles:
+            roles.append(role)
+    specs += [(f"role/{r}", "fix_rounds", "fix_rounds", "role_fix_rounds", "min_runs") for r in roles]
+    specs += [(f"gate/{g['id']}", "never_rejects", "reject_rate", None, "gate_never_rejects_min_asks") for g in gates_of(data)]
+    skips: list[str] = []
+    for rule in data.get("skip") or []:
+        if "when" in rule and rule["stage"] not in skips:
+            skips.append(rule["stage"])
+    specs += [(f"skip/{s}", "never_fires", "skip_rate", None, "skip_never_fires_min_runs") for s in skips]
+    return specs
+
+
+def garden_rows(records: list[dict], data: dict, policy: dict | None) -> list[dict]:
+    stages = stage_map(data)
+    findings = policy["findings"] if policy else None
+    rows = []
+    for key, kind, name, threshold_key, min_key in garden_specs(data):
+        points = [p for p in (metric_point(r, key, name, stages) for r in records) if p is not None]
+        if findings:
+            points = points[-findings["window"]:]
+        k, n = sum(points), len(points)
+        value = k / n if n else None
+        if not findings:
+            threshold, state = None, "no policy"
+        else:
+            minimum = findings[min_key]
+            threshold = findings[threshold_key] if threshold_key else minimum
+            if n < minimum:
+                value, state = None, f"not enough data (n < {minimum})"
+            elif threshold_key:
+                state = "finding" if value >= threshold else "ok"
+            else:
+                state = "finding" if k == 0 else "ok"
+        rows.append({"key": key, "kind": kind, "k": k, "n": n, "value": value, "threshold": threshold, "state": state})
+    return rows
+
+
+def unknown_ids(records: list[dict], data: dict) -> dict[str, int]:
+    """Stage, gate and role ids that records carry and the config lacks, with how many records carry each."""
+    stages = stage_map(data)
+    gates = {g.get("id") for g in gates_of(data)}
+    roles = set(load_roles()) | {r.get("id") for r in data.get("roles_extra") or [] if isinstance(r, dict)}
+    counts: dict[str, int] = {}
+    for rec in records:
+        ids = {f"stage/{s}" for s in [*(rec.get("stages") or []), *(rec.get("skipped") or []),
+                                      *(k for m in COUNT_MAPS for k in rec.get(m) or {})] if s not in stages}
+        ids |= {f"gate/{g}" for g in rec.get("gates") or {} if g not in gates}
+        ids |= {f"role/{r}" for r in rec.get("models") or {} if r not in roles}
+        for i in ids:
+            counts[i] = counts.get(i, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _threshold_text(row: dict) -> str:
+    if row["threshold"] is None:
+        return "-"
+    if row["kind"] == "never_rejects":
+        return f"{row['threshold']} asks"
+    if row["kind"] == "never_fires":
+        return f"{row['threshold']} runs"
+    t = row["threshold"]
+    return f">= {t:.2f}" if round(t, 2) == t else f">= {t:g}"
+
+
+def cmd_garden(args) -> int:
+    """Read-only: no lock, no state dir created, nothing written."""
+    policy = read_policy(args.policy, GARDEN_POLICY_SCHEMA, "garden policy") if args.policy else None
+    _path, digest, data = record_config(args.config, run=True, who="garden")
+    project = data["project"]
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    if not ramp.log_path.exists():
+        if args.json:
+            sys.stdout.write(json.dumps({"project": project, "records": {"run": 0, "task": 0, "other": 0},
+                                         "factory_sha256": digest, "rows": [], "open": [], "unknown_ids": {}}) + "\n")
+        else:
+            sys.stdout.write("no records\n")
+        return OK
+    every = effective_records(ramp.events())
+    runs = [r for r in every if "stages" in r and r.get("project") == project]
+    task = sum(1 for r in every if "stages" not in r)
+    other = len(every) - len(runs) - task
+    if not runs:
+        if args.json:
+            sys.stdout.write(json.dumps({"project": project, "records": {"run": 0, "task": task, "other": other},
+                                         "factory_sha256": digest, "rows": [], "open": [], "unknown_ids": {}}) + "\n")
+        else:
+            sys.stdout.write(f"no run records for {project} ({task} task, {other} other projects)\n")
+        return OK
+    rows = garden_rows(runs, data, policy)
+    unknown = unknown_ids(runs, data)
+    code = FINDINGS if any(r["state"] == "finding" for r in rows) else OK
+    if args.json:
+        sys.stdout.write(json.dumps({"project": project, "records": {"run": len(runs), "task": task, "other": other},
+                                     "factory_sha256": digest, "rows": rows, "open": [], "unknown_ids": unknown}) + "\n")
+        return code
+    table = [("key", "kind", "k/n", "value", "threshold", "state")]
+    for r in rows:
+        value = "-" if r["value"] is None else f"{r['value']:.2f}"
+        table.append((r["key"], r["kind"], f"{r['k']}/{r['n']}", value, _threshold_text(r), r["state"]))
+    widths = [max(len(line[i]) for line in table) for i in range(5)]
+    lines = [f"garden: {project}  {len(every)} records ({len(runs)} run, {task} task; {other} other projects)  "
+             f"factory.yml {digest[:12]}"]
+    lines += ["  ".join([*(c.ljust(w) for c, w in zip(line, widths)), line[5]]) for line in table]
+    if policy:
+        lines.append(f"findings: {sum(r['state'] == 'finding' for r in rows)}   "
+                     f"not enough data: {sum(r['state'].startswith('not enough data') for r in rows)}   open improvements: 0")
+    else:
+        lines.append("no --policy: counts only, no thresholds applied")
+    if unknown:
+        lines.append("ids in records but not in factory.yml: " + ", ".join(f"{i} ({n})" for i, n in unknown.items()))
+    sys.stdout.write("\n".join(lines) + "\n")
+    return code
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -2049,6 +2232,11 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--approved-by", metavar="NAME", help="who approved; required when the policy sets needs_human")
     st = ssub.add_parser("status", help="show the step, streaks and eligibility")
     st.add_argument("--json", action="store_true")
+    ga = sub.add_parser("garden", help="print findings from run records, keyed to factory.yml ids; writes nothing")
+    ga.add_argument("--policy", help="a garden policy file (schema/garden-policy.v1.schema.json); without one only counts are shown")
+    ga.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    ga.add_argument("--config", help="factory.yml the rows are keyed to (default: ./factory.yml, ./docs/factory.yml)")
+    ga.add_argument("--json", action="store_true")
     return p
 
 
@@ -2069,6 +2257,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_plan(args)
         if args.cmd == "scorecard":
             return cmd_scorecard(args)
+        if args.cmd == "garden":
+            return cmd_garden(args)
         if args.cmd == "migrate":
             return cmd_migrate(args)
     except FactoryError as exc:

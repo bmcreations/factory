@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bmcreations/factory/schema/garden-policy.v1.schema.json",
+  "title": "factory garden policy, version 1",
+  "description": "Thresholds for `factory garden`. The tool ships no policy and has no default for any key: a project supplies this file with --policy.",
+  "type": "object",
+  "required": ["version", "findings", "verify"],
+  "additionalProperties": false,
+  "patternProperties": {"^x-": {}},
+  "properties": {
+    "version": {"const": 1},
+    "findings": {
+      "type": "object",
+      "required": ["window", "min_runs", "stage_fail_rate", "stage_stop_rate", "stage_strike_rate",
+                   "stage_wake_ups", "role_fix_rounds", "gate_never_rejects_min_asks", "skip_never_fires_min_runs"],
+      "additionalProperties": false,
+      "properties": {
+        "window": {"description": "A row reads the most recent this-many eligible run records.", "type": "integer", "minimum": 1},
+        "min_runs": {"description": "Below this many eligible records a stage or role row prints \"not enough data\".", "type": "integer", "minimum": 1},
+        "stage_fail_rate": {"description": "A stage's fail rate at or above this is a finding.", "type": "number", "minimum": 0, "maximum": 1},
+        "stage_stop_rate": {"description": "A stage's stop rate at or above this is a finding.", "type": "number", "minimum": 0, "maximum": 1},
+        "stage_strike_rate": {"description": "A stage's strike rate at or above this is a finding.", "type": "number", "minimum": 0, "maximum": 1},
+        "stage_wake_ups": {"description": "Mean wake-ups per run that includes the stage; at or above this is a finding.", "type": "number", "minimum": 0},
+        "role_fix_rounds": {"description": "Mean fix rounds per run that includes the role; at or above this is a finding.", "type": "number", "minimum": 0},
+        "gate_never_rejects_min_asks": {"description": "A gate that rejected none of at least this many runs that asked it is a finding.", "type": "integer", "minimum": 1},
+        "skip_never_fires_min_runs": {"description": "A skip rule that fired in none of at least this many runs is a finding.", "type": "integer", "minimum": 1}
+      }
+    },
+    "verify": {
+      "type": "object",
+      "required": ["min_runs_floor", "min_baseline_runs", "baseline_max", "margin"],
+      "additionalProperties": false,
+      "properties": {
+        "min_runs_floor": {"description": "A proposal's min_runs cannot be lower.", "type": "integer", "minimum": 1},
+        "min_baseline_runs": {"description": "Below this many baseline records a verdict is inconclusive.", "type": "integer", "minimum": 1},
+        "baseline_max": {"description": "The baseline reads at most this many records before the edit.", "type": "integer", "minimum": 1},
+        "margin": {
+          "type": "object",
+          "required": ["rate", "mean"],
+          "additionalProperties": false,
+          "properties": {
+            "rate": {"description": "How far a rate may move the wrong way before it counts as worse.", "type": "number", "minimum": 0, "maximum": 1},
+            "mean": {"description": "How far a mean may move the wrong way before it counts as worse.", "type": "number", "minimum": 0}
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,345 @@
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+from jsonschema import Draft202012Validator
+
+from tests.helpers import DEFAULT, FIXTURES, REPO, run
+
+POLICY = FIXTURES / "garden-policy.yml"
+POLICY_SCHEMA = REPO / "schema" / "garden-policy.v1.schema.json"
+BASE = "start,implement,verify"
+ROW_RE = re.compile(r"^(\S+)\s+(\S+)\s+(\d+)/(\d+)\s+(\S+)\s+(>= \S+|\d+ \w+|-)\s+(.+?)\s*$")
+
+
+class Garden(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.root = Path(self._dir.name)
+        self.state = self.root / "state"
+
+    def write(self, name, text):
+        path = self.root / name
+        path.write_text(text)
+        return path
+
+    def policy(self, **findings):
+        data = yaml.safe_load(POLICY.read_text())
+        data["findings"].update(findings)
+        return self.write("policy.yml", yaml.safe_dump(data))
+
+    def config(self, name="other.yml", project="example", extra=""):
+        text = DEFAULT.read_text().replace("project: example", f"project: {project}")
+        return self.write(name, text.replace("\n# The start stage", extra + "\n# The start stage"))
+
+    def rec(self, task, *extra, stages=BASE, config=DEFAULT):
+        code, out, err = run("scorecard", "--state-dir", self.state, "record", "--task", task,
+                             "--config", config, "--stages", stages, *extra)
+        self.assertEqual(code, 0, err)
+        return int(re.search(r"recorded seq (\d+)", out).group(1))
+
+    def task_rec(self, task, config=DEFAULT):
+        code, _, err = run("scorecard", "--state-dir", self.state, "record", "--task", task,
+                           "--config", config, "--first-run", "pass", "--fix-rounds", "0")
+        self.assertEqual(code, 0, err)
+
+    def amend(self, seq, *sets):
+        args = [a for s in sets for a in ("--set", s)]
+        code, _, err = run("scorecard", "--state-dir", self.state, "amend", str(seq), *args, "--reason", "test")
+        self.assertEqual(code, 0, err)
+
+    def garden(self, *args, policy=POLICY, config=DEFAULT, cwd=None):
+        pol = ("--policy", policy) if policy else ()
+        cfg = ("--config", config) if config else ()
+        return run("garden", *pol, "--state-dir", self.state, *cfg, *args, cwd=cwd)
+
+    def report(self, policy=POLICY, config=DEFAULT):
+        code, out, err = self.garden("--json", policy=policy, config=config)
+        self.assertIn(code, (0, 1), err)
+        return code, json.loads(out)
+
+    def row(self, key, kind, policy=POLICY):
+        _, data = self.report(policy=policy)
+        return next(r for r in data["rows"] if r["key"] == key and r["kind"] == kind)
+
+    def snapshot(self):
+        return {p.relative_to(self.state): p.read_bytes() for p in sorted(self.state.rglob("*")) if p.is_file()}
+
+
+class Empty(Garden):
+    def test_no_state_dir_prints_no_records_and_creates_nothing(self):  # 14
+        code, out, err = self.garden()
+        self.assertEqual(code, 0, err)
+        self.assertIn("no records", out)
+        self.assertFalse(self.state.exists())
+
+    def test_no_run_records_for_the_project_prints_no_records(self):
+        self.task_rec("t1")
+        self.rec("o1", config=self.config(project="elsewhere"))
+        code, out, err = self.garden()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "no run records for example (1 task, 1 other projects)\n")
+        code, data = self.report()
+        self.assertEqual(code, 0)
+        self.assertEqual(data["records"], {"run": 0, "task": 1, "other": 1})
+        self.assertEqual((data["rows"], data["open"], data["unknown_ids"]), ([], [], {}))
+
+    def test_no_state_dir_and_no_config_exits_2(self):
+        code, _, err = self.garden(config=None, cwd=self.root)
+        self.assertEqual(code, 2, err)
+        self.assertIn("no factory.yml found", err)
+        self.assertFalse(self.state.exists())
+
+
+class NoPolicy(Garden):
+    def test_counts_only(self):  # 15
+        for i in range(5):
+            self.rec(f"r{i}", "--loop", "verify=1")
+        code, out, err = self.garden(policy=None)
+        self.assertEqual(code, 0, err)
+        self.assertIn("no --policy: counts only, no thresholds applied", out)
+        self.assertRegex(out, r"stage/verify\s+fail_rate\s+5/5\s+1\.00\s+-\s+no policy")
+        _, data = self.report(policy=None)
+        self.assertEqual({r["state"] for r in data["rows"]}, {"no policy"})
+        self.assertEqual({r["threshold"] for r in data["rows"]}, {None})
+
+
+class FindingKinds(Garden):
+    """Each finding kind fires at its threshold, and not with one matching record fewer."""
+
+    def assert_state(self, key, kind, k, n, state):
+        row = self.row(key, kind)
+        self.assertEqual((row["k"], row["n"], row["state"]), (k, n, state), row)
+
+    def test_stage_fail_rate(self):
+        seqs = [self.rec(f"r{i}", *(("--loop", "verify=1") if i < 2 else ())) for i in range(4)]
+        self.assert_state("stage/verify", "fail_rate", 2, 4, "finding")
+        self.amend(seqs[0], "loops.verify=0")
+        self.assert_state("stage/verify", "fail_rate", 1, 4, "ok")
+
+    def test_stage_fail_rate_counts_a_failed_run_where_it_stopped(self):
+        for i in range(4):
+            self.rec(f"r{i}", *(("--status", "failed") if i < 2 else ()))
+        self.assert_state("stage/verify", "fail_rate", 2, 4, "finding")
+        self.assert_state("stage/implement", "fail_rate", 0, 4, "ok")
+
+    def test_stage_stop_rate(self):
+        seqs = [self.rec(f"r{i}", *(("--status", "aborted") if i < 2 else ())) for i in range(4)]
+        self.assert_state("stage/verify", "stop_rate", 2, 4, "finding")
+        self.assert_state("stage/verify", "fail_rate", 0, 4, "ok")
+        self.amend(seqs[0], "status=completed")
+        self.assert_state("stage/verify", "stop_rate", 1, 4, "ok")
+
+    def test_stage_strike_rate(self):
+        seqs = [self.rec(f"r{i}", *(("--strike", "implement=1") if i < 2 else ())) for i in range(4)]
+        self.assert_state("stage/implement", "strike_rate", 2, 4, "finding")
+        self.amend(seqs[0], "strikes.implement=0")
+        self.assert_state("stage/implement", "strike_rate", 1, 4, "ok")
+
+    def test_stage_wake_ups(self):
+        seqs = [self.rec(f"r{i}", "--wake", "verify=1") for i in range(4)]
+        self.assert_state("stage/verify", "wake_ups", 4, 4, "finding")
+        self.assertEqual(self.row("stage/verify", "wake_ups")["value"], 1.0)
+        self.amend(seqs[0], "wake_ups.verify=0")
+        self.assert_state("stage/verify", "wake_ups", 3, 4, "ok")
+
+    def test_role_fix_rounds(self):
+        seqs = [self.rec(f"r{i}", "--loop", "verify=1") for i in range(4)]
+        self.assert_state("role/implementer.first", "fix_rounds", 4, 4, "finding")
+        self.amend(seqs[0], "loops.verify=0")
+        self.assert_state("role/implementer.first", "fix_rounds", 3, 4, "ok")
+
+    def test_gate_never_rejects(self):
+        gated = ("--gate", "spec-approval=approved")
+        stages = "start,spec,implement"
+        for i in range(2):
+            self.rec(f"r{i}", *gated, stages=stages)
+        self.assert_state("gate/spec-approval", "never_rejects", 0, 2, "not enough data (n < 3)")
+        seq = self.rec("r2", *gated, stages=stages)
+        self.assert_state("gate/spec-approval", "never_rejects", 0, 3, "finding")
+        self.amend(seq, "gates.spec-approval=rejected,approved")
+        self.assert_state("gate/spec-approval", "never_rejects", 1, 3, "ok")
+
+    def test_skip_never_fires(self):
+        stages = "start,implement,verify,review"
+        for i in range(2):
+            self.rec(f"r{i}", stages=stages)
+        self.assert_state("skip/review", "never_fires", 0, 2, "not enough data (n < 3)")
+        self.rec("r2", stages=stages)
+        self.assert_state("skip/review", "never_fires", 0, 3, "finding")
+        self.rec("r3", "--skipped", "review", stages=BASE)
+        self.assert_state("skip/review", "never_fires", 1, 4, "ok")
+
+
+class Rows(Garden):
+    def test_under_the_minimum_is_not_a_finding(self):  # 17
+        for i in range(3):
+            self.rec(f"r{i}", "--loop", "verify=1")
+        code, out, err = self.garden()
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"stage/verify\s+fail_rate\s+3/3\s+-\s+>= 0\.50\s+not enough data \(n < 4\)")
+        row = self.row("stage/verify", "fail_rate")
+        self.assertEqual((row["value"], row["state"]), (None, "not enough data (n < 4)"))
+
+    def test_every_row_has_k_over_n_and_json_carries_the_same_rows(self):  # 18
+        for i in range(4):
+            self.rec(f"r{i}", "--loop", "verify=1", "--wake", "implement=2")
+        code, out, _ = self.garden()
+        self.assertEqual(code, 1)
+        lines = out.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("key "))
+        body = [l for l in lines[start + 1:] if not l.startswith(("findings:", "ids in records"))]
+        parsed = []
+        for line in body:
+            m = ROW_RE.match(line)
+            self.assertIsNotNone(m, f"row without k/n: {line!r}")
+            parsed.append((m[1], m[2], int(m[3]), int(m[4]), m[7]))
+        _, data = self.report()
+        self.assertEqual(parsed, [(r["key"], r["kind"], r["k"], r["n"], r["state"]) for r in data["rows"]])
+        # the default file: 8 stages x 4 kinds, 4 roles, 1 gate, 1 skip rule
+        self.assertEqual(len(parsed), 38)
+        self.assertRegex(out, r"findings: \d+\s+not enough data: \d+\s+open improvements: 0")
+        self.assertEqual(data["open"], [])
+
+    def test_task_and_other_project_records_are_in_the_header_only(self):  # 19
+        self.rec("r1", "--loop", "verify=1")
+        self.rec("r2")
+        self.task_rec("t1")
+        self.rec("o1", "--loop", "verify=1", config=self.config(project="other"))
+        code, out, err = self.garden(policy=None)
+        self.assertEqual(code, 0, err)
+        header = out.splitlines()[0]
+        self.assertRegex(header, r"^garden: example\s+4 records \(2 run, 1 task; 1 other projects\)\s+factory\.yml [0-9a-f]{12}$")
+        _, data = self.report(policy=None)
+        self.assertEqual(data["project"], "example")
+        self.assertEqual(data["records"], {"run": 2, "task": 1, "other": 1})
+        self.assertEqual(len(data["factory_sha256"]), 64)
+        row = next(r for r in data["rows"] if r["key"] == "stage/verify" and r["kind"] == "fail_rate")
+        self.assertEqual((row["k"], row["n"]), (1, 2))
+
+    def test_window_drops_older_records(self):  # 20
+        self.rec("r0", "--loop", "verify=1")
+        for i in range(1, 5):
+            self.rec(f"r{i}")
+        self.assertEqual((lambda r: (r["k"], r["n"]))(self.row("stage/verify", "fail_rate")), (1, 5))
+        row = self.row("stage/verify", "fail_rate", policy=self.policy(window=4))
+        self.assertEqual((row["k"], row["n"]), (0, 4))
+
+    def test_role_fix_rounds_follows_on_fail_and_inherit(self):  # 21
+        self.rec("a", "--loop", "review=1", stages="start,implement,verify,review")
+        self.rec("b", "--loop", "land=2", stages="start,implement,verify,review,open-pr,land")
+        self.rec("c", "--loop", "spec=1", stages="start,spec,implement")
+        _, data = self.report(policy=None)
+        roles = {r["key"]: (r["k"], r["n"]) for r in data["rows"] if r["kind"] == "fix_rounds"}
+        self.assertEqual(roles, {
+            "role/orchestrator": (0, 3),
+            "role/spec.writer": (1, 1),
+            "role/implementer.first": (3, 3),  # review's on_fail and land's inherit both land here
+            "role/reviewer.routine": (0, 2),
+        })
+
+    def test_ids_the_config_lacks_are_listed_last(self):  # 22
+        design = "\n  - id: design\n    does: A design pass\n    owner: orchestrator\n    role: orchestrator\n    needs: [spec]\n"
+        cfg = self.config(extra=design)
+        self.rec("d1", "--loop", "design=1", stages="start,spec,design,implement", config=cfg)
+        self.rec("r1")
+        code, out, err = self.garden(policy=None)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[-1], "ids in records but not in factory.yml: stage/design (1)")
+        _, data = self.report(policy=None)
+        self.assertEqual(data["unknown_ids"], {"stage/design": 1})
+
+
+class ExitCodes(Garden):  # 23
+    def test_finding_exits_1(self):
+        for i in range(4):
+            self.rec(f"r{i}", "--loop", "verify=1")
+        code, out, _ = self.garden()
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"stage/verify\s+fail_rate\s+4/4\s+1\.00\s+>= 0\.50\s+finding")
+
+    def test_no_finding_exits_0(self):
+        for i in range(4):
+            self.rec(f"r{i}", "--skipped", "review")
+        code, out, err = self.garden()
+        self.assertEqual(code, 0, err + out)
+        self.assertIn("findings: 0", out)
+
+    def test_no_config_exits_2(self):
+        self.rec("r0")
+        code, _, err = self.garden(config=None, cwd=self.root)
+        self.assertEqual(code, 2)
+        self.assertIn("no factory.yml found", err)
+
+    def test_config_that_does_not_validate_exits_2(self):
+        self.rec("r0")
+        for bad in ("bad-semantic.yml", "bad-schema.yml", "bad-version.yml"):
+            code, _, err = self.garden(config=FIXTURES / bad)
+            self.assertEqual(code, 2, f"{bad}: {err}")
+            self.assertIn(bad, err)
+
+    def test_policy_missing_a_key_exits_2_and_names_the_path(self):
+        data = yaml.safe_load(POLICY.read_text())
+        del data["findings"]["min_runs"]
+        code, _, err = self.garden(policy=self.write("p.yml", yaml.safe_dump(data)))
+        self.assertEqual(code, 2)
+        self.assertIn("findings: 'min_runs' is a required property", err)
+
+    def test_policy_missing_verify_exits_2(self):
+        data = yaml.safe_load(POLICY.read_text())
+        del data["verify"]
+        code, _, err = self.garden(policy=self.write("p.yml", yaml.safe_dump(data)))
+        self.assertEqual(code, 2)
+        self.assertIn("'verify' is a required property", err)
+
+    def test_policy_version_2_exits_3(self):
+        data = yaml.safe_load(POLICY.read_text())
+        data["version"] = 2
+        self.assertEqual(self.garden(policy=self.write("p.yml", yaml.safe_dump(data)))[0], 3)
+
+    def test_policy_float_or_bool_for_an_integer_key_exits_2(self):
+        for i in range(4):
+            self.rec(f"r{i}")
+        for key, val in (("window", 4.0), ("min_runs", 8.0), ("window", True)):
+            with self.subTest(key=key, val=val):
+                code, out, err = self.garden(policy=self.policy(**{key: val}))
+                self.assertEqual(code, 2, err)
+                self.assertIn(f"$.findings.{key}: {val!r} is not of type 'integer'", err)
+                self.assertEqual(out, "")
+
+    def test_unreadable_policy_exits_2(self):
+        code, _, err = self.garden(policy=self.root / "missing.yml")
+        self.assertEqual(code, 2)
+        self.assertIn("missing.yml", err)
+        self.assertNotIn("invalid choice", err)
+
+
+class ReadOnly(Garden):
+    def test_garden_writes_nothing(self):
+        for i in range(4):
+            self.rec(f"r{i}", "--loop", "verify=1")
+        (self.state / "ramp.lock").unlink()  # recording made it; garden must not make it again
+        before = self.snapshot()
+        config = DEFAULT.read_bytes()
+        for args, policy, want in (((), POLICY, 1), (("--json",), POLICY, 1), ((), None, 0), (("--json",), None, 0)):
+            code, _, err = self.garden(*args, policy=policy)
+            self.assertEqual(code, want, err)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.state / "ramp.lock").exists())
+        self.assertEqual(DEFAULT.read_bytes(), config)
+
+
+class PolicySchema(unittest.TestCase):  # 24
+    def test_schema_is_valid_and_the_fixture_fits(self):
+        schema = json.loads(POLICY_SCHEMA.read_text())
+        Draft202012Validator.check_schema(schema)
+        errs = [e.message for e in Draft202012Validator(schema).iter_errors(yaml.safe_load(POLICY.read_text()))]
+        self.assertEqual(errs, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
