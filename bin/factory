@@ -2001,7 +2001,7 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--stages", metavar="A,B,C", help="run record: the stages that ran, in order")
     sr.add_argument("--stage-lines", metavar="FILE", help="run record: read the stages and skips from `stage:` lines in FILE")
     sr.add_argument("--skipped", metavar="A,B", help="run record: stages a skip rule removed")
-    sr.add_argument("--spec-changed", action="store_true", help="run record: the spec changed after its gate")
+    sr.add_argument("--spec-changed", action="store_true", help="run record: the spec was edited after implementation started")
     sr.add_argument("--gate", action="append", metavar="ID=OUTCOME[,OUTCOME]", help="run record: gate outcomes, in order")
     sr.add_argument("--loop", action="append", metavar="STAGE=N", help="run record: times a stage was re-run by on_fail")
     sr.add_argument("--strike", action="append", metavar="STAGE=N", help="run record: strikes in a stage")

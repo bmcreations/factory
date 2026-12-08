@@ -664,6 +664,13 @@ class AmendRuns(Card):
         self.assertEqual(self.last_set(), {"fix_rounds": 2, "first_run_pass": False})
 
 
+class RecordHelp(unittest.TestCase):
+    def test_spec_changed_help_matches_the_field(self):
+        code, out, _ = run("scorecard", "record", "--help")
+        self.assertEqual(code, 0)
+        self.assertIn("edited after implementation started", " ".join(out.split()))
+
+
 class TaskRole(Card):
     def test_role_is_stored_on_a_task_record(self):
         self.assertEqual(self.rec("t1", 0, "pass", 0, "none", "--role", "implementer.first", "--model", "m")[0], 0)
