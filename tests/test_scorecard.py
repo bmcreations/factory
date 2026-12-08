@@ -347,11 +347,14 @@ class LogSchema(unittest.TestCase):
         factory = load_factory()
         with tempfile.TemporaryDirectory() as d:
             ramp = factory.Ramp(Path(d))
-            with self.assertRaises(factory.FactoryError):
+            with self.assertRaises(factory.FactoryError) as cm:
                 ramp.append({"kind": "record", "task": "t1"})  # the v0.4.0 keys are required
-            with self.assertRaises(factory.FactoryError):
+            self.assertIn("'first_run_pass' is a required property", str(cm.exception))
+            with self.assertRaises(factory.FactoryError) as cm:
                 ramp.append({"kind": "record", "task": "t1", "first_run_pass": True, "findings": 0,
                              "worst": "none", "fix_rounds": 0, "overridden": False, "status": "done"})
+            self.assertIn("$.status", str(cm.exception))
+            self.assertNotIn("not valid under any", str(cm.exception))
             self.assertFalse(ramp.log_path.exists())
 
     def test_improvement_events_fit(self):
@@ -438,6 +441,13 @@ class Stamps(Card):
         self.assertNotEqual(first, second)
         self.assertEqual(second, hashlib.sha256(other.read_bytes()).hexdigest())
         self.assertIn(f"factory.yml: {other} {second[:12]}", out)
+
+    def test_an_empty_task_id_is_refused_and_starts_no_log(self):
+        for code, _, err in (self.rec(""), self.run_rec("", *ALL_ROLES)):
+            self.assertEqual(code, 2, err)
+            self.assertIn("--task", err)
+            self.assertFalse((self.state / "ramp-log.yml").exists())
+            self.assertFalse((self.state / "ramp-step.yml").exists())
 
     def test_a_run_record_and_a_task_record_cannot_share_an_id(self):
         self.assertEqual(self.run_rec("r1", *ALL_ROLES)[0], 0)
@@ -531,6 +541,9 @@ class RunRecords(Card):
         self.assertEqual(self.last_record()["models"], {"orchestrator": "model-o"})
         code, _, err = self.run_rec("r2", *ALL_ROLES)
         self.assertEqual(err, "")
+        code, _, err = self.run_rec("r1", "--role-model", "orchestrator=model-o")  # r1 is taken
+        self.assertEqual(code, 2)
+        self.assertNotIn("implementer.first", err)
 
     def test_failed_and_aborted_record_on_both_shapes(self):
         for i, status in enumerate(("failed", "aborted")):

@@ -1295,11 +1295,24 @@ LOG_SCHEMA = "ramp-log.v1.schema.json"
 _log_validator = None
 
 
-def log_validator() -> Draft202012Validator:
+def log_validator(kind: str | None = None) -> Draft202012Validator:
+    """The whole log-event schema, or with a known `kind` just that kind's `$defs` entry, so an
+    error names the field that failed instead of the top-level oneOf."""
     global _log_validator
     if _log_validator is None:
-        _log_validator = Draft202012Validator(json.loads((SCHEMA_DIR / LOG_SCHEMA).read_text(encoding="utf-8")))
-    return _log_validator
+        _log_validator = json.loads((SCHEMA_DIR / LOG_SCHEMA).read_text(encoding="utf-8"))
+    schema = _log_validator
+    name = re.sub(r"-(.)", lambda m: m.group(1).upper(), kind) if isinstance(kind, str) else None
+    if name in schema["$defs"]:
+        schema = {k: v for k, v in schema.items() if k != "oneOf"} | {"$ref": f"#/$defs/{name}"}
+    return Draft202012Validator(schema)
+
+
+def check_event(event: dict) -> None:
+    err = best_match(log_validator(event.get("kind")).iter_errors(event))
+    if err is not None:
+        raise FactoryError(f"refusing to write a {event.get('kind')!r} event that does not fit {LOG_SCHEMA}: "
+                           f"{json_path(err.absolute_path)}: {err.message}")
 
 
 def plugin_version() -> str | None:
@@ -1355,10 +1368,7 @@ class Ramp:
     def append(self, event: dict) -> dict:
         events = self.events()
         event = {"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **event}
-        err = best_match(log_validator().iter_errors(event))
-        if err is not None:
-            raise FactoryError(f"refusing to write a {event.get('kind')!r} event that does not fit {LOG_SCHEMA}: "
-                               f"{json_path(err.absolute_path)}: {err.message}")
+        check_event(event)
         try:
             with open(self.log_path, "a", encoding="utf-8") as fh:
                 fh.write("- " + json.dumps(event, sort_keys=False) + "\n")
@@ -1686,19 +1696,19 @@ def run_fields(args, data: dict, stage_lines: Path | None) -> dict:
         if role != "human" and role not in used:
             used.append(role)
     missing = [r for r in used if r not in models]
-    if missing:
-        sys.stderr.write(f"factory: warning: no --role-model for {', '.join(missing)}; "
-                         "the record is written and the model reads as unknown\n")
     loops = counts["loops"]
     return {
         "first_run_pass": not loops and args.status == "completed", "fix_rounds": sum(loops.values()),
         "stages": ran, "stage_reached": ran[-1], "skipped": skipped, "gates": gates, **counts,
         "models": models, "spec_changed": args.spec_changed,
+        "warnings": [f"no --role-model for {', '.join(missing)}; the model reads as unknown"] if missing else [],
     }
 
 
 def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
     """The record to append, checked; and the config file it was stamped from, if any."""
+    if not args.task.strip():
+        raise FactoryError("--task: expected an id")
     run = args.stages is not None or args.stage_lines is not None
     if run:
         for flag, value in (("--first-run", args.first_run), ("--fix-rounds", args.fix_rounds),
@@ -1717,8 +1727,10 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
             raise FactoryError(f"a task record needs {' and '.join(missing)}; a run record needs --stages")
     found = record_config(args.config, run)
     rec: dict = {"kind": "record", "task": args.task}
+    warnings: list[str] = []
     if run:
         fields = run_fields(args, found[2], Path(args.stage_lines) if args.stage_lines is not None else None)
+        warnings = fields.pop("warnings")
         rec.update(first_run_pass=fields.pop("first_run_pass"), findings=args.findings, worst=args.worst,
                    fix_rounds=fields.pop("fix_rounds"), overridden=args.overridden, status=args.status, **fields)
     else:
@@ -1737,7 +1749,7 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
     if args.note:
         rec["note"] = args.note
     check_record(rec)
-    return rec, (found[0], found[1]) if found else None
+    return rec, ((found[0], found[1]) if found else None), warnings
 
 
 def amend_changes(current: dict, items: list[str]) -> dict:
@@ -1840,12 +1852,16 @@ def cmd_scorecard(args) -> int:
             sys.stdout.write(f"initialised at step {args.step}\n")
             return OK
         if sub == "record":
-            rec, stamp = built
-            for e in ramp.events():
+            rec, stamp, warnings = built
+            events = ramp.events()
+            for e in events:
                 if e.get("kind") == "record" and e.get("task") == args.task:
                     raise FactoryError(f"task {args.task!r} is already recorded (seq {e['seq']}); use `scorecard amend {e['seq']}`")
+            check_event({"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **rec})
             ensure_started(ramp, start_step(policy))
             ev = ramp.append(rec)
+            for w in warnings:
+                sys.stderr.write(f"factory: warning: {w}\n")
             if stamp:
                 sys.stdout.write(f"factory.yml: {stamp[0]} {stamp[1][:12]}\n")
             sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
