@@ -2122,7 +2122,7 @@ def stage_decider(entries: dict[int, dict], project: str, stage: str, before: fl
     for seq in sorted(entries, reverse=True):
         x = entries[seq]
         e = x["entry"]
-        if seq >= before or e.get("project") != project or e.get("stage") != stage or x["state"] == "withdrawn":
+        if seq >= before or e.get("project") != project or e.get("stage") != stage:
             continue
         if x["state"] in OPEN_STATES:
             return seq, stage_decider(entries, project, stage, seq)[1]
