@@ -2199,7 +2199,8 @@ def evaluate(events: list[dict], iid: int, data: dict, policy: dict) -> dict:
     key, name = split_metric(hyp["metric"])
     stages = stage_map(data)
     a = x["applied"]
-    base = baseline_records(events, entries, e, data, policy, before=iid, upto=a or iid)
+    # Unapplied, `a` is the next seq, as propose takes it: marking it applied now would give this baseline.
+    base = baseline_records(events, entries, e, data, policy, before=iid, upto=a or len(events) + 1)
     runs = [r for r in effective_records(events) if "stages" in r and r.get("project") == e["project"]]
     after, left_out = [], 0
     if a:
