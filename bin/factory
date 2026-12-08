@@ -1587,7 +1587,11 @@ def read_stage_lines(path: Path, stages: dict[str, dict]) -> tuple[list[str], li
         cut = re.search(r"[(\[]", body)
         if cut:
             note, body = body[cut.start() + 1:].rstrip(")] "), body[:cut.start()].strip()
-            for name in re.findall(r"(?:^|;)\s*([^;:]+?) skipped\b", note):
+            names = re.findall(r"(?:^|;)\s*([^;:]+?) skipped\b", note)
+            if note.strip() and not names:
+                raise FactoryError(f"{path}: {raw.strip()!r}: the note names no skipped stage; "
+                                   "write it as `<stage> skipped: <reason>`, as `factory plan` prints it")
+            for name in names:
                 if lookup(name.strip()) not in skipped:
                     skipped.append(lookup(name.strip()))
         for name in re.split(r"\s*(?:→|->)\s*", body):
@@ -1611,7 +1615,14 @@ def record_config(arg: str | None, run: bool) -> tuple[Path, str, dict] | None:
             raise
         return None
     try:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        raw = path.read_bytes()
+    except OSError as exc:
+        if run or arg is not None:
+            raise FactoryError(f"cannot read {path}: {exc.strerror}") from exc
+        sys.stderr.write(f"factory: warning: {path} not used ({exc.strerror}); the record is written without project and factory_sha256\n")
+        return None
+    try:
+        digest = hashlib.sha256(raw).hexdigest()
         data = load_config(path)
         report = check_config(data, None)
     except (OSError, FactoryError) as exc:

@@ -1,4 +1,5 @@
 import hashlib
+import os
 import importlib.util
 import json
 import shutil
@@ -415,6 +416,17 @@ class Stamps(Card):
         self.assertIn("nope.yml", err)
         self.assertFalse((self.state / "ramp-log.yml").exists())
 
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a mode-000 file")
+    def test_an_explicit_config_that_exists_but_cannot_be_read_exits_2(self):
+        cfg = self.tmpdir("locked") / "factory.yml"
+        shutil.copyfile(DEFAULT, cfg)
+        cfg.chmod(0)
+        self.addCleanup(cfg.chmod, 0o644)
+        code, _, err = self.rec("t1", 0, "pass", 0, "none", "--config", cfg)
+        self.assertEqual(code, 2, err)
+        self.assertIn("factory.yml", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
     def test_a_second_config_changes_the_hash_and_stdout_names_the_file(self):
         other = self.tmpdir("other") / "factory.yml"
         other.write_bytes(DEFAULT.read_bytes() + b"# edited\n")
@@ -698,4 +710,12 @@ class StageLines(Card):
         self.assertEqual(self.run_rec("r1", "--stage-lines", p, "--skipped", "review", *ALL_ROLES, stages=None)[0], 2)
         for extra in (("--first-run", "pass", "--fix-rounds", "0"), ("--role", "orchestrator")):
             self.assertEqual(self.run_rec("r1", "--stage-lines", p, *extra, stages=None)[0], 2)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_a_note_that_names_no_skipped_stage_is_refused(self):
+        for text in ("stage: implement → verify [copy_flag_or_config_only]\n",
+                     "stage: start → implement (skip: docs only)\n"):
+            code, _, err = self.from_lines(text)
+            self.assertEqual(code, 2, f"{text!r}: {err}")
+            self.assertIn("<stage> skipped: <reason>", err)
         self.assertFalse((self.state / "ramp-log.yml").exists())

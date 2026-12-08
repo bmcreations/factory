@@ -48,7 +48,7 @@ Three layers keep the thread the user talks to quiet while the work runs.
 
 ## Final report
 
-Before sending it, the orchestrator records the run with `bin/factory scorecard record`, for every run it finishes: completed, failed (`--status failed`) or aborted (`--status aborted`). It passes the run's own id as `--task`, the pinned `factory.yml` as `--config`, and either `--stages` or `--stage-lines FILE` with the stage lines it copied into the report, plus the gate outcomes, loops, strikes, wake-ups and the model each role ran on (see `references/scorecard.md`). The `recorded seq` line goes in Done; a refused record goes in Found with the tool's message.
+Before sending it, the orchestrator records the run with `bin/factory scorecard record`, for every run it finishes: completed, failed (`--status failed`) or aborted (`--status aborted`). It passes the run's own id as `--task`, the pinned `factory.yml` as `--config`, and either `--stages` or `--stage-lines FILE` with the stage lines it copied into the report (each skip in the brackets written as `<stage> skipped: <reason>`, as `bin/factory plan` prints it), plus the gate outcomes, loops, strikes, wake-ups and the model each role ran on (see `references/scorecard.md`). The `recorded seq` line goes in Done; a refused record goes in Found with the tool's message.
 
 One report, in this order: Goal, Done (with the check that shows it works), Next, Needs you, Found.
 
