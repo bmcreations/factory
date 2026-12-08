@@ -179,7 +179,7 @@ class MissingMarkers(Tmp):
 class Docs(unittest.TestCase):
     def test_module_docstring_lists_every_subcommand(self):
         doc = ast.get_docstring(ast.parse(FACTORY.read_text()))
-        for cmd in ("validate", "render", "check-doc", "plan", "scorecard", "garden"):
+        for cmd in ("validate", "render", "check-doc", "plan", "scorecard", "garden", "migrate"):
             self.assertIn(f"factory {cmd}", doc)
 
     def test_docstring_flags_exist_on_the_parser(self):

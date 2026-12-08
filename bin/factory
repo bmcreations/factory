@@ -1299,8 +1299,13 @@ POLICY_SCHEMA = "ramp-policy.v1.schema.json"
 LOG_SCHEMA = "ramp-log.v1.schema.json"
 _log_validator = None
 
+# JSON Schema's "integer" accepts 4.0; policy values and log counts feed slices and sums, so only an
+# int passes.
+StrictValidator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+    "integer", lambda _checker, v: isinstance(v, int) and not isinstance(v, bool)))
 
-def log_validator(kind: str | None = None) -> Draft202012Validator:
+
+def log_validator(kind: str | None = None, cls=Draft202012Validator) -> Draft202012Validator:
     """The whole log-event schema, or with a known `kind` just that kind's `$defs` entry, so an
     error names the field that failed instead of the top-level oneOf."""
     global _log_validator
@@ -1310,14 +1315,52 @@ def log_validator(kind: str | None = None) -> Draft202012Validator:
     name = re.sub(r"-(.)", lambda m: m.group(1).upper(), kind) if isinstance(kind, str) else None
     if name in schema["$defs"]:
         schema = {k: v for k, v in schema.items() if k != "oneOf"} | {"$ref": f"#/$defs/{name}"}
-    return Draft202012Validator(schema)
+    return cls(schema)
 
 
 def check_event(event: dict) -> None:
-    err = best_match(log_validator(event.get("kind")).iter_errors(event))
+    err = best_match(log_validator(event.get("kind"), StrictValidator).iter_errors(event))
     if err is not None:
         raise FactoryError(f"refusing to write a {event.get('kind')!r} event that does not fit {LOG_SCHEMA}: "
                            f"{json_path(err.absolute_path)}: {err.message}")
+
+
+def _has_float(v) -> bool:
+    if isinstance(v, dict):
+        return any(_has_float(x) for x in v.values())
+    if isinstance(v, list):
+        return any(_has_float(x) for x in v)
+    return isinstance(v, float)
+
+
+def integer_floats(event: dict) -> list[str]:
+    """A hand edit can leave 1.0 where the schema wants an integer. Read a whole float as the int
+    it stands for, in place, and return one warning per float in an integer field."""
+    if not _has_float(event):
+        return []
+    out = []
+    for err in log_validator(event.get("kind"), StrictValidator).iter_errors(event):
+        wanted = err.validator_value if isinstance(err.validator_value, list) else [err.validator_value]
+        if err.validator != "type" or not isinstance(err.instance, float) or "integer" not in wanted:
+            continue  # a float in a string, boolean or other field is not this warning's business
+        path, value = list(err.absolute_path), err.instance
+        field = json_path(path).removeprefix("$.")
+        seq = event.get("seq")
+        seq = int(seq) if isinstance(seq, float) and seq.is_integer() else seq
+        if value.is_integer():
+            parent = event
+            for part in path[:-1]:
+                parent = parent[part]
+            parent[path[-1]] = int(value)
+            out.append(f"seq {seq}: {field} is {value}, not an integer; read as {int(value)}")
+        else:
+            out.append(f"seq {seq}: {field} is {value}, not an integer")
+    return out
+
+
+def warn(lines: list[str]) -> None:
+    for line in lines:
+        sys.stderr.write(f"factory: warning: {line}\n")
 
 
 def plugin_version() -> str | None:
@@ -1343,6 +1386,7 @@ class Ramp:
         self.step_path = directory / "ramp-step.yml"
         self.lock_path = directory / "ramp.lock"
         self._lock = None
+        self.read_warnings: list[str] = []  # from the last events(): floats a hand edit left
 
     def __enter__(self):
         try:
@@ -1368,6 +1412,7 @@ class Ramp:
         seqs = [e.get("seq") for e in data]
         if seqs != list(range(1, len(seqs) + 1)):
             raise FactoryError(f"{self.log_path}: seq values are not 1..N in order; the log was edited by hand")
+        self.read_warnings = [w for e in data for w in integer_floats(e)]
         return data
 
     def append(self, event: dict) -> dict:
@@ -1400,11 +1445,6 @@ class Ramp:
             raise FactoryError(f"cannot write {self.step_path}: {exc.strerror}") from exc
 
 
-# JSON Schema's "integer" accepts 4.0; policy values feed slices and counts, so only an int passes.
-PolicyValidator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
-    "integer", lambda _checker, v: isinstance(v, int) and not isinstance(v, bool)))
-
-
 def read_policy(path: str, schema_name: str, what: str) -> dict:
     """A policy file checked against its schema: exit 3 on an unsupported version, 2 otherwise."""
     data = read_yaml(Path(path))
@@ -1413,7 +1453,7 @@ def read_policy(path: str, schema_name: str, what: str) -> dict:
     if data.get("version") not in (1, None):
         raise FactoryError(f"{path}: unsupported policy version {data.get('version')!r}", VERSION)
     schema = json.loads((SCHEMA_DIR / schema_name).read_text(encoding="utf-8"))
-    errs = sorted(PolicyValidator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    errs = sorted(StrictValidator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
     if errs:
         for e in errs:
             sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
@@ -1786,6 +1826,7 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
         if missing:
             raise FactoryError(f"a task record needs {' and '.join(missing)}; a run record needs --stages")
     found = record_config(args.config, run)
+    stamps = stamp_files(args.stamp_file or [])
     rec: dict = {"kind": "record", "task": args.task}
     warnings: list[str] = []
     if run:
@@ -1803,6 +1844,8 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
     if found:
         rec["project"] = found[2]["project"]
         rec["factory_sha256"] = found[1]
+    if stamps:
+        rec["stamps"] = stamps
     version = plugin_version()
     if version:
         rec["factory_version"] = version
@@ -1810,6 +1853,20 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
         rec["note"] = args.note
     check_record(rec)
     return rec, ((found[0], found[1]) if found else None), warnings
+
+
+def stamp_files(paths: list[str]) -> dict[str, str]:
+    """basename -> sha256 per --stamp-file. Contents and directories are never stored."""
+    out: dict[str, str] = {}
+    for raw in paths:
+        name = Path(raw).name
+        if name in out:
+            raise FactoryError(f"--stamp-file: two files named {name}; stamps are keyed by basename")
+        try:
+            out[name] = hashlib.sha256(Path(raw).read_bytes()).hexdigest()
+        except OSError as exc:
+            raise FactoryError(f"--stamp-file {raw}: cannot read it: {exc.strerror}") from exc
+    return out
 
 
 def amend_changes(current: dict, items: list[str]) -> dict:
@@ -1926,10 +1983,11 @@ def cmd_scorecard(args) -> int:
             check_event({"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **rec})
             ensure_started(ramp, start_step(policy))
             ev = ramp.append(rec)
-            for w in warnings:
-                sys.stderr.write(f"factory: warning: {w}\n")
+            warn(warnings)
             if stamp:
                 sys.stdout.write(f"factory.yml: {stamp[0]} {stamp[1][:12]}\n")
+            for name, digest in (rec.get("stamps") or {}).items():
+                sys.stdout.write(f"stamp: {name} {digest[:12]}\n")
             sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
             return report_and_apply(ramp, policy, apply=True)
         if sub == "amend":
@@ -1960,7 +2018,9 @@ def cmd_scorecard(args) -> int:
             change_step(ramp, policy, state["step"] + (1 if sub == "promote" else -1), f"{sub} (policy)", args.approved_by or "factory")
             return OK
         if sub == "status":
-            return report_and_apply(ramp, policy, apply=False, as_json=args.json)
+            code = report_and_apply(ramp, policy, apply=False, as_json=args.json)
+            warn(ramp.read_warnings)
+            return code
     return USAGE  # pragma: no cover
 
 
@@ -2002,6 +2062,7 @@ METRICS = {
     "skip": ("skip_rate",),
     "run": ("fix_rounds", "wake_ups", "override_rate", "stop_rate", "spec_changed_rate"),
 }
+REVIEW_KIND = "review_category_recurs"
 GUARDS = ("run:fix_rounds", "run:wake_ups", "run:override_rate")  # lower is better for all three
 OPEN_STATES = ("proposed", "applied")
 MOVES = {"proposed": ("applied", "withdrawn"), "applied": ("kept", "reverted")}
@@ -2081,6 +2142,26 @@ def garden_specs(data: dict) -> list[tuple[str, str, str, str | None, str]]:
     return specs
 
 
+def window_warnings(data: dict, policy: dict) -> list[str]:
+    """One line per row minimum above `findings.window`: those rows never see enough runs to fire."""
+    findings, kinds = policy["findings"], {}
+    for _key, kind, _name, _threshold, min_key in garden_specs(data):
+        if findings[min_key] > findings["window"] and kind not in kinds.setdefault(min_key, []):
+            kinds[min_key].append(kind)
+    out = []
+    for min_key, names in kinds.items():
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        out.append(f"findings.window {findings['window']} is below findings.{min_key} {findings[min_key]}: "
+                   f"{listed} rows cannot leave \"not enough data\"")
+    if policy["review_category"]["min_runs"] > findings["window"]:
+        out.append(f"findings.window {findings['window']} is below review_category.min_runs "
+                   f"{policy['review_category']['min_runs']}: {REVIEW_KIND} rows cannot leave \"not enough data\"")
+    if policy["review_category"]["min_runs_with"] > findings["window"]:  # k never exceeds the window
+        out.append(f"findings.window {findings['window']} is below review_category.min_runs_with "
+                   f"{policy['review_category']['min_runs_with']}: {REVIEW_KIND} rows can never be a finding")
+    return out
+
+
 def row_stage(key: str, data: dict) -> str | None:
     """The stage whose improvement entries change this row: the stage itself, the stage a gate sits
     under, the stage a skip rule removes. Role rows belong to no one stage."""
@@ -2121,6 +2202,39 @@ def garden_rows(records: list[dict], data: dict, policy: dict | None,
         if open_id is not None:
             state = f"improvement #{open_id} open"  # an open entry's rows never fire
         rows.append({"key": key, "kind": kind, "k": k, "n": n, "value": value, "threshold": threshold, "state": state})
+    return rows + review_rows(records, stages, policy)
+
+
+def review_rows(records: list[dict], stages: dict[str, dict], policy: dict | None) -> list[dict]:
+    """One review_category_recurs row per category in the window's runs that ran a reviewer.* stage.
+    n is those runs, with or without review_findings; k is the runs that name the category, once per
+    run whatever its passes and severities."""
+    runs = [r for r in records
+            if any(s in stages and resolve_role(stages, s).startswith("reviewer.") for s in r.get("stages") or [])]
+    if policy:
+        runs = runs[-policy["findings"]["window"]:]
+    n, seen = len(runs), {}  # category -> (k, index of the worst severity)
+    for r in runs:
+        worst: dict[str, int] = {}
+        for f in r.get("review_findings") or []:
+            sev = REVIEW_SEVERITIES.index(f["severity"]) if f.get("severity") in REVIEW_SEVERITIES else 0
+            worst[f.get("category")] = max(worst.get(f.get("category"), 0), sev)
+        for cat, sev in worst.items():
+            k, w = seen.get(cat, (0, 0))
+            seen[cat] = (k + 1, max(w, sev))
+    rule = policy["review_category"] if policy else None
+    rows = []
+    for cat in sorted(seen, key=str):
+        k, w = seen[cat]
+        value, threshold = k / n, rule["min_runs_with"] if rule else None
+        if not rule:
+            state = "no policy"
+        elif n < rule["min_runs"]:
+            value, state = None, f"not enough data (n < {rule['min_runs']})"
+        else:
+            state = "finding" if k >= threshold else "ok"
+        rows.append({"key": f"review/{cat}", "kind": REVIEW_KIND, "k": k, "n": n, "value": value,
+                     "threshold": threshold, "state": state, "worst": REVIEW_SEVERITIES[w]})
     return rows
 
 
@@ -2190,7 +2304,7 @@ def margin_of(name: str, policy: dict) -> Fraction:
 
 def _stats(points: list[int], seqs: list[int]) -> dict:
     n = len(points)
-    return {"k": sum(points), "n": n, "value": Fraction(sum(points), n) if n else None,
+    return {"k": sum(points), "n": n, "value": Fraction(sum(points)) / n if n else None,
             "seq": [seqs[0], seqs[-1]] if seqs else None}
 
 
@@ -2328,7 +2442,9 @@ def confounders(events: list[dict], entries: dict[int, dict], iid: int, base: li
 
     for role in roles:
         bc, ac = models(base, role), models(after, role)
-        if set(bc) != set(ac) or "unknown" in bc or "unknown" in ac:
+        if set(bc) | set(ac) == {"unknown"}:
+            out.append(f"model unknown for role {role}")
+        elif set(bc) != set(ac) or "unknown" in bc or "unknown" in ac:
             out.append(f"model: {role}  baseline {_counts(bc) or 'none'} | after {_counts(ac) or 'none'}")
     other_hash = sum(1 for r, _ in base if r.get("factory_sha256") != e["base_sha256"])
     if other_hash:
@@ -2336,6 +2452,12 @@ def confounders(events: list[dict], entries: dict[int, dict], iid: int, base: li
     hashes = {r.get("factory_sha256") for r, _ in after}
     if len(hashes) > 1:
         out.append(f"factory.yml: {len(hashes)} hashes in the after window")
+    if base and after:  # a stamp per window, a record without it as None
+        names = list(dict.fromkeys(n for r in recs for n in r.get("stamps") or {}))
+        for name in names:
+            if ({(r.get("stamps") or {}).get(name) for r, _ in base}
+                    != {(r.get("stamps") or {}).get(name) for r, _ in after}):
+                out.append(f"stamp {name} differs")
     versions: dict[str, int] = {}
     for r in recs:
         v = r.get("factory_version", "unknown")
@@ -2378,6 +2500,8 @@ def _threshold_text(row: dict) -> str:
         return f"{row['threshold']} asks"
     if row["kind"] == "never_fires":
         return f"{row['threshold']} runs"
+    if row["kind"] == REVIEW_KIND:
+        return f">= {row['threshold']} runs"
     t = row["threshold"]
     return f">= {t:.2f}" if round(t, 2) == t else f">= {t:g}"
 
@@ -2393,6 +2517,8 @@ def cmd_garden(args) -> int:
         return cmd_garden_verify(args)
     policy = read_policy(args.policy, GARDEN_POLICY_SCHEMA, "garden policy") if args.policy else None
     _path, digest, data = record_config(args.config, run=True, who="garden")
+    if policy:
+        warn(window_warnings(data, policy))
     project = data["project"]
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     if not ramp.log_path.exists():
@@ -2403,6 +2529,7 @@ def cmd_garden(args) -> int:
             sys.stdout.write("no records\n")
         return OK
     events = ramp.events()
+    warn(ramp.read_warnings)
     every = effective_records(events)
     runs = [r for r in every if "stages" in r and r.get("project") == project]
     entries = improvements(events)
@@ -2428,7 +2555,8 @@ def cmd_garden(args) -> int:
     table = [("key", "kind", "k/n", "value", "threshold", "state")]
     for r in rows:
         value = "-" if r["value"] is None else f"{r['value']:.2f}"
-        table.append((r["key"], r["kind"], f"{r['k']}/{r['n']}", value, _threshold_text(r), r["state"]))
+        state = f"{r['state']}; worst {r['worst']}" if r["kind"] == REVIEW_KIND else r["state"]
+        table.append((r["key"], r["kind"], f"{r['k']}/{r['n']}", value, _threshold_text(r), state))
     widths = [max(len(line[i]) for line in table) for i in range(5)]
     lines = [f"garden: {project}  {len(every)} records ({len(runs)} run, {task} task; {other} other projects)  "
              f"factory.yml {digest[:12]}"]
@@ -2509,6 +2637,7 @@ def cmd_garden_propose(args) -> int:
     floor = policy["verify"]["min_runs_floor"]
     with Ramp(Path(args.state_dir) if args.state_dir else default_state_dir()) as ramp:
         events = ramp.events()
+        warn(ramp.read_warnings)
         entries = improvements(events)
         for seq, x in entries.items():
             e = x["entry"]
@@ -2561,6 +2690,7 @@ def cmd_garden_mark(args) -> int:
         raise FactoryError(f"#{args.id} is not an improvement entry (no ramp log in {ramp.dir})")
     with ramp:
         events = ramp.events()
+        warn(ramp.read_warnings)
         x = find_entry(events, args.id, data["project"])
         if args.state not in MOVES.get(x["state"], ()):
             raise FactoryError(f"#{args.id} is {x['state']}; it cannot move to {args.state}", FINDINGS)
@@ -2597,6 +2727,7 @@ def cmd_garden_verify(args) -> int:
     _path, _digest, data = record_config(args.config, run=True, who="garden verify")
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     events = ramp.events()
+    warn(ramp.read_warnings)
     x = find_entry(events, args.id, data["project"])
     r = evaluate(events, args.id, data, policy)
     code = OK if r["verdict"] in ("confirmed", "inconclusive") else FINDINGS
@@ -2723,6 +2854,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--role-model", action="append", metavar="ROLE=MODEL", help="run record: the model that filled a role")
     sr.add_argument("--review-finding", action="append", metavar="PASS:CATEGORY:SEVERITY:COUNT",
                     help="run record: review findings of one category and severity in a review pass (nit, minor, major or blocker)")
+    sr.add_argument("--stamp-file", action="append", metavar="PATH",
+                    help="also stamp this file: stores its basename and sha256 (repeatable)")
     sr.add_argument("--note")
     sa = ssub.add_parser("amend", help="correct a record by appending an amendment")
     sa.add_argument("seq", type=int_arg)

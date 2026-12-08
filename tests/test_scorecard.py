@@ -468,6 +468,74 @@ class Stamps(Card):
         self.assertIn("already recorded", err)
 
 
+class StampFile(Card):
+    """--stamp-file PATH stores basename -> sha256, never the contents or the directory."""
+
+    def files(self, *names, text="secret text\n"):
+        out = []
+        for i, name in enumerate(names):
+            d = self.tmpdir(f"d{i}")
+            (d / name).write_text(text)
+            out.append(d / name)
+        return out
+
+    def test_stores_the_sha256_under_the_basename(self):
+        roster, skill = self.files("roster.md", "SKILL.md")
+        code, out, err = self.rec("t1", 0, "pass", 0, "none", "--stamp-file", roster, "--stamp-file", skill)
+        self.assertEqual(code, 0, err)
+        digest = hashlib.sha256(roster.read_bytes()).hexdigest()
+        self.assertEqual(self.last_record()["stamps"], {"roster.md": digest, "SKILL.md": digest})
+        log = (self.state / "ramp-log.yml").read_text()
+        self.assertNotIn("secret text", log)
+        self.assertNotIn(str(roster.parent), log)
+        self.assertIn(f"stamp: roster.md {digest[:12]}", out)
+
+    def test_a_run_record_takes_it_too(self):
+        roster, = self.files("roster.md")
+        code, _, err = self.run_rec("r1", *ALL_ROLES, "--stamp-file", roster)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(list(self.last_record()["stamps"]), ["roster.md"])
+
+    def test_without_the_flag_there_is_no_field(self):
+        self.assertEqual(self.rec("t1")[0], 0)
+        self.assertNotIn("stamps", self.last_record())
+
+    def refused(self, *paths, want):
+        code, _, err = self.rec("t1", 0, "pass", 0, "none", *(a for p in paths for a in ("--stamp-file", p)))
+        self.assertEqual(code, 2, err)
+        self.assertIn(want, err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_the_same_basename_twice_exits_2_and_writes_nothing(self):
+        a, b = self.files("roster.md", "roster.md")
+        self.refused(a, b, want="--stamp-file: two files named roster.md")
+
+    def test_a_missing_file_exits_2_and_writes_nothing(self):
+        missing = Path(self._dir.name) / "nope.md"
+        self.refused(missing, want=f"--stamp-file {missing}: cannot read it")
+
+    def test_a_directory_exits_2_and_writes_nothing(self):
+        d = self.tmpdir("dir")
+        self.refused(d, want=f"--stamp-file {d}: cannot read it")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 file")
+    def test_an_unreadable_file_exits_2_and_writes_nothing(self):
+        roster, = self.files("roster.md")
+        roster.chmod(0)
+        self.addCleanup(roster.chmod, 0o644)
+        self.refused(roster, want=f"--stamp-file {roster}: cannot read it")
+
+    def test_stamps_are_not_amendable(self):
+        roster, = self.files("roster.md")
+        self.rec("t1", 0, "pass", 0, "none", "--stamp-file", roster)
+        before = (self.state / "ramp-log.yml").read_bytes()
+        for item in ("stamps=x", "stamps.roster.md=" + "0" * 64):
+            code, _, err = self.sc("amend", "2", "--set", item, "--reason", "r")
+            self.assertEqual(code, 2, err)
+            self.assertIn("amendable fields are", err)
+        self.assertEqual((self.state / "ramp-log.yml").read_bytes(), before)
+
+
 class RunRecords(Card):
     def test_a_run_record_stores_its_fields(self):
         code, _, _ = self.run_rec(

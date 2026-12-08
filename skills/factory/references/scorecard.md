@@ -23,14 +23,18 @@ edited by hand.
 
 Each event is checked against `schema/ramp-log.v1.schema.json` before it is appended; an event
 that does not fit is refused and nothing is written. Reading never checks, so a log from an earlier
-version still loads.
+version still loads. The one exception is a float where the schema wants an integer, such as
+`loops: {verify: 1.0}` left by a hand edit: `scorecard status` and `garden` read a whole float as
+its integer and print `factory: warning: seq N: <field> is 1.0, not an integer; read as 1` on
+stderr. Output and exit codes are unchanged. A write with a float in an integer field is refused.
 
 ## Commands
 
 ```sh
 factory scorecard [--policy FILE] [--state-dir DIR] init [--step N]
 factory scorecard ... record --task ID [--config PATH] [--status completed|failed|aborted]
-    [--findings N --worst none|nit|minor|major|blocker] [--overridden] [--note TEXT]
+    [--findings N --worst none|nit|minor|major|blocker] [--overridden] [--stamp-file PATH ...]
+    [--note TEXT]
     # task record
     --first-run pass|fail --fix-rounds N [--role ROLE] [--model M]
     # run record
@@ -48,7 +52,8 @@ factory scorecard ... demote  [--approved-by NAME]
   (amend it instead), and refuses `--findings 0` with a worst severity, or the reverse. Task and
   run records share one id namespace: a run record takes the run's id (the board root id, or the
   ask and a date), and a retried run gets a new id with the earlier seq in `--note`.
-- `record` prints the config it hashed, `factory.yml: <path> <first 12 hex>`, then `recorded seq N`.
+- `record` prints the config it hashed, `factory.yml: <path> <first 12 hex>`, then
+  `stamp: <name> <first 12 hex>` per `--stamp-file`, then `recorded seq N`.
 - Without `--policy`, `status` shows counters only and `promote`/`demote` exit 2.
 - `promote` and `demote` exit 1 when the record does not allow the move, or when the policy
   requires a human and `--approved-by` is missing.
@@ -88,6 +93,7 @@ Beside the five keys every record has (`first_run_pass`, `findings`, `worst`, `f
 | `project` | both | tool | The config's `project`. The state dir is shared by every project on the machine. |
 | `factory_sha256` | both | tool | SHA-256 of the config file's bytes. |
 | `factory_version` | both | tool | `version` in the plugin's `plugin.json`; omitted when it cannot be read. |
+| `stamps` | both | `--stamp-file PATH`, repeatable | SHA-256 of each file's bytes, keyed by its basename; never its contents or its directory. Written only when a flag is given. Two files with one basename, or a file that cannot be read, exit 2 and write nothing. Not amendable, like the other stamps. |
 | `role`, `model` | task | `--role`, `--model` | The role the task filled and the model it ran on. |
 | `models` | run | `--role-model ROLE=MODEL` | The model each role ran on. A role the listed stages use with no model is named in a stderr warning. |
 | `stages` | run | `--stages` | Stages that started, in order; unique and non-empty. |
@@ -105,13 +111,19 @@ empty and `status` is `completed`. Stage, gate and role ids must exist in the co
 not a role a model fills), and keys of `loops`, `strikes` and `wake_ups` must be in `stages`;
 otherwise `record` exits 2.
 
+The default stamp is still `factory.yml` alone. An edit to a file it does not cover, such as the
+roster or the skill text, changes results without changing `factory_sha256`. To record those, the
+orchestrator can pass `--stamp-file ~/.claude/roster.md --stamp-file <plugin>/skills/factory/SKILL.md`;
+`garden verify` then lists `stamp <name> differs` when the two windows saw different files.
+
 `review_findings` is a flat list of `{pass, category, severity, count}`; `pass` numbers the review
 passes of the run from 1, so two passes stay apart. `category` is a free-form slug of lowercase
 letters, digits, `-` and `_` (`correctness`, `test-coverage`, `simplification`). `severity` is `nit`,
 `minor`, `major` or `blocker`, the same words `--worst` takes without `none`. `count` is a whole
 number of 1 or more. A pass, category and severity given twice, or a flag that does not split into
 four parts, exits 2. It adds no counter: `findings`, `worst` and `fix_rounds` still come from their
-own flags, and the tool does not check that they agree with the list.
+own flags, and the tool does not check that they agree with the list. `garden` reads it for its
+`review_category_recurs` rows (see [`garden.md`](garden.md)).
 
 ### Stage lines
 

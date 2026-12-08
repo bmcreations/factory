@@ -665,6 +665,33 @@ class Confounders(Verify):  # 34
         data = self.check(confound, plain, "other entries:")
         self.assertIn("applied", next(c for c in data["confounders"] if c.startswith("other entries:")))
 
+    def test_a_stamp_in_the_after_window_only(self):
+        roster = self.write("roster.md", "v1\n")
+        data = self.check(lambda _i: self.runs(4, "--stamp-file", roster), lambda _i: self.runs(4), "stamp ")
+        self.assertIn("stamp roster.md differs", data["confounders"])
+
+    def stamped(self, after_text):
+        roster = self.write("roster.md", "v1\n")
+        self.fails(3, "--stamp-file", roster)
+        self.runs(3, "--stamp-file", roster)
+        iid = self.propose()["id"]
+        self.change_config()
+        self.mark(iid, "applied")
+        roster.write_text(after_text)
+        self.runs(4, "--stamp-file", roster)
+        _, data = self.verify(iid)
+        return data
+
+    def test_a_stamp_that_changed_between_the_windows(self):
+        changed = self.stamped("v2\n")
+        self.fresh()
+        same = self.stamped("v1\n")
+        self.assertIn("stamp roster.md differs", changed["confounders"])
+        self.assertFalse(any(c.startswith("stamp ") for c in same["confounders"]), same["confounders"])
+        self.assertEqual((changed["verdict"], same["verdict"]), ("confirmed", "confirmed"))
+        _, out, _ = self.verify_text(next(e["seq"] for e in self.events() if e["kind"] == "improvement"))
+        self.assertNotIn("stamp", out)
+
 
 class Proposals(Verify):  # 35
     def test_regressed_prints_the_revert_proposal_with_the_edit_and_writes_nothing(self):
@@ -881,9 +908,20 @@ class FixRound(Verify):
         self.apply(iid)
         self.runs(4, models=())
         _, data = self.verify(iid, "confirmed")
-        lines = [c for c in data["confounders"] if c.startswith("model:")]
-        self.assertTrue(any("implementer.first" in c and "unknown x6" in c and "unknown x4" in c for c in lines), lines)
-        self.assertTrue(any("orchestrator" in c for c in lines), lines)
+        model = [c for c in data["confounders"] if c.startswith("model")]
+        self.assertEqual(model, ["model unknown for role orchestrator", "model unknown for role implementer.first"])
+        _, out, _ = self.verify_text(iid)
+        self.assertIn("  model unknown for role implementer.first\n", out)
+
+    def test_a_role_named_in_one_window_only_keeps_the_counts(self):
+        self.fails(3, models=())
+        self.runs(3, models=())
+        iid = self.propose()["id"]
+        self.apply(iid)
+        self.runs(4)
+        _, data = self.verify(iid, "confirmed")
+        self.assertIn("model: implementer.first  baseline unknown x6 | after m-a x4", data["confounders"])
+        self.assertNotIn("model unknown for role implementer.first", data["confounders"])
 
     def test_an_unapplied_baseline_runs_to_the_next_seq_as_propose_counts_it(self):
         self.fails(3)

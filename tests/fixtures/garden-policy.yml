@@ -11,6 +11,9 @@ findings:
   role_fix_rounds: 1.0
   gate_never_rejects_min_asks: 3
   skip_never_fires_min_runs: 3
+review_category:
+  min_runs_with: 2
+  min_runs: 3
 verify:
   min_runs_floor: 4
   min_baseline_runs: 4
