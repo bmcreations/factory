@@ -1,0 +1,151 @@
+# The default factory: eight stages, one gate, generic roles. Copy it to the root of a
+# project as factory.yml (or docs/factory.yml) and edit. It names no model or effort:
+# a per-device roster maps each role id to those.
+# Check it with: bin/factory validate factory.yml
+version: 2
+project: example
+
+repos:
+  - id: app
+    path: .
+    base_branch: main
+    kind: app
+
+# Booleans the orchestrator decides per task. Triggers, skip rules, gates and checks
+# refer to them by name.
+facts:
+  behavior_change: The change alters what the product does.
+  copy_flag_or_config_only: The whole diff is copy, a flag flip or config.
+  from_written_spec: The task started from a spec a person wrote.
+  ui_change: The diff changes something a user sees.
+
+stages:
+  - id: start
+    does: Classify the ask and pick the first stage
+    owner: orchestrator
+    role: orchestrator
+    plan_task: false
+  - id: spec
+    does: One frozen text the workers build from
+    owner: orchestrator
+    role: spec.writer
+    next: [implement]
+    plan_task: false
+    gates:
+      - id: spec-approval
+        at: after
+        text: the frozen spec is approved before implementation starts
+  - id: implement
+    does: The change, in the repo that owns it
+    owner: worker
+    role: implementer.first
+    produces_diff: true
+    needs: [spec]
+  - id: verify
+    does: Acceptance checks, with the observed result captured
+    owner: implementing worker
+    role: {inherit: implement}
+    pre_pr: true
+    needs: [implement]
+    on_fail: implement
+  - id: review
+    does: Review the diff for correctness against the spec's GOAL, DONE MEANS and NEVER lines, by a model from another family than the one that wrote it
+    owner: reviewer worker
+    role: reviewer.routine
+    reviewer_lab: differs-from-builder
+    pre_pr: true
+    needs: [verify]
+    checks: [tests-pass, build-clean, ui-exercised, owned-paths, never-and-done]
+    on_fail: implement
+  - id: open-pr
+    name: open PR
+    does: Open the PR once every triggered stage has passed
+    owner: implementing worker
+    role: {inherit: implement}
+    needs: [review]
+  - id: land
+    does: Drive CI and comments to merge
+    owner: implementing worker
+    role: {inherit: implement}
+    needs: [open-pr]
+  - id: finalize-spec
+    name: finalize spec
+    does: Reconcile the source spec with what landed and link the evidence
+    owner: orchestrator
+    role: orchestrator
+    needs: [land]
+
+# The start stage picks the first stage by the ask.
+asks:
+  - id: plan-or-spec
+    text: A plan or spec
+    to: spec
+  - id: change
+    text: A bug, screen, build or release
+    to: implement
+  - id: ambiguous
+    text: Ambiguous, or scope unknown
+    to: spec
+
+# A change runs only the stages it triggers.
+triggers:
+  - text: Any change to behavior
+    next_text: verify
+    when: {behavior_change: true}
+    then: [verify]
+  - text: Any other diff
+    next_text: review, unless a skip rule applies
+    when: {}
+    then: [review]
+  - text: All triggered stages pass
+    next_text: open PR, then land
+    when: {}
+    then: [open-pr, land]
+  - text: The task started from a written spec
+    next_text: finalize spec, then close
+    when: {from_written_spec: true}
+    then: [finalize-spec]
+
+skip:
+  - stage: review
+    reason: copy, flag or config only
+    text: |
+      may be skipped when the whole diff is copy, a flag flip, or config. Say in the
+        report that it was skipped and why.
+    when: {copy_flag_or_config_only: true}
+
+# The review gate: a review passes only when all of these hold.
+checks:
+  - id: tests-pass
+    stage: review
+    text: The tests pass, with the last 20 lines of the run pasted into the report.
+    params: {tail_lines: 20}
+  - id: build-clean
+    stage: review
+    text: The build or typecheck is clean.
+  - id: ui-exercised
+    stage: review
+    text: For UI, the change was exercised on a running app and the result captured.
+    when: {ui_change: true}
+  - id: owned-paths
+    stage: review
+    text: The diff stays inside the slice's owned paths, or the task's paths when it was not sliced.
+  - id: never-and-done
+    stage: review
+    text: Nothing in the diff breaks the spec's NEVER line, and the result meets DONE MEANS.
+
+# Shared-logic areas where a change on one side must be mirrored and checked on the other.
+# Empty in the default. Each entry: id, name, and optionally paths (platform -> globs) and
+# vectors (files under test-vectors).
+hotspots: []
+
+slices:
+  min_independent_pieces: 3
+  interfaces_slice: 0
+  kinds:
+    interfaces: slice.interfaces
+    services: slice.services
+    config: slice.config
+
+limits:
+  two_strikes: {attempts: 2, rescopes: 1}
