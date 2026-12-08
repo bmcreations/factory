@@ -2419,6 +2419,8 @@ def read_edit(path: str) -> str:
     if not p.is_file():
         raise FactoryError(f"--edit-file {path}: not a regular file")
     size = p.stat().st_size
+    if size == 0:
+        raise FactoryError(f"--edit-file {path}: empty; propose stores the edit, so it needs one")
     if size > EDIT_MAX:
         raise FactoryError(f"--edit-file {path}: {size} bytes; the limit is {EDIT_MAX}")
     try:
@@ -2524,7 +2526,10 @@ def cmd_garden_propose(args) -> int:
 def cmd_garden_mark(args) -> int:
     policy = need_policy(args, f"mark {args.state}") if args.state in ("kept", "reverted") else None
     _path, digest, data = record_config(args.config, run=True, who="garden mark")
-    with Ramp(Path(args.state_dir) if args.state_dir else default_state_dir()) as ramp:
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    if not ramp.log_path.exists():  # no entry to mark; refuse before the lock creates the state dir
+        raise FactoryError(f"#{args.id} is not an improvement entry (no ramp log in {ramp.dir})")
+    with ramp:
         events = ramp.events()
         x = find_entry(events, args.id, data["project"])
         if args.state not in MOVES.get(x["state"], ()):
