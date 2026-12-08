@@ -814,6 +814,132 @@ class GardenRows(Verify):  # 37
         self.assertNotIn("improvement", next(r for r in rows if r["kind"] == "fail_rate")["state"])
 
 
+class FixRound(Verify):
+    """Review findings on PR 3: the up direction at its edges, the model confounder with no model
+    recorded, an unapplied baseline, and the refusals that must leave nothing behind."""
+
+    REVIEW = "start,implement,verify,review"
+    NOT_SKIPPED = ("--stages", REVIEW)
+
+    def skips(self, count):
+        return self.runs(count, "--skipped", "review", stages="start,implement,verify")
+
+    def fires(self, count):
+        return self.runs(count, stages=self.REVIEW)
+
+    def propose_skip(self, target, min_runs="4"):
+        return self.propose(stage="review", finding="skip/review:never_fires", metric="skip/review:skip_rate",
+                            direction="up", target=target, min_runs=min_runs)["id"]
+
+    def apply(self, iid):
+        self.change_config()
+        self.mark(iid, "applied")
+
+    def test_up_confirmed(self):
+        self.skips(2)
+        self.fires(2)
+        iid = self.propose_skip("0.8")
+        self.apply(iid)
+        self.skips(4)  # 2/4 -> 4/4
+        self.verify(iid, "confirmed")
+
+    def test_up_value_equal_to_the_target_meets_it(self):
+        self.skips(2)
+        self.fires(2)
+        iid = self.propose_skip("0.75")
+        self.apply(iid)
+        self.skips(3)
+        self.fires(1)  # 2/4 -> 3/4 = 0.75, the target
+        self.verify(iid, "confirmed")
+
+    def test_up_target_met_and_worse_than_the_baseline_is_not_confirmed(self):
+        self.skips(1)
+        self.fires(3)
+        iid = self.propose_skip("0.5")  # 1/4 does not meet >= 0.50
+        self.skips(3)  # between propose and applied: baseline 4/7 = 0.57
+        self.apply(iid)
+        self.skips(2)
+        self.fires(2)  # 2/4 = 0.50: meets the target, under the baseline by 0.07, inside the margin
+        _, data = self.verify(iid, "not confirmed")
+        self.assertEqual(data["reason"], "target met; no better than the baseline")
+
+    def test_up_value_equal_to_the_baseline_is_not_better(self):
+        self.skips(1)
+        self.fires(2)
+        iid = self.propose_skip("0.5")  # 1/3 does not meet >= 0.50
+        self.skips(1)  # baseline 2/4 = 0.50
+        self.apply(iid)
+        self.skips(2)
+        self.fires(2)  # 2/4 = 0.50: meets the target, equal to the baseline
+        _, data = self.verify(iid, "not confirmed")
+        self.assertEqual(data["reason"], "target met; no better than the baseline")
+
+    def test_no_model_recorded_lists_the_roles_as_unknown(self):
+        self.fails(3, models=())
+        self.runs(3, models=())
+        iid = self.propose()["id"]
+        self.apply(iid)
+        self.runs(4, models=())
+        _, data = self.verify(iid, "confirmed")
+        lines = [c for c in data["confounders"] if c.startswith("model:")]
+        self.assertTrue(any("implementer.first" in c and "unknown x6" in c and "unknown x4" in c for c in lines), lines)
+        self.assertTrue(any("orchestrator" in c for c in lines), lines)
+
+    def test_an_unapplied_baseline_runs_to_the_next_seq_as_propose_counts_it(self):
+        self.fails(3)
+        iid = self.propose()["id"]  # baseline 3/3, under min_baseline_runs
+        self.runs(5)
+        _, data = self.verify(iid, "inconclusive")
+        self.assertEqual(data["baseline"]["n"], 8)
+        self.assertIn("not marked applied", data["reason"])
+        self.assertNotIn("baseline", data["reason"])
+
+    def test_a_closed_entry_exits_on_its_verdict_and_prints_no_proposal(self):
+        iid = self.applied(2, 4)
+        self.fails(4)
+        self.mark(iid, "reverted")
+        code, out, err = self.verify_text(iid)
+        self.assertEqual(code, 1, err)
+        self.assertIn("verdict: regressed", out)
+        self.assertNotIn("proposal:", out)
+        self.assertIn("entry is reverted; no proposal", out)
+
+    def test_a_failed_mark_on_a_missing_state_dir_creates_nothing(self):
+        for state in ("applied", "withdrawn"):
+            code, _, err = self.g("mark", "1", state, "--by", "tester")
+            self.assertEqual(code, 2, err)
+        self.assertFalse(self.state.exists())
+
+    def test_an_empty_edit_file_exits_2(self):
+        self.fails(3)
+        self.runs(3)
+        code, _, err = self.propose_raw(edit=self.write("empty.diff", ""))
+        self.assertEqual(code, 2, err)
+        self.assertNotIn("improvement", [e["kind"] for e in self.events()])
+
+    def test_parallel_proposals_on_one_stage_leave_one_entry(self):
+        import subprocess
+        import sys
+        from tests.helpers import FACTORY
+        self.fails(3)
+        self.runs(3)
+        before = len(self.events())
+        args = [sys.executable, str(FACTORY), "garden", "--policy", str(POLICY), "--state-dir", str(self.state),
+                "--config", str(self.cfg), "propose", "--stage", "verify", "--finding", "stage/verify:fail_rate",
+                "--edit-file", str(self.edit), "--metric", "stage/verify:fail_rate", "--direction", "down",
+                "--target", "0.2", "--min-runs", "4", "--by", "tester"]
+        procs = [subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(6)]
+        codes = sorted(p.wait() for p in procs)
+        for p in procs:
+            p.stdout.close()
+            p.stderr.close()
+        self.assertEqual(codes, [0, 1, 1, 1, 1, 1])
+        events = self.events()
+        self.assertEqual([e["seq"] for e in events], list(range(1, len(events) + 1)))
+        self.assertEqual(len(events), before + 1)
+        self.assertEqual(events[-1]["kind"], "improvement")
+
+
 class Schema(Verify):
     def test_every_event_written_fits_the_schema(self):
         from jsonschema import Draft202012Validator
