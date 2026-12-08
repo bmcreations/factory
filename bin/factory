@@ -1668,8 +1668,16 @@ def _derive_root(arg: str | None) -> Path:
 
 
 def _read_file_list(arg: str) -> list[str]:
+    """The --files list: NUL-separated when the input holds a NUL (git diff -z),
+    else one path per line. Each entry is normalised ('a//b', 'a/./b' are 'a/b')."""
     if arg == "-":
-        raw, name = sys.stdin.buffer.read(), "stdin"
+        name, stream = "stdin", getattr(sys.stdin, "buffer", None)
+        if stream is None:
+            raise FactoryError("--files -: stdin is closed")
+        try:
+            raw = stream.read()
+        except OSError as exc:
+            raise FactoryError(f"--files -: cannot read stdin: {exc.strerror}") from exc
     else:
         name = arg
         try:
@@ -1680,18 +1688,27 @@ def _read_file_list(arg: str) -> list[str]:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise FactoryError(f"--files: cannot read {name}: not valid UTF-8 ({exc.reason})") from exc
+    text = text.removeprefix("﻿")
     nul = "\0" in text
     entries = text.split("\0") if nul else text.split("\n")
+    what = "entry" if nul else "line"
     out = []
     for n, entry in enumerate(entries, 1):
         if not nul:
             entry = entry.rstrip("\r")
         if not entry:
             continue
-        path = _strip_dot_slash(entry)
-        if path.startswith("/") or ".." in path.split("/"):
-            what = "entry" if nul else "line"
+        segs = entry.split("/")
+        if entry.startswith("/") or ".." in segs:
             raise FactoryError(f"--files {name} {what} {n}: {entry} is outside the root")
+        if not nul and any(s.startswith('"') for s in segs):
+            # git C-quotes a name with a quote, a newline or a non-ASCII byte unless -z is given;
+            # the quoted text matches no glob, so the list would fail open.
+            raise FactoryError(f"--files {name} {what} {n}: {entry} is quoted by git; "
+                               "list the files with git diff --name-only -z")
+        path = "/".join(s for s in segs if s not in ("", "."))
+        if not path:
+            raise FactoryError(f"--files {name} {what} {n}: {entry} names no file")
         out.append(path)
     return out
 

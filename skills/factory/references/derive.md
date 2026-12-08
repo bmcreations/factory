@@ -78,7 +78,7 @@ is not read (`kind: secret`, `never: read`).
 |---|---|
 | `--base REF` | `git -C ROOT diff --relative --name-only -z --no-renames REF...HEAD` |
 | `--repo ID=REF`, repeatable | the same command in `ROOT/<repos[ID].path>`, each path prefixed with that `path` |
-| `--files FILE`, or `-` for stdin | one root-relative path per line; split on NUL instead when the input holds a NUL byte |
+| `--files FILE`, or `-` for stdin | root-relative paths separated by NUL when the input holds a NUL byte (`git diff -z`), otherwise one per line |
 
 `REF...HEAD` reads what the branch committed since the merge base; the working tree is not read. A
 rename counts at its old path and its new path, and a deleted file counts. `--root` defaults to the
@@ -88,9 +88,15 @@ prefix, and a repo with `kind: secret` or `never: read` is refused.
 A caller in an app repo that builds its own list adds the prefix with git:
 
 ```sh
-git diff --name-only --no-renames --line-prefix=alpha-app/ main...HEAD > changed.txt
+git diff --name-only --no-renames -z --line-prefix=alpha-app/ main...HEAD > changed.txt
 bin/factory derive --files changed.txt --fact ui_change=false
 ```
+
+Keep `-z`. Without it git quotes a path that holds a quote, a newline or a non-ASCII byte
+(`alpha-app/"src/ui/\303\251.kt"`), and the quoted text matches no glob. In a newline-separated
+list, `derive` exits 2 on any path segment that starts with `"` and names the line. Entries are
+normalised: `a//b` and `a/./b` are `a/b`, a UTF-8 byte order mark at the start is skipped, and an
+entry that is empty after that (`./`) exits 2.
 
 ## What it prints
 
@@ -124,7 +130,7 @@ rule lists its hits only when files on two platforms matched.
 |---|---|
 | 0 | the facts were printed, raised or not |
 | 1 | the config does not validate |
-| 2 | no input mode or more than one; a bad `--fact`; an unknown or unread `--repo`; a ref that starts with `-`; git failed; `--files` unreadable or holding a path outside the root |
+| 2 | no input mode or more than one; a bad `--fact`; an unknown or unread `--repo`; a ref that starts with `-`; git failed; `--files` unreadable, holding a path outside the root, a git-quoted path or an empty entry |
 | 3 | the config has an unsupported `version` |
 
 A version 1 config cannot hold a rule, so `derive` passes the explicit facts through.

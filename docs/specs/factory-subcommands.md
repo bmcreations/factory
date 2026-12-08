@@ -424,7 +424,7 @@ two git modes only.
   before the first `=`. An id not in `repos`, or a repo with `kind: secret` or `never: read`,
   exits 2. A repo whose `path` is `.` gets no prefix.
 - For `--files`, a caller in an app repo adds the prefix itself:
-  `git diff --name-only --no-renames --line-prefix=alpha-app/ main...HEAD`.
+  `git diff --name-only --no-renames -z --line-prefix=alpha-app/ main...HEAD`.
 - An absolute path or a `..` segment in `--files` exits 2 and names the line.
 - A git command that fails exits 2 with git's message. An empty list is valid.
 
@@ -944,6 +944,15 @@ From the review of the 0.4.5 build:
   config is read, so an exit 1 or 2 from the config or a flag still shows them.
 - **Inputs.** `--files ''` counts as not given. A path whose check raises `OSError` (permission
   denied, a name too long) is `missing`, not a traceback.
+
+From the review of the 0.4.6 build:
+
+- **`--files` and git quoting.** The `--line-prefix` recipe gains `-z`. Without it git C-quotes a
+  path that holds a quote, a newline or a non-ASCII byte (`alpha-app/"src/ui/\303\251.kt"`), the
+  quoted text matches no glob, and `derive` exited 0 with the fact unraised. A newline-separated
+  list now exits 2 on any segment that starts with `"`, naming the line. Entries are normalised
+  (`a//b` and `a/./b` are `a/b`), an entry empty after that (`./`) exits 2, a leading UTF-8 byte
+  order mark is skipped, and `--files -` with stdin closed exits 2.
 
 ## References
 

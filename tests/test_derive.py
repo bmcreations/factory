@@ -426,6 +426,72 @@ class ChangedFiles(Tmp):
                 self.assertIn(f"line {line}", err)
                 self.assertIn(bad, err)
 
+    ODD = ("alpha-app/src/ui/é.kt", 'alpha-app/src/ui/a"b.kt', "alpha-app/src/ui/new\nline.kt")
+
+    def odd_names(self, *flags) -> bytes:
+        """`git diff --name-only` output, with FLAGS, for an app repo that added the ODD names."""
+        app = self.repo("alpha-app")
+        self.commit(app, {"README.md": "r\n"})
+        git(app, "switch", "-q", "-c", "topic")
+        self.commit(app, {name[len("alpha-app/"):]: "x\n" for name in self.ODD})
+        proc = subprocess.run(["git", "diff", "--name-only", "--no-renames", *flags, "--line-prefix=alpha-app/",
+                               "main...HEAD"], cwd=app, capture_output=True, env={**os.environ, **GIT_ENV})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def test_git_diff_z_recipe_keeps_odd_names(self):
+        listing = self.dir / "changed.z"
+        listing.write_bytes(self.odd_names("-z"))
+        code, out, err = run("derive", "--config", DERIVE, "--files", listing, "--json")
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["files"], 3)
+        self.assertEqual(data["args"], ["--fact", "ui_change=true"])
+        self.assertEqual(data["facts"]["ui_change"]["hits"][0]["files"], 3)
+
+    def test_newline_list_with_a_c_quoted_name_exits_2(self):
+        listing = self.dir / "changed.txt"
+        listing.write_bytes(self.odd_names())
+        code, out, err = run("derive", "--config", DERIVE, "--files", listing)
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("line 1", err)
+        self.assertIn('alpha-app/"src/ui/a\\"b.kt"', err)
+        self.assertIn("-z", err)
+        for line in ('"alpha-app/src/ui/\\303\\251.kt"', 'alpha-app/src/"ui/x.kt"'):
+            with self.subTest(line=line):
+                code, out, err = self.derive(README, line)
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertIn("line 2", err)
+        code, out, err = self.derive('alpha-app/src/ui/a"b.kt')  # a quote inside a name is a name
+        self.assertEqual((code, out), (0, "--fact ui_change=true\n"), err)
+
+    def test_files_from_a_closed_stdin_exits_2(self):
+        import sys
+        proc = subprocess.run([sys.executable, str(FACTORY), "derive", "--config", str(DERIVE), "--files", "-"],
+                              capture_output=True, text=True, preexec_fn=lambda: os.close(0))
+        self.assertEqual((proc.returncode, proc.stdout), (2, ""), proc.stderr)
+        self.assertIn("stdin", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_byte_order_mark_is_skipped(self):
+        listing = self.dir / "bom.txt"
+        for sep in ("\n", "\0"):
+            with self.subTest(sep=repr(sep)):
+                listing.write_bytes(b"\xef\xbb\xbf" + f"{UI}{sep}".encode())
+                code, out, err = run("derive", "--config", DERIVE, "--files", listing)
+                self.assertEqual((code, out), (0, "--fact ui_change=true\n"), err)
+
+    def test_entries_are_normalised(self):
+        out = self.derive_json("alpha-app//src/ui/Home.kt", "alpha-app/./src/ui/Home.kt", f"./{UI}",
+                               "alpha-app/src/ui/Home.kt/")
+        self.assertEqual(out["files"], 1)
+        self.assertEqual(out["facts"]["ui_change"]["hits"][0]["file"], UI)
+        for bad in ("./", ".", ".//."):
+            with self.subTest(bad=bad):
+                code, out, err = self.derive(README, bad)
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertIn("line 2", err)
+
     def test_empty_list_is_valid(self):
         code, out, err = self.derive()
         self.assertEqual((code, out), (0, ""), err)
