@@ -2,6 +2,7 @@
 import json
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -186,6 +187,69 @@ class SpecHeader(Tmp):
         bad.write_bytes(b"GOAL: caf\xe9\n")
         self.assertEqual(run("preflight", bad, "--header-only")[0], 2)
 
+    def test_byte_order_mark_is_skipped(self):
+        body = HEADER.split("\n", 2)[2]
+        for text in ("﻿" + HEADER, "﻿---\na: b\n---\n" + body):
+            with self.subTest(text=text[:8]):
+                code, out, err = self.lint(text)
+                self.assertEqual(code, 0, err)
+        # line numbers still count the first line
+        self.assertLintFails("﻿This spec covers\n", 'line 1: expected GOAL, found "This spec covers"')
+
+    def test_long_whitespace_runs_lint_in_linear_time(self):
+        gap = " " * 100_000
+        text = f"# x{gap}y\n\n" + HEADER.split("\n", 2)[2] + f"\n## y{gap}z #\n\nGOAL{gap}tail\n"
+        start = time.monotonic()
+        code, _, err = self.lint(text)
+        self.assertEqual(code, 0, err)
+        self.assertLess(time.monotonic() - start, 5)
+        start = time.monotonic()
+        self.assertLintFails(f"# A\n## B{gap}c {gap}##{gap}\n", 'line 2: expected GOAL, found heading "B')
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_setext_headings_are_text(self):
+        # only ATX headings (#) are headings; a setext title is the text line above its underline
+        self.assertLintFails("Alpha\n=====\n\n" + HEADER.split("\n", 2)[2], 'line 1: expected GOAL, found "Alpha"')
+        self.assertLintFails("GOAL\n====\n\nAlpha.\n", 'line 1: expected GOAL, found "GOAL"')
+        # inside a section, a setext underline is content
+        self.assertEqual(self.lint("GOAL: a\nSub\n---\nDONE MEANS: b\nNEVER: c\nOWNER: d\nMore\n===\n")[0], 0)
+
+    def test_front_matter_closes_on_dashes_or_dots(self):
+        body = HEADER.split("\n", 2)[2]
+        for fm in ("---\na: b\n...\n", "--- \na: b\n---\t\n", "---\na: b\n... \n"):
+            with self.subTest(fm=fm):
+                code, _, err = self.lint(fm + body)
+                self.assertEqual(code, 0, err)
+        # a closer is required, and dots do not open
+        self.assertLintFails("...\na: b\n...\n" + body, 'line 1: expected GOAL, found "..."')
+
+    def test_label_written_as_the_title_gets_the_hint(self):
+        self.assertLintFails("# Goal\n\nAlpha.\n", 'line 1: found heading "Goal"; write GOAL')
+        self.assertLintFails("# Done means:\n\nb\n", 'line 1: found heading "Done means:"; write DONE MEANS')
+        # any other first H1 is still the title
+        self.assertEqual(self.lint("# Goals for alpha\n\n" + HEADER.split("\n", 2)[2])[0], 0)
+
+    def test_near_label_names_the_forms(self):
+        forms = 'write "## GOAL", "GOAL: text" or "GOAL  text" at the start of the line'
+        for text, found in (("GOAL\n\nAlpha.\n", '"GOAL"'), ("  GOAL: a\n", '"  GOAL: a"'),
+                            ("GOAL one sentence\n", '"GOAL one sentence"')):
+            with self.subTest(text=text):
+                self.assertLintFails(text, f"line 1: expected GOAL, found {found}; {forms}")
+        # text that does not start with the label gets no hint
+        err = self.assertLintFails("This spec covers\n", 'expected GOAL, found "This spec covers"')
+        self.assertNotIn("write", err)
+
+    def test_crlf_and_lone_cr_line_endings(self):
+        for sep in (b"\r\n", b"\r"):
+            with self.subTest(sep=sep):
+                spec = self.dir / "spec.md"
+                spec.write_bytes(HEADER.encode().replace(b"\n", sep))
+                code, out, err = run("preflight", spec, "--header-only")
+                self.assertEqual(code, 0, err)
+                spec.write_bytes(b"x" + sep + b"GOAL: a" + sep)
+                code, _, err = run("preflight", spec, "--header-only")
+                self.assertIn('line 1: expected GOAL, found "x"\n', err)
+
 
 class Gate(Tmp):
     def setUp(self):
@@ -362,6 +426,104 @@ class Gate(Tmp):
         code, out, _ = self.gate("--json")
         self.assertEqual(code, 0)
         self.assertTrue(json.loads(out)["ok"])
+
+    def test_unreadable_input_path_is_missing(self):
+        long_name = self.dir / ("x" * 300)
+        locked = self.dir / "locked"
+        locked.mkdir()
+        (locked / "f.txt").write_text("x\n")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        for path in (long_name, locked / "f.txt"):
+            with self.subTest(path=path.name[:10]):
+                code, out, err = self.gate("--files", path, skip=("files",))
+                self.assertEqual(code, 1, err)
+                self.assertNotIn("Traceback", err)
+                self.assertIn(f"check owned-paths: diff missing ({path})", out)
+                code, out, err = self.gate("--input", f"tests-pass={path}", skip=("tests-pass",))
+                self.assertEqual(code, 1, err)
+                self.assertNotIn("Traceback", err)
+                self.assertIn(f"check tests-pass: evidence missing ({path})", out)
+
+    def test_failing_header_alone_fails_the_gate(self):
+        def no_reviewer(d):
+            next(c for c in d["checks"] if c["id"] == "never-and-done")["decided_by"] = "diff"
+        cfg = self.config(no_reviewer)
+        spec = self.write("bad.md", "This spec has no header.\n")
+        code, out, err = self.gate(config=cfg, spec=spec)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines(), [
+            f"{spec}: header failed",
+            f"check tests-pass: evidence ok ({self.tests})",
+            f"check build-clean: evidence ok ({self.build})",
+            "check ui-exercised: not applicable (when ui_change=true)",
+            f"check owned-paths: diff ok ({self.files})",
+            f"check never-and-done: diff ok ({self.files})",
+        ])
+        self.assertEqual(err.splitlines(), [
+            f'{spec}: error: [spec-header] line 1: expected GOAL, found "This spec has no header."',
+            f"{spec}: 1 finding(s)",
+        ])
+        code, out, err = self.gate("--json", config=cfg, spec=spec)
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "")
+        got = json.loads(out)
+        self.assertFalse(got["ok"])
+        self.assertFalse(got["spec"]["ok"])
+        self.assertEqual({c["status"] for c in got["checks"]}, {"ok", "not-applicable"})
+
+    def test_files_directory_is_missing(self):
+        code, out, err = self.gate("--files", self.dir, skip=("files",))
+        self.assertEqual(code, 1)
+        self.assertIn(f"check owned-paths: diff missing ({self.dir})\n", out)
+        self.assertIn(f"[input-missing] check owned-paths is decided by diff; {self.dir} is not a file", err)
+
+    def test_header_findings_survive_a_config_error(self):
+        spec = self.write("bad.md", "This spec has no header.\n")
+        bad_schema = self.write("bad.yml", (FIXTURES / "bad-schema.yml").read_text())
+        for extra, code_wanted, needle in ((("--stage", "nope"), 2, "--stage nope"),
+                                           (("--config", bad_schema), 1, "does not validate"),
+                                           (("--config", self.dir / "nope.yml"), 2, "cannot read"),
+                                           (("--fact", "nope=true"), 2, "--fact nope")):
+            with self.subTest(extra=extra):
+                code, out, err = run("preflight", spec, *(extra if extra[0] == "--config" else ("--config", DEFAULT, *extra)))
+                self.assertEqual(code, code_wanted, err)
+                self.assertEqual(out, f"{spec}: header failed\n")
+                self.assertTrue(err.startswith(f'{spec}: error: [spec-header] line 1: expected GOAL'), err)
+                self.assertIn(f"{spec}: 1 finding(s)\n", err)
+                self.assertIn(needle, err)
+
+    def test_empty_input_path_is_not_given(self):
+        code, out, err = self.gate("--files", "", skip=("files",))
+        self.assertEqual(code, 1)
+        self.assertIn("check owned-paths: diff missing\n", out)
+        self.assertIn("[input-missing] check owned-paths is decided by diff; pass --files FILE", err)
+        # an empty --input value is a usage error, as any ID= without a value is
+        code, _, err = self.gate("--input", "tests-pass=", skip=("tests-pass",))
+        self.assertEqual(code, 2)
+        self.assertIn("--input expects ID=VALUE", err)
+        code, out, _ = self.gate("--files", "", "--json", skip=("files",))
+        row = next(c for c in json.loads(out)["checks"] if c["id"] == "owned-paths")
+        self.assertEqual(row, {"id": "owned-paths", "decided_by": "diff", "status": "missing", "input": None})
+
+    def test_strict_json_with_only_warnings_is_not_ok(self):
+        def undeclare(d):
+            d["checks"][1].pop("decided_by", None)
+        cfg = self.config(undeclare)
+        code, out, err = self.gate("--json", config=cfg)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["ok"])
+        code, out, err = self.gate("--json", "--strict", config=cfg)
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "")
+        got = json.loads(out)
+        self.assertFalse(got["ok"])
+        self.assertEqual(len(got["warnings"]), 1)
+        # a reviewer row names the spec as its input even when the header fails
+        spec = self.write("bad.md", "no header\n")
+        code, out, _ = self.gate("--json", spec=spec)
+        row = next(c for c in json.loads(out)["checks"] if c["id"] == "never-and-done")
+        self.assertEqual(row, {"id": "never-and-done", "decided_by": "reviewer", "status": "missing", "input": str(spec)})
 
 
 class DecidedBy(Tmp):
