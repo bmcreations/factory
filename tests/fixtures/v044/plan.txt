@@ -1,0 +1,8 @@
+stage: start → spec
+stage: spec → implement
+stage: implement → review
+stage: review → open PR
+stage: open PR → land
+loop: review fails → implement (two strikes: 2 attempts, 1 rescope)
+gates: spec-approval (after spec)
+tasks: implement, review, open-pr, land once

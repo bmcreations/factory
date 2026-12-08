@@ -203,6 +203,10 @@
         "stage": { "$ref": "#/$defs/stageRef" },
         "text": { "$ref": "#/$defs/markdownText" },
         "when": { "$ref": "#/$defs/factsWhen" },
+        "decided_by": {
+          "description": "What the check is decided from, and so the input factory preflight requires: evidence (a file the worker attaches), diff (the list of changed files) or reviewer (a reviewer reading the diff against the spec).",
+          "enum": ["evidence", "diff", "reviewer"]
+        },
         "params": {
           "type": "object",
           "properties": {

@@ -120,19 +120,24 @@ checks:
     stage: review
     text: The tests pass, with the last 20 lines of the run pasted into the report.
     params: {tail_lines: 20}
+    decided_by: evidence
   - id: build-clean
     stage: review
     text: The build or typecheck is clean.
+    decided_by: evidence
   - id: ui-exercised
     stage: review
     text: For UI, the change was exercised on a running app and the result captured.
     when: {ui_change: true}
+    decided_by: evidence
   - id: owned-paths
     stage: review
     text: The diff stays inside the slice's owned paths, or the task's paths when it was not sliced.
+    decided_by: diff
   - id: never-and-done
     stage: review
     text: Nothing in the diff breaks the spec's NEVER line, and the result meets DONE MEANS.
+    decided_by: reviewer
 
 # Shared-logic areas where a change on one side must be mirrored and checked on the other.
 # Empty in the default. Each entry: id, name, and optionally paths (platform -> globs) and
