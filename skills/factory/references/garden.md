@@ -95,6 +95,12 @@ state:
 | `finding` | stage and role rows: the value is at or above its threshold (`stage_fail_rate`, `stage_stop_rate`, `stage_strike_rate`, `stage_wake_ups`, `role_fix_rounds`); gate and skip rows: `k` is 0 |
 | `ok` | otherwise |
 
+A row's `n` never exceeds `findings.window`, so a minimum above the window keeps its rows at `not
+enough data` for good. The table then prints one warning on stderr per such minimum, naming the
+row kinds it holds back and both numbers:
+`factory: warning: findings.window 3 is below findings.min_runs 4: fail_rate, stop_rate,
+strike_rate, wake_ups and fix_rounds rows cannot leave "not enough data"`.
+
 Without `--policy` every record is read, each row's state is `no policy`, and the output ends with
 `no --policy: counts only, no thresholds applied`. With or without a policy, an improvement entry
 changes the rows as the table under Commands says.

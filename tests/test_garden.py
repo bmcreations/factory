@@ -333,6 +333,42 @@ class ReadOnly(Garden):
         self.assertEqual(DEFAULT.read_bytes(), config)
 
 
+class SmallWindow(Garden):
+    """A window below a row minimum leaves those rows at "not enough data" for good."""
+
+    def warnings(self, *args, **findings):
+        self.rec("r1")
+        plain = self.garden(*args)
+        code, out, err = self.garden(*args, policy=self.policy(**findings))
+        return code, out, [line for line in err.splitlines() if "warning" in line], plain
+
+    def test_one_line_per_minimum_naming_its_row_kinds_and_both_numbers(self):
+        _, _, lines, _ = self.warnings(window=3, gate_never_rejects_min_asks=5)
+        self.assertEqual(lines, [
+            "factory: warning: findings.window 3 is below findings.min_runs 4: fail_rate, stop_rate, "
+            "strike_rate, wake_ups and fix_rounds rows cannot leave \"not enough data\"",
+            "factory: warning: findings.window 3 is below findings.gate_never_rejects_min_asks 5: "
+            "never_rejects rows cannot leave \"not enough data\"",
+        ])
+
+    def test_json_warns_too_and_output_and_exit_code_are_unchanged(self):
+        code, out, lines, _ = self.warnings("--json", window=3, skip_never_fires_min_runs=4)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("findings.skip_never_fires_min_runs 4: never_fires rows", lines[1])
+        self.assertEqual(code, 0)
+        self.assertNotIn("warnings", json.loads(out))
+
+    def test_a_window_equal_to_a_minimum_is_not_a_warning(self):
+        _, _, lines, _ = self.warnings(window=4, min_runs=4, gate_never_rejects_min_asks=4,
+                                       skip_never_fires_min_runs=4)
+        self.assertEqual(lines, [])
+
+    def test_no_policy_no_warning(self):
+        self.rec("r1")
+        _, _, err = self.garden(policy=None)
+        self.assertEqual(err, "")
+
+
 class PolicySchema(unittest.TestCase):  # 24
     def test_schema_is_valid_and_the_fixture_fits(self):
         schema = json.loads(POLICY_SCHEMA.read_text())

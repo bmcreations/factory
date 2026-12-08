@@ -2121,6 +2121,20 @@ def garden_specs(data: dict) -> list[tuple[str, str, str, str | None, str]]:
     return specs
 
 
+def window_warnings(data: dict, policy: dict) -> list[str]:
+    """One line per row minimum above `findings.window`: those rows never see enough runs to fire."""
+    findings, kinds = policy["findings"], {}
+    for _key, kind, _name, _threshold, min_key in garden_specs(data):
+        if findings[min_key] > findings["window"] and kind not in kinds.setdefault(min_key, []):
+            kinds[min_key].append(kind)
+    out = []
+    for min_key, names in kinds.items():
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        out.append(f"findings.window {findings['window']} is below findings.{min_key} {findings[min_key]}: "
+                   f"{listed} rows cannot leave \"not enough data\"")
+    return out
+
+
 def row_stage(key: str, data: dict) -> str | None:
     """The stage whose improvement entries change this row: the stage itself, the stage a gate sits
     under, the stage a skip rule removes. Role rows belong to no one stage."""
@@ -2433,6 +2447,8 @@ def cmd_garden(args) -> int:
         return cmd_garden_verify(args)
     policy = read_policy(args.policy, GARDEN_POLICY_SCHEMA, "garden policy") if args.policy else None
     _path, digest, data = record_config(args.config, run=True, who="garden")
+    if policy:
+        warn(window_warnings(data, policy))
     project = data["project"]
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     if not ramp.log_path.exists():
