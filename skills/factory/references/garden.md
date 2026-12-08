@@ -150,6 +150,10 @@ Schema: `schema/garden-policy.v1.schema.json`. Every key is required and the too
 for any of them. `findings` and `review_category` are read by the table, `verify` by `propose`,
 `mark kept|reverted` and `verify`.
 
+`review_category` (`min_runs_with`, `min_runs`) is required from 0.4.4. A policy written for 0.4.3
+lacks it, so every `garden` command given that policy exits 2 until it is added; a policy that has
+it is refused by 0.4.3.
+
 ```yaml
 version: 1
 findings:

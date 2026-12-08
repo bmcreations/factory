@@ -128,6 +128,10 @@ runs against 0 of 5 without the skill, and after two failed attempts it re-scope
 same-brief retry in 4 of 5 runs against 1 of 5. This is a scripted prompt check, not a run against
 real workers. Expect changes. Issues and pull requests are welcome.
 
+Upgrading a garden policy to 0.4.4: add `review_category` with `min_runs_with` and `min_runs`
+(see [`garden.md`](skills/factory/references/garden.md#policy)). Without it, every `garden` command
+given that policy exits 2; with it, 0.4.3 refuses the policy.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
