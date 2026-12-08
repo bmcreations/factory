@@ -23,7 +23,10 @@ edited by hand.
 
 Each event is checked against `schema/ramp-log.v1.schema.json` before it is appended; an event
 that does not fit is refused and nothing is written. Reading never checks, so a log from an earlier
-version still loads.
+version still loads. The one exception is a float where the schema wants an integer, such as
+`loops: {verify: 1.0}` left by a hand edit: `scorecard status` and `garden` read a whole float as
+its integer and print `factory: warning: seq N: <field> is 1.0, not an integer; read as 1` on
+stderr. Output and exit codes are unchanged. A write with a float in an integer field is refused.
 
 ## Commands
 

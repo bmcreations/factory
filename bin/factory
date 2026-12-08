@@ -1299,8 +1299,13 @@ POLICY_SCHEMA = "ramp-policy.v1.schema.json"
 LOG_SCHEMA = "ramp-log.v1.schema.json"
 _log_validator = None
 
+# JSON Schema's "integer" accepts 4.0; policy values and log counts feed slices and sums, so only an
+# int passes.
+StrictValidator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+    "integer", lambda _checker, v: isinstance(v, int) and not isinstance(v, bool)))
 
-def log_validator(kind: str | None = None) -> Draft202012Validator:
+
+def log_validator(kind: str | None = None, cls=Draft202012Validator) -> Draft202012Validator:
     """The whole log-event schema, or with a known `kind` just that kind's `$defs` entry, so an
     error names the field that failed instead of the top-level oneOf."""
     global _log_validator
@@ -1310,14 +1315,51 @@ def log_validator(kind: str | None = None) -> Draft202012Validator:
     name = re.sub(r"-(.)", lambda m: m.group(1).upper(), kind) if isinstance(kind, str) else None
     if name in schema["$defs"]:
         schema = {k: v for k, v in schema.items() if k != "oneOf"} | {"$ref": f"#/$defs/{name}"}
-    return Draft202012Validator(schema)
+    return cls(schema)
 
 
 def check_event(event: dict) -> None:
-    err = best_match(log_validator(event.get("kind")).iter_errors(event))
+    err = best_match(log_validator(event.get("kind"), StrictValidator).iter_errors(event))
     if err is not None:
         raise FactoryError(f"refusing to write a {event.get('kind')!r} event that does not fit {LOG_SCHEMA}: "
                            f"{json_path(err.absolute_path)}: {err.message}")
+
+
+def _has_float(v) -> bool:
+    if isinstance(v, dict):
+        return any(_has_float(x) for x in v.values())
+    if isinstance(v, list):
+        return any(_has_float(x) for x in v)
+    return isinstance(v, float)
+
+
+def integer_floats(event: dict) -> list[str]:
+    """A hand edit can leave 1.0 where the schema wants an integer. Read a whole float as the int
+    it stands for, in place, and return one warning per float in an integer field."""
+    if not _has_float(event):
+        return []
+    out = []
+    for err in log_validator(event.get("kind"), StrictValidator).iter_errors(event):
+        if err.validator != "type" or not isinstance(err.instance, float):
+            continue
+        path, value = list(err.absolute_path), err.instance
+        field = json_path(path).removeprefix("$.")
+        seq = event.get("seq")
+        seq = int(seq) if isinstance(seq, float) and seq.is_integer() else seq
+        if value.is_integer():
+            parent = event
+            for part in path[:-1]:
+                parent = parent[part]
+            parent[path[-1]] = int(value)
+            out.append(f"seq {seq}: {field} is {value}, not an integer; read as {int(value)}")
+        else:
+            out.append(f"seq {seq}: {field} is {value}, not an integer")
+    return out
+
+
+def warn(lines: list[str]) -> None:
+    for line in lines:
+        sys.stderr.write(f"factory: warning: {line}\n")
 
 
 def plugin_version() -> str | None:
@@ -1343,6 +1385,7 @@ class Ramp:
         self.step_path = directory / "ramp-step.yml"
         self.lock_path = directory / "ramp.lock"
         self._lock = None
+        self.read_warnings: list[str] = []  # from the last events(): floats a hand edit left
 
     def __enter__(self):
         try:
@@ -1368,6 +1411,7 @@ class Ramp:
         seqs = [e.get("seq") for e in data]
         if seqs != list(range(1, len(seqs) + 1)):
             raise FactoryError(f"{self.log_path}: seq values are not 1..N in order; the log was edited by hand")
+        self.read_warnings = [w for e in data for w in integer_floats(e)]
         return data
 
     def append(self, event: dict) -> dict:
@@ -1400,11 +1444,6 @@ class Ramp:
             raise FactoryError(f"cannot write {self.step_path}: {exc.strerror}") from exc
 
 
-# JSON Schema's "integer" accepts 4.0; policy values feed slices and counts, so only an int passes.
-PolicyValidator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
-    "integer", lambda _checker, v: isinstance(v, int) and not isinstance(v, bool)))
-
-
 def read_policy(path: str, schema_name: str, what: str) -> dict:
     """A policy file checked against its schema: exit 3 on an unsupported version, 2 otherwise."""
     data = read_yaml(Path(path))
@@ -1413,7 +1452,7 @@ def read_policy(path: str, schema_name: str, what: str) -> dict:
     if data.get("version") not in (1, None):
         raise FactoryError(f"{path}: unsupported policy version {data.get('version')!r}", VERSION)
     schema = json.loads((SCHEMA_DIR / schema_name).read_text(encoding="utf-8"))
-    errs = sorted(PolicyValidator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    errs = sorted(StrictValidator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
     if errs:
         for e in errs:
             sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
@@ -1926,8 +1965,7 @@ def cmd_scorecard(args) -> int:
             check_event({"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **rec})
             ensure_started(ramp, start_step(policy))
             ev = ramp.append(rec)
-            for w in warnings:
-                sys.stderr.write(f"factory: warning: {w}\n")
+            warn(warnings)
             if stamp:
                 sys.stdout.write(f"factory.yml: {stamp[0]} {stamp[1][:12]}\n")
             sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
@@ -1960,7 +1998,9 @@ def cmd_scorecard(args) -> int:
             change_step(ramp, policy, state["step"] + (1 if sub == "promote" else -1), f"{sub} (policy)", args.approved_by or "factory")
             return OK
         if sub == "status":
-            return report_and_apply(ramp, policy, apply=False, as_json=args.json)
+            code = report_and_apply(ramp, policy, apply=False, as_json=args.json)
+            warn(ramp.read_warnings)
+            return code
     return USAGE  # pragma: no cover
 
 
@@ -2190,7 +2230,7 @@ def margin_of(name: str, policy: dict) -> Fraction:
 
 def _stats(points: list[int], seqs: list[int]) -> dict:
     n = len(points)
-    return {"k": sum(points), "n": n, "value": Fraction(sum(points), n) if n else None,
+    return {"k": sum(points), "n": n, "value": Fraction(sum(points)) / n if n else None,
             "seq": [seqs[0], seqs[-1]] if seqs else None}
 
 
@@ -2403,6 +2443,7 @@ def cmd_garden(args) -> int:
             sys.stdout.write("no records\n")
         return OK
     events = ramp.events()
+    warn(ramp.read_warnings)
     every = effective_records(events)
     runs = [r for r in every if "stages" in r and r.get("project") == project]
     entries = improvements(events)
@@ -2509,6 +2550,7 @@ def cmd_garden_propose(args) -> int:
     floor = policy["verify"]["min_runs_floor"]
     with Ramp(Path(args.state_dir) if args.state_dir else default_state_dir()) as ramp:
         events = ramp.events()
+        warn(ramp.read_warnings)
         entries = improvements(events)
         for seq, x in entries.items():
             e = x["entry"]
@@ -2561,6 +2603,7 @@ def cmd_garden_mark(args) -> int:
         raise FactoryError(f"#{args.id} is not an improvement entry (no ramp log in {ramp.dir})")
     with ramp:
         events = ramp.events()
+        warn(ramp.read_warnings)
         x = find_entry(events, args.id, data["project"])
         if args.state not in MOVES.get(x["state"], ()):
             raise FactoryError(f"#{args.id} is {x['state']}; it cannot move to {args.state}", FINDINGS)
@@ -2597,6 +2640,7 @@ def cmd_garden_verify(args) -> int:
     _path, _digest, data = record_config(args.config, run=True, who="garden verify")
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     events = ramp.events()
+    warn(ramp.read_warnings)
     x = find_entry(events, args.id, data["project"])
     r = evaluate(events, args.id, data, policy)
     code = OK if r["verdict"] in ("confirmed", "inconclusive") else FINDINGS
