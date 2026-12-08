@@ -1825,6 +1825,7 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
         if missing:
             raise FactoryError(f"a task record needs {' and '.join(missing)}; a run record needs --stages")
     found = record_config(args.config, run)
+    stamps = stamp_files(args.stamp_file or [])
     rec: dict = {"kind": "record", "task": args.task}
     warnings: list[str] = []
     if run:
@@ -1842,6 +1843,8 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
     if found:
         rec["project"] = found[2]["project"]
         rec["factory_sha256"] = found[1]
+    if stamps:
+        rec["stamps"] = stamps
     version = plugin_version()
     if version:
         rec["factory_version"] = version
@@ -1849,6 +1852,20 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
         rec["note"] = args.note
     check_record(rec)
     return rec, ((found[0], found[1]) if found else None), warnings
+
+
+def stamp_files(paths: list[str]) -> dict[str, str]:
+    """basename -> sha256 per --stamp-file. Contents and directories are never stored."""
+    out: dict[str, str] = {}
+    for raw in paths:
+        name = Path(raw).name
+        if name in out:
+            raise FactoryError(f"--stamp-file: two files named {name}; stamps are keyed by basename")
+        try:
+            out[name] = hashlib.sha256(Path(raw).read_bytes()).hexdigest()
+        except OSError as exc:
+            raise FactoryError(f"--stamp-file {raw}: cannot read it: {exc.strerror}") from exc
+    return out
 
 
 def amend_changes(current: dict, items: list[str]) -> dict:
@@ -1968,6 +1985,8 @@ def cmd_scorecard(args) -> int:
             warn(warnings)
             if stamp:
                 sys.stdout.write(f"factory.yml: {stamp[0]} {stamp[1][:12]}\n")
+            for name, digest in (rec.get("stamps") or {}).items():
+                sys.stdout.write(f"stamp: {name} {digest[:12]}\n")
             sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
             return report_and_apply(ramp, policy, apply=True)
         if sub == "amend":
@@ -2392,6 +2411,12 @@ def confounders(events: list[dict], entries: dict[int, dict], iid: int, base: li
     hashes = {r.get("factory_sha256") for r, _ in after}
     if len(hashes) > 1:
         out.append(f"factory.yml: {len(hashes)} hashes in the after window")
+    if base and after:  # a stamp per window, a record without it as None
+        names = list(dict.fromkeys(n for r in recs for n in r.get("stamps") or {}))
+        for name in names:
+            if ({(r.get("stamps") or {}).get(name) for r, _ in base}
+                    != {(r.get("stamps") or {}).get(name) for r, _ in after}):
+                out.append(f"stamp {name} differs")
     versions: dict[str, int] = {}
     for r in recs:
         v = r.get("factory_version", "unknown")
@@ -2785,6 +2810,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--role-model", action="append", metavar="ROLE=MODEL", help="run record: the model that filled a role")
     sr.add_argument("--review-finding", action="append", metavar="PASS:CATEGORY:SEVERITY:COUNT",
                     help="run record: review findings of one category and severity in a review pass (nit, minor, major or blocker)")
+    sr.add_argument("--stamp-file", action="append", metavar="PATH",
+                    help="also stamp this file: stores its basename and sha256 (repeatable)")
     sr.add_argument("--note")
     sa = ssub.add_parser("amend", help="correct a record by appending an amendment")
     sa.add_argument("seq", type=int_arg)

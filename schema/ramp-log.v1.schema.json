@@ -98,6 +98,13 @@
         "wake_ups": {"$ref": "#/$defs/counts"},
         "spec_changed": {"type": "boolean"},
         "review_findings": {"$ref": "#/$defs/reviewFindings"},
+        "stamps": {
+          "description": "sha256 of each --stamp-file, keyed by basename. Not amendable.",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"minLength": 1, "pattern": "^[^/]+$"},
+          "additionalProperties": {"$ref": "#/$defs/sha256"}
+        },
         "note": {"type": "string"}
       }
     },

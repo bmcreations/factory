@@ -665,6 +665,33 @@ class Confounders(Verify):  # 34
         data = self.check(confound, plain, "other entries:")
         self.assertIn("applied", next(c for c in data["confounders"] if c.startswith("other entries:")))
 
+    def test_a_stamp_in_the_after_window_only(self):
+        roster = self.write("roster.md", "v1\n")
+        data = self.check(lambda _i: self.runs(4, "--stamp-file", roster), lambda _i: self.runs(4), "stamp ")
+        self.assertIn("stamp roster.md differs", data["confounders"])
+
+    def stamped(self, after_text):
+        roster = self.write("roster.md", "v1\n")
+        self.fails(3, "--stamp-file", roster)
+        self.runs(3, "--stamp-file", roster)
+        iid = self.propose()["id"]
+        self.change_config()
+        self.mark(iid, "applied")
+        roster.write_text(after_text)
+        self.runs(4, "--stamp-file", roster)
+        _, data = self.verify(iid)
+        return data
+
+    def test_a_stamp_that_changed_between_the_windows(self):
+        changed = self.stamped("v2\n")
+        self.fresh()
+        same = self.stamped("v1\n")
+        self.assertIn("stamp roster.md differs", changed["confounders"])
+        self.assertFalse(any(c.startswith("stamp ") for c in same["confounders"]), same["confounders"])
+        self.assertEqual((changed["verdict"], same["verdict"]), ("confirmed", "confirmed"))
+        _, out, _ = self.verify_text(next(e["seq"] for e in self.events() if e["kind"] == "improvement"))
+        self.assertNotIn("stamp", out)
+
 
 class Proposals(Verify):  # 35
     def test_regressed_prints_the_revert_proposal_with_the_edit_and_writes_nothing(self):

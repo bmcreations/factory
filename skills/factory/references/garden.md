@@ -241,6 +241,9 @@ Confounders are listed and never change the verdict:
   model for. A role that no record in either window names a model for prints
   `model unknown for role <r>` instead
 - `factory.yml:` baseline records on a hash other than the base, or more than one hash after
+- `stamp <name> differs`: a `--stamp-file` stamp whose hashes in the baseline differ from those
+  after, or that records carry in one window only. Records without `stamps` in both windows list
+  nothing; see `scorecard.md` for recording them
 - `factory version:` more than one plugin version across the windows
 - `ramp:` a step event between the first and last record
 - `other entries:` another entry's applied or reverted mark between them
