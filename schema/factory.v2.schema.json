@@ -9,6 +9,12 @@
     "roleId": { "type": "string", "pattern": "^[a-z]+(\\.[a-z-]+)*$" },
     "stageRef": { "$ref": "#/$defs/slug" },
     "markdownText": { "type": "string", "minLength": 1 },
+    "globs": {
+      "type": "array",
+      "description": "Factory path globs, relative to the root: * and ? stay inside one segment, ** as a whole segment spans segments.",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1
+    },
     "factsWhen": {
       "type": "object",
       "description": "Fact names mapped to the boolean they must equal. An empty object always matches.",
@@ -287,6 +293,12 @@
           "items": { "$ref": "#/$defs/slug" },
           "minItems": 1,
           "uniqueItems": true
+        },
+        "paths": {
+          "type": "object",
+          "description": "The globs whose files belong to each platform. derive: {from: platforms} reads them.",
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": { "$ref": "#/$defs/globs" }
         }
       },
       "required": ["order"],
@@ -304,7 +316,17 @@
             "type": "object",
             "properties": {
               "description": { "$ref": "#/$defs/markdownText" },
-              "default": { "type": "boolean" }
+              "default": { "type": "boolean" },
+              "derive": {
+                "type": "object",
+                "description": "Raise the fact to true when a changed file matches: paths, the hotspot globs (from: hotspots), or the globs of more than one platform (from: platforms). Exactly one of from and paths.",
+                "properties": {
+                  "from": { "enum": ["hotspots", "platforms"] },
+                  "paths": { "$ref": "#/$defs/globs" }
+                },
+                "patternProperties": { "^x-": {} },
+                "additionalProperties": false
+              }
             },
             "required": ["description"],
             "patternProperties": { "^x-": {} },
