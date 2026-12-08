@@ -743,3 +743,100 @@ class StageLines(Card):
             self.assertEqual(code, 2, f"{text!r}: {err}")
             self.assertIn("<stage> skipped: <reason>", err)
         self.assertFalse((self.state / "ramp-log.yml").exists())
+
+
+class ReviewFindings(Card):
+    """`review_findings`: one {pass, category, severity, count} entry per category and severity
+    in each review pass, so a record that went through two passes keeps them apart."""
+
+    def test_a_run_record_stores_its_review_findings_in_the_order_given(self):
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:major:2",
+                                    "--review-finding", "1:test-coverage:minor:1",
+                                    "--review-finding", "2:correctness:nit:1", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.last_record()["review_findings"], [
+            {"pass": 1, "category": "correctness", "severity": "major", "count": 2},
+            {"pass": 1, "category": "test-coverage", "severity": "minor", "count": 1},
+            {"pass": 2, "category": "correctness", "severity": "nit", "count": 1},
+        ])
+
+    def test_a_record_without_review_findings_has_no_key_and_the_ramp_is_unchanged(self):
+        self.run_rec("r1", *ALL_ROLES)
+        self.assertNotIn("review_findings", self.last_record())
+        before = self.status()
+        self.run_rec("r2", "--review-finding", "1:correctness:blocker:3", *ALL_ROLES)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"], rec["fix_rounds"], rec["first_run_pass"]), (0, "none", 0, True))
+        self.assertEqual(self.status(), before)
+
+    def test_a_task_record_refuses_review_findings(self):
+        code, _, err = self.rec("t1", 0, "pass", 0, "none", "--review-finding", "1:correctness:major:1")
+        self.assertEqual(code, 2)
+        self.assertIn("--review-finding", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_bad_review_findings_exit_2_and_write_nothing(self):
+        bad = ("1:correctness:major", "1:correctness:major:1:x", "x:correctness:major:1", "0:correctness:major:1",
+               "1::major:1", "1:Correctness:major:1", "1:test coverage:major:1", "1:-lead:major:1",
+               "1:correctness:none:1", "1:correctness:high:1", "1:correctness:major:0", "1:correctness:major:-1",
+               "1:correctness:major:1.5", "1:correctness:major:true", "1:correctness:major:", "correctness",
+               "")
+        for item in bad:
+            code, _, err = self.run_rec("r1", "--review-finding", item, *ALL_ROLES)
+            self.assertEqual(code, 2, f"{item!r}: {err}")
+            self.assertIn("--review-finding", err)
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:major:1",
+                                    "--review-finding", "1:correctness:major:2", *ALL_ROLES)
+        self.assertEqual(code, 2)
+        self.assertIn("given twice", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_the_same_category_may_repeat_across_passes_and_severities(self):
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:major:1",
+                                    "--review-finding", "1:correctness:nit:1",
+                                    "--review-finding", "2:correctness:major:1", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+
+    def test_amend_replaces_the_whole_list_and_an_empty_value_clears_it(self):
+        self.run_rec("r1", "--review-finding", "1:correctness:major:2", *ALL_ROLES)
+        seq = self.last_record()["seq"]
+        code, _, err = self.sc("amend", str(seq), "--set", "review_findings=1:correctness:major:1,2:simplification:nit:3",
+                               "--reason", "r")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.log()[-1]["set"], {"review_findings": [
+            {"pass": 1, "category": "correctness", "severity": "major", "count": 1},
+            {"pass": 2, "category": "simplification", "severity": "nit", "count": 3}]})
+        code, _, err = self.sc("amend", str(seq), "--set", "review_findings=", "--reason", "r")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.log()[-1]["set"], {"review_findings": []})
+
+    def test_amend_refuses_a_bad_list_and_a_task_record(self):
+        self.run_rec("r1", *ALL_ROLES)
+        seq = self.last_record()["seq"]
+        for bad in ("1:correctness:major", "1:correctness:major:0", "1:correctness:high:1",
+                    "1:correctness:major:1,1:correctness:major:1"):
+            code, _, err = self.sc("amend", str(seq), "--set", f"review_findings={bad}", "--reason", "r")
+            self.assertEqual(code, 2, f"{bad}: {err}")
+        self.rec("t1")
+        code, _, err = self.sc("amend", str(self.last_record()["seq"]), "--set", "review_findings=1:correctness:major:1",
+                               "--reason", "r")
+        self.assertEqual(code, 2)
+        self.assertIn("run record", err)
+
+    def test_the_schema_checks_the_shape(self):
+        schema = json.loads((REPO / "schema" / "ramp-log.v1.schema.json").read_text())
+        record = schema["$defs"]["record"]["properties"]["review_findings"]
+        good = [{"pass": 1, "category": "correctness", "severity": "major", "count": 2}]
+        validator = Draft202012Validator({**schema["$defs"]["reviewFindings"], "$defs": schema["$defs"]})
+        self.assertEqual(record, {"$ref": "#/$defs/reviewFindings"})
+        self.assertEqual(list(validator.iter_errors(good)), [])
+        for entry in ({**good[0], "count": 0}, {**good[0], "count": 1.5}, {**good[0], "count": True},
+                      {**good[0], "pass": 0}, {**good[0], "severity": "none"}, {**good[0], "category": ""},
+                      {**good[0], "category": "Not A Slug"}, {**good[0], "extra": 1}, {"pass": 1}):
+            self.assertTrue(list(validator.iter_errors([entry])), entry)
+        self.assertIn("reviewFindings", schema["$defs"]["amend"]["properties"]["set"]["properties"]["review_findings"]["$ref"])
+
+    def test_an_old_log_without_the_field_still_loads(self):
+        self.run_rec("r1", *ALL_ROLES)
+        code, _, err = self.sc("status", "--json")
+        self.assertEqual(code, 0, err)
