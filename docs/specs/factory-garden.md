@@ -672,3 +672,22 @@ Each has a default the implementer follows unless the owner says otherwise.
   `amend --set review_findings=...` replaces the whole list. The field is not part of
   `fix_rounds`, `first_run_pass` or the ramp counters, and `garden` has no finding kind for it.
   Records without it stay valid.
+
+## Changes after approval
+
+- **Hand-edited floats.** A whole float in an integer field (`1.0`) is read as the integer, with a
+  warning on stderr naming the seq and the field, in `garden` and in `scorecard status`. Exit codes
+  and `--json` do not change, and `record` and `amend` still refuse a float.
+- **Window below a minimum.** When a row minimum is above `findings.window`, `garden` warns once
+  per minimum, naming the row kinds it holds back and both numbers.
+- **Unnamed models.** `verify` lists `model unknown for role X` when no record in either window
+  names a model for the role. The verdict is unchanged.
+- **`record --stamp-file PATH`** (repeatable). Stores each file's basename and sha256 in an
+  optional `stamps` field, which is not amendable. Two files with one basename, or a file that
+  cannot be read, exit 2 and write nothing. `verify` lists `stamp <name> differs` as a confounder.
+  This covers the roster and skill-text case under Edits outside `factory.yml` when the
+  orchestrator passes those files; the default stamp is still `factory.yml` only.
+- **`review_category_recurs`.** A `garden` row per review category, which replaces "garden has no
+  finding kind for it" above. `n` counts the window's runs with a `reviewer.*` stage, `k` the runs
+  naming the category; the thresholds are the required policy keys `review_category.min_runs_with`
+  and `review_category.min_runs`, with no default.
