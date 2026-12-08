@@ -21,7 +21,8 @@ uses a `factory.yml`. The tool depends on PyYAML and jsonschema only.
   reflected in `factory.default.yml`, `bin/factory validate` and the README tool table in the
   same change. `schema/factory.v1.schema.json` is read until v0.5.0 and takes no new keys; a new
   check runs on version 2 files only, so a v1 file validates as it did.
-- Version bumps: edit `version` in `.claude-plugin/plugin.json` only.
+- Version bumps: edit `version` in `.claude-plugin/plugin.json` and the `Version X.Y.Z.` line
+  under Status in `README.md`, in the same commit.
 
 ## Check before committing
 
