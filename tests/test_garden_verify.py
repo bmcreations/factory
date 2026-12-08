@@ -637,7 +637,7 @@ class Confounders(Verify):  # 34
     def test_a_second_factory_version(self):
         def confound(_i):
             self.runs(3)
-            rec = dict(self.events()[-1], task="old-version", factory_version="0.4.2")
+            rec = dict(self.events()[-1], task="old-version", factory_version="0.4.0")
             rec.pop("seq")
             rec.pop("ts")
             self.raw(rec)
