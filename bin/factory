@@ -2382,7 +2382,9 @@ def confounders(events: list[dict], entries: dict[int, dict], iid: int, base: li
 
     for role in roles:
         bc, ac = models(base, role), models(after, role)
-        if set(bc) != set(ac) or "unknown" in bc or "unknown" in ac:
+        if set(bc) | set(ac) == {"unknown"}:
+            out.append(f"model unknown for role {role}")
+        elif set(bc) != set(ac) or "unknown" in bc or "unknown" in ac:
             out.append(f"model: {role}  baseline {_counts(bc) or 'none'} | after {_counts(ac) or 'none'}")
     other_hash = sum(1 for r, _ in base if r.get("factory_sha256") != e["base_sha256"])
     if other_hash:

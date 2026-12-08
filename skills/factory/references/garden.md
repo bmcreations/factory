@@ -238,7 +238,8 @@ Confounders are listed and never change the verdict:
 
 - `model:` per role, the models in each window with counts, when the two windows differ or a record
   has none (`unknown`). The roles are those the records' stages resolve to and those they name a
-  model for
+  model for. A role that no record in either window names a model for prints
+  `model unknown for role <r>` instead
 - `factory.yml:` baseline records on a hash other than the base, or more than one hash after
 - `factory version:` more than one plugin version across the windows
 - `ramp:` a step event between the first and last record

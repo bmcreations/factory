@@ -881,9 +881,20 @@ class FixRound(Verify):
         self.apply(iid)
         self.runs(4, models=())
         _, data = self.verify(iid, "confirmed")
-        lines = [c for c in data["confounders"] if c.startswith("model:")]
-        self.assertTrue(any("implementer.first" in c and "unknown x6" in c and "unknown x4" in c for c in lines), lines)
-        self.assertTrue(any("orchestrator" in c for c in lines), lines)
+        model = [c for c in data["confounders"] if c.startswith("model")]
+        self.assertEqual(model, ["model unknown for role orchestrator", "model unknown for role implementer.first"])
+        _, out, _ = self.verify_text(iid)
+        self.assertIn("  model unknown for role implementer.first\n", out)
+
+    def test_a_role_named_in_one_window_only_keeps_the_counts(self):
+        self.fails(3, models=())
+        self.runs(3, models=())
+        iid = self.propose()["id"]
+        self.apply(iid)
+        self.runs(4)
+        _, data = self.verify(iid, "confirmed")
+        self.assertIn("model: implementer.first  baseline unknown x6 | after m-a x4", data["confounders"])
+        self.assertNotIn("model unknown for role implementer.first", data["confounders"])
 
     def test_an_unapplied_baseline_runs_to_the_next_seq_as_propose_counts_it(self):
         self.fails(3)
