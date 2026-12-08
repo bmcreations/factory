@@ -26,6 +26,13 @@ A project that wants these tables checked by a tool keeps them in a `factory.yml
 | Any other diff | review, unless a skip rule applies |
 | All triggered stages pass | open PR, then land |
 
+## Final report
+
+The orchestrator records every run it finishes, including failed and aborted ones, before it sends
+the final report: `bin/factory scorecard record --task <run id> --config <pinned factory.yml>
+--stage-lines <file with the stage lines> [--status failed|aborted]`, plus the gates, loops,
+strikes, wake-ups and models the run had. The report puts the `recorded seq` line under Done.
+
 ## Human gates
 
 - Spec approval

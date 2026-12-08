@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bmcreations/factory/schema/ramp-log.v1.schema.json",
+  "title": "factory ramp log event, version 1",
+  "description": "One event in ramp-log.yml. `factory scorecard` checks each event against this before it appends it; reading never checks, so a log from an earlier version still loads.",
+  "oneOf": [
+    {"$ref": "#/$defs/step"},
+    {"$ref": "#/$defs/record"},
+    {"$ref": "#/$defs/amend"},
+    {"$ref": "#/$defs/improvement"},
+    {"$ref": "#/$defs/improvementMark"}
+  ],
+  "$defs": {
+    "seq": {"type": "integer", "minimum": 1},
+    "ts": {"type": "string", "minLength": 1},
+    "id": {"type": "string", "minLength": 1},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "severity": {"enum": ["none", "nit", "minor", "major", "blocker"]},
+    "status": {"enum": ["completed", "failed", "aborted"]},
+    "idList": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "stageList": {"$ref": "#/$defs/idList", "minItems": 1},
+    "counts": {
+      "description": "Stage id to a count of 1 or more. A stage with none is absent.",
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 1}
+    },
+    "gates": {
+      "description": "Gate id to its outcomes, in the order asked.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {"enum": ["approved", "rejected", "overridden"]}
+      }
+    },
+    "reviewFindings": {
+      "description": "Review findings of a run record, one entry per category and severity in each review pass. `pass` numbers the review passes from 1; `category` is a free-form slug.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["pass", "category", "severity", "count"],
+        "additionalProperties": false,
+        "properties": {
+          "pass": {"type": "integer", "minimum": 1},
+          "category": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+          "severity": {"enum": ["nit", "minor", "major", "blocker"]},
+          "count": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "models": {
+      "description": "Role id to the model it ran on.",
+      "type": "object",
+      "additionalProperties": {"type": "string", "minLength": 1}
+    },
+    "step": {
+      "type": "object",
+      "required": ["seq", "ts", "kind", "from", "to", "reason", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "kind": {"const": "step"},
+        "from": {"type": ["integer", "null"], "minimum": 0},
+        "to": {"type": "integer", "minimum": 0},
+        "reason": {"type": "string"},
+        "by": {"type": "string"}
+      }
+    },
+    "record": {
+      "description": "A task record (no stages) or a run record (stages). The five v0.4.0 keys are always present.",
+      "type": "object",
+      "required": ["seq", "ts", "kind", "task", "first_run_pass", "findings", "worst", "fix_rounds", "overridden"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "kind": {"const": "record"},
+        "task": {"$ref": "#/$defs/id"},
+        "first_run_pass": {"type": "boolean"},
+        "findings": {"type": "integer", "minimum": 0},
+        "worst": {"$ref": "#/$defs/severity"},
+        "fix_rounds": {"type": "integer", "minimum": 0},
+        "overridden": {"type": "boolean"},
+        "status": {"$ref": "#/$defs/status"},
+        "project": {"type": "string", "minLength": 1},
+        "factory_sha256": {"$ref": "#/$defs/sha256"},
+        "factory_version": {"type": "string", "minLength": 1},
+        "role": {"$ref": "#/$defs/id"},
+        "model": {"type": "string"},
+        "models": {"$ref": "#/$defs/models"},
+        "stages": {"$ref": "#/$defs/stageList"},
+        "stage_reached": {"$ref": "#/$defs/id"},
+        "skipped": {"$ref": "#/$defs/idList"},
+        "gates": {"$ref": "#/$defs/gates"},
+        "loops": {"$ref": "#/$defs/counts"},
+        "strikes": {"$ref": "#/$defs/counts"},
+        "wake_ups": {"$ref": "#/$defs/counts"},
+        "spec_changed": {"type": "boolean"},
+        "review_findings": {"$ref": "#/$defs/reviewFindings"},
+        "note": {"type": "string"}
+      }
+    },
+    "amend": {
+      "description": "A correction to the record at `target`. Readers merge `set` into it, key by key; a map or list in `set` replaces the record's whole value.",
+      "type": "object",
+      "required": ["seq", "ts", "kind", "target", "set", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "kind": {"const": "amend"},
+        "target": {"$ref": "#/$defs/seq"},
+        "reason": {"type": "string"},
+        "set": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "first_run_pass": {"type": "boolean"},
+            "findings": {"type": "integer", "minimum": 0},
+            "worst": {"$ref": "#/$defs/severity"},
+            "fix_rounds": {"type": "integer", "minimum": 0},
+            "overridden": {"type": "boolean"},
+            "note": {"type": "string"},
+            "status": {"$ref": "#/$defs/status"},
+            "role": {"$ref": "#/$defs/id"},
+            "model": {"type": "string"},
+            "stages": {"$ref": "#/$defs/stageList"},
+            "stage_reached": {"$ref": "#/$defs/id"},
+            "skipped": {"$ref": "#/$defs/idList"},
+            "spec_changed": {"type": "boolean"},
+            "gates": {"$ref": "#/$defs/gates"},
+            "loops": {"$ref": "#/$defs/counts"},
+            "strikes": {"$ref": "#/$defs/counts"},
+            "wake_ups": {"$ref": "#/$defs/counts"},
+            "models": {"$ref": "#/$defs/models"},
+            "review_findings": {"$ref": "#/$defs/reviewFindings"}
+          }
+        }
+      }
+    },
+    "improvement": {
+      "description": "A proposed edit to factory.yml and the hypothesis it is judged against.",
+      "type": "object",
+      "required": ["seq", "ts", "kind", "project", "stage", "finding", "edit", "hypothesis", "base_sha256", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "kind": {"const": "improvement"},
+        "project": {"type": "string", "minLength": 1},
+        "stage": {"$ref": "#/$defs/id"},
+        "finding": {"type": "string", "minLength": 1},
+        "edit": {"type": "string"},
+        "hypothesis": {
+          "type": "object",
+          "required": ["metric", "direction", "target", "min_runs"],
+          "additionalProperties": false,
+          "properties": {
+            "metric": {"type": "string", "minLength": 1},
+            "direction": {"enum": ["up", "down"]},
+            "target": {"type": "number", "minimum": 0},
+            "min_runs": {"type": "integer", "minimum": 1}
+          }
+        },
+        "base_sha256": {"$ref": "#/$defs/sha256"},
+        "factory_version": {"type": "string", "minLength": 1},
+        "by": {"type": "string", "minLength": 1},
+        "note": {"type": "string"}
+      }
+    },
+    "improvementMark": {
+      "description": "A state change of the improvement at `target`.",
+      "type": "object",
+      "required": ["seq", "ts", "kind", "target", "state", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "kind": {"const": "improvement-mark"},
+        "target": {"$ref": "#/$defs/seq"},
+        "state": {"enum": ["applied", "kept", "reverted", "withdrawn"]},
+        "applied_sha256": {"$ref": "#/$defs/sha256"},
+        "verdict": {"type": "object"},
+        "by": {"type": "string", "minLength": 1},
+        "note": {"type": "string"}
+      }
+    }
+  }
+}

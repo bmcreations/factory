@@ -1,28 +1,67 @@
+import hashlib
+import os
+import importlib.util
 import json
+import shutil
 import tempfile
 import unittest
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 import yaml
+from jsonschema import Draft202012Validator
 
-from tests.helpers import FIXTURES, run
+from tests.helpers import DEFAULT, FACTORY, FIXTURES, REPO, run
 
 POLICY = FIXTURES / "ramp-policy.yml"
+LOG_SCHEMA = REPO / "schema" / "ramp-log.v1.schema.json"
+V040 = FIXTURES / "ramp-v040"
+PLUGIN_VERSION = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
+ALL_ROLES = ("--role-model", "orchestrator=model-o", "--role-model", "spec.writer=model-s",
+             "--role-model", "implementer.first=model-i", "--role-model", "reviewer.routine=model-r")
+
+
+def log_validator():
+    return Draft202012Validator(json.loads(LOG_SCHEMA.read_text()))
 
 
 class Card(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
+        self.addCleanup(self.check_log_fits_schema)  # runs before the dir is removed
         self.state = Path(self._dir.name) / "state"
 
-    def sc(self, *args, policy=POLICY):
-        pol = ("--policy", policy) if policy else ()
-        return run("scorecard", *pol, "--state-dir", self.state, *args)
+    def check_log_fits_schema(self):
+        """Every event a test in this file leaves in the log fits ramp-log.v1.schema.json."""
+        path = self.state / "ramp-log.yml"
+        if not path.exists():
+            return
+        validator = log_validator()
+        for ev in yaml.safe_load(path.read_text()) or []:
+            errs = [f"{list(e.absolute_path)}: {e.message}" for e in validator.iter_errors(ev)]
+            self.assertEqual(errs, [], f"event does not fit the schema: {ev}")
 
-    def rec(self, task, fix=0, first="pass", findings=0, worst="none", *extra, policy=POLICY):
+    def tmpdir(self, name):
+        d = Path(self._dir.name) / name
+        d.mkdir()
+        return d
+
+    def sc(self, *args, policy=POLICY, cwd=None):
+        pol = ("--policy", policy) if policy else ()
+        return run("scorecard", *pol, "--state-dir", self.state, *args, cwd=cwd)
+
+    def rec(self, task, fix=0, first="pass", findings=0, worst="none", *extra, policy=POLICY, cwd=None):
         return self.sc("record", "--task", task, "--first-run", first, "--fix-rounds", str(fix),
-                       "--findings", str(findings), "--worst", worst, *extra, policy=policy)
+                       "--findings", str(findings), "--worst", worst, *extra, policy=policy, cwd=cwd)
+
+    def run_rec(self, task, *extra, stages="start,implement,verify", config=DEFAULT, policy=POLICY, cwd=None):
+        cfg = ("--config", config) if config else ()
+        st = ("--stages", stages) if stages else ()
+        return self.sc("record", "--task", task, *cfg, *st, *extra, policy=policy, cwd=cwd)
+
+    def last_record(self):
+        return [e for e in self.log() if e["kind"] == "record"][-1]
 
     def status(self, policy=POLICY):
         code, out, _ = self.sc("status", "--json", policy=policy)
@@ -274,3 +313,530 @@ class StartStep(Card):
     def test_start_step_must_fit_the_policy(self):
         self.assertEqual(self.sc("status", policy=self.policy(start_step=9))[0], 2)
         self.assertEqual(self.sc("status", policy=self.policy(min_step=2, start_step=0))[0], 2)
+
+
+def load_factory():
+    loader = SourceFileLoader("factory_cli", str(FACTORY))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("factory_cli", loader))
+    loader.exec_module(module)
+    return module
+
+
+class V040Log(Card):
+    """A log written by v0.4.0 reads and counts as it did then."""
+
+    def test_status_equals_what_v040_printed(self):
+        shutil.copytree(V040, self.state)
+        code, out, _ = self.sc("status", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, (V040 / "status.json").read_text())
+
+    def test_every_v040_event_fits_the_schema(self):
+        validator = log_validator()
+        events = yaml.safe_load((V040 / "ramp-log.yml").read_text())
+        self.assertEqual({e["kind"] for e in events}, {"step", "record", "amend"})
+        for ev in events:
+            self.assertEqual(list(validator.iter_errors(ev)), [], ev)
+
+
+class LogSchema(unittest.TestCase):
+    def test_schema_is_a_valid_draft_2020_12_schema(self):
+        Draft202012Validator.check_schema(json.loads(LOG_SCHEMA.read_text()))
+
+    def test_append_refuses_an_event_that_does_not_fit(self):
+        factory = load_factory()
+        with tempfile.TemporaryDirectory() as d:
+            ramp = factory.Ramp(Path(d))
+            with self.assertRaises(factory.FactoryError) as cm:
+                ramp.append({"kind": "record", "task": "t1"})  # the v0.4.0 keys are required
+            self.assertIn("'first_run_pass' is a required property", str(cm.exception))
+            with self.assertRaises(factory.FactoryError) as cm:
+                ramp.append({"kind": "record", "task": "t1", "first_run_pass": True, "findings": 0,
+                             "worst": "none", "fix_rounds": 0, "overridden": False, "status": "done"})
+            self.assertIn("$.status", str(cm.exception))
+            self.assertNotIn("not valid under any", str(cm.exception))
+            self.assertFalse(ramp.log_path.exists())
+
+    def test_improvement_events_fit(self):
+        validator = log_validator()
+        events = [
+            {"seq": 31, "ts": "2026-12-07T00:00:00+00:00", "kind": "improvement", "project": "example",
+             "stage": "verify", "finding": "stage/verify:fail_rate", "edit": "text",
+             "hypothesis": {"metric": "stage/verify:fail_rate", "direction": "down", "target": 0.2, "min_runs": 10},
+             "base_sha256": "a" * 64, "factory_version": "0.4.3", "by": "name"},
+            {"seq": 34, "ts": "2026-12-07T00:00:00+00:00", "kind": "improvement-mark", "target": 31,
+             "state": "applied", "applied_sha256": "b" * 64, "by": "name"},
+            {"seq": 59, "ts": "2026-12-07T00:00:00+00:00", "kind": "improvement-mark", "target": 31,
+             "state": "reverted", "by": "name",
+             "verdict": {"verdict": "not confirmed", "baseline": {"k": 9, "n": 20}, "after": {"k": 2, "n": 11}}},
+        ]
+        for ev in events:
+            self.assertEqual(list(validator.iter_errors(ev)), [], ev)
+
+
+class Stamps(Card):
+    def test_task_record_is_stamped(self):
+        code, out, _ = self.rec("t1", 0, "pass", 0, "none", "--config", DEFAULT)
+        self.assertEqual(code, 0)
+        rec = self.last_record()
+        self.assertEqual(rec["status"], "completed")
+        self.assertEqual(rec["project"], "example")
+        self.assertEqual(rec["factory_sha256"], hashlib.sha256(DEFAULT.read_bytes()).hexdigest())
+        self.assertEqual(rec["factory_version"], PLUGIN_VERSION)
+        self.assertIn(f"factory.yml: {DEFAULT} {rec['factory_sha256'][:12]}", out)
+
+    def test_task_record_finds_the_config_in_the_current_directory(self):
+        cwd = self.tmpdir("proj")
+        shutil.copy(DEFAULT, cwd / "factory.yml")
+        self.assertEqual(self.rec("t1", cwd=cwd)[0], 0)
+        self.assertEqual(self.last_record()["project"], "example")
+
+    def test_task_record_with_no_config_in_reach_is_not_stamped(self):
+        code, _, err = self.rec("t1", cwd=self.tmpdir("empty"))
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        rec = self.last_record()
+        self.assertNotIn("project", rec)
+        self.assertNotIn("factory_sha256", rec)
+        self.assertEqual((rec["status"], rec["factory_version"]), ("completed", PLUGIN_VERSION))
+
+    def test_task_record_beside_a_config_that_does_not_validate_warns_and_is_written(self):
+        for i, name in enumerate(("bad-yaml.yml", "bad-version.yml", "bad-schema.yml", "bad-semantic.yml")):
+            cwd = self.tmpdir(f"bad{i}")
+            shutil.copy(FIXTURES / name, cwd / "factory.yml")
+            code, _, err = self.rec(f"t{i}", cwd=cwd)
+            self.assertEqual(code, 0, name)
+            self.assertIn(str(cwd / "factory.yml"), err, name)
+            self.assertNotIn("project", self.last_record(), name)
+            self.assertNotIn("factory_sha256", self.last_record(), name)
+        code, _, err = self.rec("t-explicit", 0, "pass", 0, "none", "--config", FIXTURES / "bad-schema.yml")
+        self.assertEqual(code, 0)
+        self.assertIn("bad-schema.yml", err)
+
+    def test_an_explicit_config_that_cannot_be_read_exits_2(self):
+        code, _, err = self.rec("t1", 0, "pass", 0, "none", "--config", Path(self._dir.name) / "nope.yml")
+        self.assertEqual(code, 2)
+        self.assertIn("nope.yml", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a mode-000 file")
+    def test_an_explicit_config_that_exists_but_cannot_be_read_exits_2(self):
+        cfg = self.tmpdir("locked") / "factory.yml"
+        shutil.copyfile(DEFAULT, cfg)
+        cfg.chmod(0)
+        self.addCleanup(cfg.chmod, 0o644)
+        code, _, err = self.rec("t1", 0, "pass", 0, "none", "--config", cfg)
+        self.assertEqual(code, 2, err)
+        self.assertIn("factory.yml", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_a_second_config_changes_the_hash_and_stdout_names_the_file(self):
+        other = self.tmpdir("other") / "factory.yml"
+        other.write_bytes(DEFAULT.read_bytes() + b"# edited\n")
+        self.rec("t1", 0, "pass", 0, "none", "--config", DEFAULT)
+        first = self.last_record()["factory_sha256"]
+        code, out, _ = self.rec("t2", 0, "pass", 0, "none", "--config", other.parent)  # a directory works too
+        self.assertEqual(code, 0)
+        second = self.last_record()["factory_sha256"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(second, hashlib.sha256(other.read_bytes()).hexdigest())
+        self.assertIn(f"factory.yml: {other} {second[:12]}", out)
+
+    def test_an_empty_task_id_is_refused_and_starts_no_log(self):
+        for code, _, err in (self.rec(""), self.run_rec("", *ALL_ROLES)):
+            self.assertEqual(code, 2, err)
+            self.assertIn("--task", err)
+            self.assertFalse((self.state / "ramp-log.yml").exists())
+            self.assertFalse((self.state / "ramp-step.yml").exists())
+
+    def test_a_run_record_and_a_task_record_cannot_share_an_id(self):
+        self.assertEqual(self.run_rec("r1", *ALL_ROLES)[0], 0)
+        code, _, err = self.rec("r1")
+        self.assertEqual(code, 2)
+        self.assertIn("already recorded", err)
+        self.rec("t1")
+        code, _, err = self.run_rec("t1", *ALL_ROLES)
+        self.assertEqual(code, 2)
+        self.assertIn("already recorded", err)
+
+
+class RunRecords(Card):
+    def test_a_run_record_stores_its_fields(self):
+        code, _, _ = self.run_rec(
+            "r1", "--skipped", "review", "--gate", "spec-approval=rejected", "--gate", "spec-approval=approved",
+            "--loop", "verify=2", "--strike", "verify=1", "--wake", "implement=1", "--spec-changed", *ALL_ROLES,
+            stages="start,spec,implement,verify,open-pr,land")
+        self.assertEqual(code, 0)
+        rec = self.last_record()
+        self.assertEqual(rec["stages"], ["start", "spec", "implement", "verify", "open-pr", "land"])
+        self.assertEqual(rec["stage_reached"], "land")
+        self.assertEqual(rec["skipped"], ["review"])
+        self.assertEqual(rec["gates"], {"spec-approval": ["rejected", "approved"]})
+        self.assertEqual(rec["loops"], {"verify": 2})
+        self.assertEqual(rec["strikes"], {"verify": 1})
+        self.assertEqual(rec["wake_ups"], {"implement": 1})
+        self.assertIs(rec["spec_changed"], True)
+        self.assertEqual(rec["models"], {"orchestrator": "model-o", "spec.writer": "model-s",
+                                         "implementer.first": "model-i", "reviewer.routine": "model-r"})
+        self.assertEqual((rec["project"], rec["status"], rec["factory_version"]), ("example", "completed", PLUGIN_VERSION))
+        self.assertEqual(rec["factory_sha256"], hashlib.sha256(DEFAULT.read_bytes()).hexdigest())
+        self.assertNotIn("role", rec)
+        self.assertNotIn("model", rec)
+
+    def test_a_run_record_derives_fix_rounds_and_first_run_pass(self):
+        self.run_rec("r1", "--loop", "verify=2", "--loop", "implement=1", *ALL_ROLES)
+        rec = self.last_record()
+        self.assertEqual((rec["fix_rounds"], rec["first_run_pass"]), (3, False))
+        self.run_rec("r2", *ALL_ROLES)
+        rec = self.last_record()
+        self.assertEqual((rec["fix_rounds"], rec["first_run_pass"], rec["spec_changed"]), (0, True, False))
+        self.run_rec("r3", "--status", "failed", *ALL_ROLES)
+        self.assertEqual((self.last_record()["fix_rounds"], self.last_record()["first_run_pass"]), (0, False))
+
+    def assert_refused(self, *args, cwd=None, msg=None):
+        code, _, err = self.sc("record", "--task", "x", *args, cwd=cwd)
+        self.assertEqual(code, 2, f"{args}: {err}")
+        if msg:
+            self.assertIn(msg, err, args)
+        self.assertFalse((self.state / "ramp-log.yml").exists(), f"{args} wrote to the log")
+
+    def test_usage_errors_exit_2_and_write_nothing(self):
+        task = ("--first-run", "pass", "--fix-rounds", "0")
+        run_ = ("--config", DEFAULT, "--stages", "start,implement,verify")
+        for extra in (("--first-run", "pass"), ("--fix-rounds", "0"), ("--role", "implementer.first"), ("--model", "m")):
+            self.assert_refused(*run_, *extra)
+        for extra in (("--skipped", "review"), ("--spec-changed",), ("--gate", "spec-approval=approved"),
+                      ("--loop", "verify=1"), ("--strike", "verify=1"), ("--wake", "verify=1"),
+                      ("--role-model", "orchestrator=m"), ("--stage-lines", POLICY)):
+            self.assert_refused(*task, *extra)
+        self.assert_refused("--config", DEFAULT)  # neither --stages nor --first-run
+        self.assert_refused("--first-run", "pass")  # --fix-rounds missing
+        self.assert_refused("--fix-rounds", "0")  # --first-run missing
+        self.assert_refused("--config", DEFAULT, "--stages", "start,nope", msg="nope")
+        self.assert_refused("--config", DEFAULT, "--stages", "start,start")
+        self.assert_refused("--config", DEFAULT, "--stages", "")
+        self.assert_refused(*run_, "--gate", "nope=approved", msg="nope")
+        self.assert_refused(*run_, "--role-model", "nope=m", msg="nope")
+        self.assert_refused(*run_, "--role-model", "human=m", msg="human")
+        self.assert_refused(*run_, "--skipped", "nope", msg="nope")
+        self.assert_refused(*run_, "--loop", "review=1", msg="review")
+        self.assert_refused(*run_, "--strike", "review=1", msg="review")
+        self.assert_refused(*run_, "--wake", "review=1", msg="review")
+        self.assert_refused("--config", DEFAULT, "--stages", "start,review", "--skipped", "review", msg="review")
+        self.assert_refused("--stages", "start", cwd=self.tmpdir("empty"))
+        self.assert_refused("--stages", "start", "--config", FIXTURES / "bad-schema.yml")
+        self.assert_refused("--stages", "start", "--config", FIXTURES / "bad-semantic.yml")
+        self.assert_refused("--stages", "start", "--config", FIXTURES / "bad-version.yml")
+        for bad in (("--loop", "verify"), ("--loop", "verify=x"), ("--loop", "verify=0"), ("--loop", "=1"),
+                    ("--gate", "spec-approval=maybe"), ("--gate", "spec-approval"), ("--role-model", "orchestrator"),
+                    ("--role-model", "orchestrator="), ("--loop", "verify=1", "--loop", "verify=2")):
+            self.assert_refused(*run_, *bad)
+        self.assert_refused(*task, "--status", "done")
+
+    def test_a_role_with_no_model_is_named_in_a_warning_and_the_record_is_written(self):
+        code, _, err = self.run_rec("r1", "--role-model", "orchestrator=model-o", stages="start,implement,verify")
+        self.assertEqual(code, 0)
+        self.assertIn("implementer.first", err)
+        self.assertNotIn("orchestrator", err)
+        self.assertEqual(self.last_record()["models"], {"orchestrator": "model-o"})
+        code, _, err = self.run_rec("r2", *ALL_ROLES)
+        self.assertEqual(err, "")
+        code, _, err = self.run_rec("r1", "--role-model", "orchestrator=model-o")  # r1 is taken
+        self.assertEqual(code, 2)
+        self.assertNotIn("implementer.first", err)
+
+    def test_failed_and_aborted_record_on_both_shapes(self):
+        for i, status in enumerate(("failed", "aborted")):
+            self.assertEqual(self.rec(f"t{i}", 0, "pass", 0, "none", "--status", status)[0], 0)
+            self.assertEqual(self.last_record()["status"], status)
+            self.assertEqual(self.run_rec(f"r{i}", "--status", status, *ALL_ROLES)[0], 0)
+            self.assertEqual(self.last_record()["status"], status)
+
+
+class RampFilter(Card):
+    def counters(self):
+        s = self.status()
+        return s["step"], s["records"], s["clean_streak"], s["bad_streak"]
+
+    def test_run_records_leave_the_counters_alone_and_never_demote(self):
+        self.rec("t1")
+        self.rec("t2")
+        self.assertEqual(self.sc("promote", "--approved-by", "x")[0], 0)
+        self.rec("t3", fix=1)  # one bad record of the two the policy demotes on
+        before = self.counters()
+        self.assertEqual(before, (1, 1, 0, 1))
+        for i in range(3):
+            code, out, _ = self.run_rec(f"r{i}", "--loop", "verify=2", "--status", "failed", *ALL_ROLES)
+            self.assertEqual(code, 0)
+            self.assertNotIn("->", out)
+        self.assertEqual(self.counters(), before)
+
+    def test_a_failed_task_record_breaks_the_clean_streak(self):
+        self.rec("t1")
+        self.rec("t2")
+        self.assertEqual(self.counters(), (0, 2, 2, 0))
+        self.rec("t3", 0, "pass", 0, "none", "--status", "failed")
+        self.assertEqual(self.counters(), (0, 3, 0, 0))
+
+    def test_an_aborted_task_record_changes_no_counter(self):
+        self.rec("t1")
+        before = self.counters()
+        code, _, err = self.rec("t2", 2, "fail", 0, "none", "--status", "aborted")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.last_record()["task"], self.last_record()["status"]), ("t2", "aborted"))
+        self.assertEqual(self.counters(), before)
+
+    def test_a_failed_task_record_is_bad_only_by_fix_rounds(self):
+        self.rec("t1", 0, "pass", 0, "none", "--status", "failed")
+        self.assertEqual(self.counters(), (0, 1, 0, 0))
+        self.rec("t2", 1, "fail", 0, "none", "--status", "failed")
+        self.assertEqual(self.counters(), (0, 2, 0, 1))
+
+
+class AmendRuns(Card):
+    def setUp(self):
+        super().setUp()
+        self.run_rec("r1", "--loop", "review=1", "--gate", "spec-approval=approved", "--wake", "implement=1",
+                     *ALL_ROLES, stages="start,spec,implement,verify,review")
+        self.seq = self.last_record()["seq"]
+
+    def amend(self, *sets, seq=None):
+        args = [x for s in sets for x in ("--set", s)]
+        return self.sc("amend", str(seq or self.seq), *args, "--reason", "r")
+
+    def last_set(self):
+        return self.log()[-1]["set"]
+
+    def test_loops_rewrites_fix_rounds_and_first_run_pass(self):
+        self.assertEqual(self.amend("loops.verify=2")[0], 0)
+        self.assertEqual(self.last_set(), {"loops": {"review": 1, "verify": 2}, "fix_rounds": 3, "first_run_pass": False})
+        self.assertEqual(self.amend("loops.verify=0", "loops.review=0")[0], 0)
+        self.assertEqual(self.last_set(), {"loops": {}, "fix_rounds": 0, "first_run_pass": True})
+
+    def test_a_later_amend_builds_on_the_earlier_one(self):
+        self.amend("loops.verify=1")
+        self.amend("loops.implement=2")
+        self.assertEqual(self.last_set()["loops"], {"review": 1, "verify": 1, "implement": 2})
+        self.assertEqual(self.last_set()["fix_rounds"], 4)
+
+    def test_zero_removes_a_count(self):
+        self.assertEqual(self.amend("wake_ups.implement=0")[0], 0)
+        self.assertEqual(self.last_set(), {"wake_ups": {}})
+
+    def test_status_gates_and_models_apply(self):
+        self.assertEqual(self.amend("status=failed")[0], 0)
+        self.assertEqual(self.last_set(), {"status": "failed", "fix_rounds": 1, "first_run_pass": False})
+        self.assertEqual(self.amend("gates.spec-approval=rejected,approved")[0], 0)
+        self.assertEqual(self.last_set(), {"gates": {"spec-approval": ["rejected", "approved"]}})
+        self.assertEqual(self.amend("models.orchestrator=model-x")[0], 0)
+        self.assertEqual(self.last_set()["models"]["orchestrator"], "model-x")
+        self.assertEqual(self.last_set()["models"]["implementer.first"], "model-i")
+
+    def test_stages_skipped_and_spec_changed_apply(self):
+        self.assertEqual(self.amend("stages=start,spec,implement,verify,review,open-pr")[0], 0)
+        self.assertEqual(self.last_set(), {"stages": ["start", "spec", "implement", "verify", "review", "open-pr"],
+                                           "stage_reached": "open-pr"})
+        self.assertEqual(self.amend("skipped=land", "spec_changed=true")[0], 0)
+        self.assertEqual(self.last_set(), {"skipped": ["land"], "spec_changed": True})
+
+    def test_refusals(self):
+        for s in ("project=x", "factory_sha256=" + "0" * 64, "factory_version=9.9.9", "stage_reached=start",
+                  "fix_rounds=1", "first_run_pass=true", "role=implementer.first", "model=m",
+                  "loops.land=1", "strikes.land=1", "wake_ups.land=1", "loops.verify=-1", "loops.verify=x",
+                  "skipped=implement", "stages=start,spec,implement", "stages=", "stages=start,start",
+                  "status=done", "gates.spec-approval=maybe", "gates.spec-approval=", "models.orchestrator=",
+                  "spec_changed=yes", "loops=1", "models.human=x"):
+            code, _, err = self.amend(s)
+            self.assertEqual(code, 2, f"{s}: {err}")
+        self.rec("t1")
+        task_seq = self.last_record()["seq"]
+        for s in ("stages=start", "skipped=review", "spec_changed=true", "loops.verify=1",
+                  "gates.spec-approval=approved", "models.orchestrator=m", "project=x", "model=", "role="):
+            code, _, err = self.amend(s, seq=task_seq)
+            self.assertEqual(code, 2, f"{s}: {err}")
+
+    def test_task_record_takes_status_role_and_model(self):
+        self.rec("t1")
+        seq = self.last_record()["seq"]
+        self.assertEqual(self.status()["clean_streak"], 1)
+        self.assertEqual(self.amend("status=failed", "role=implementer.first", "model=m", seq=seq)[0], 0)
+        self.assertEqual(self.last_set(), {"status": "failed", "role": "implementer.first", "model": "m"})
+        self.assertEqual(self.status()["clean_streak"], 0)
+        self.assertEqual(self.amend("fix_rounds=2", "first_run_pass=false", seq=seq)[0], 0)  # as in v0.4.0
+        self.assertEqual(self.last_set(), {"fix_rounds": 2, "first_run_pass": False})
+
+
+class RecordHelp(unittest.TestCase):
+    def test_spec_changed_help_matches_the_field(self):
+        code, out, _ = run("scorecard", "record", "--help")
+        self.assertEqual(code, 0)
+        self.assertIn("edited after implementation started", " ".join(out.split()))
+
+
+class TaskRole(Card):
+    def test_role_is_stored_on_a_task_record(self):
+        self.assertEqual(self.rec("t1", 0, "pass", 0, "none", "--role", "implementer.first", "--model", "m")[0], 0)
+        self.assertEqual((self.last_record()["role"], self.last_record()["model"]), ("implementer.first", "m"))
+
+
+class StageLines(Card):
+    def lines(self, text):
+        p = Path(self._dir.name) / "lines.txt"
+        p.write_text(text)
+        return p
+
+    def from_lines(self, text, *extra, task="r1"):
+        return self.run_rec(task, "--stage-lines", self.lines(text), *ALL_ROLES, *extra, stages=None)
+
+    def test_reads_what_plan_prints(self):
+        code, out, _ = run("plan", "--config", DEFAULT, "--ask", "change",
+                           "--fact", "behavior_change=true", "--fact", "copy_flag_or_config_only=true")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.from_lines(out)[0], 0)
+        rec = self.last_record()
+        self.assertEqual(rec["stages"], ["start", "implement", "verify", "open-pr", "land"])
+        self.assertEqual(rec["skipped"], ["review"])
+        self.assertEqual(rec["stage_reached"], "land")
+
+    def test_reads_lines_copied_into_a_report(self):
+        text = ("Goal: something\n"
+                "- stage: start → spec\n"
+                "- `stage: spec → implement`\n"
+                "stage: implement -> verify [review skipped: copy, flag or config only]\n"
+                "stage: verify → implement\n"
+                "stage: implement → verify\n"
+                "stage: verify → open PR\n"
+                "Done: it works\n")
+        self.assertEqual(self.from_lines(text, "--loop", "verify=1")[0], 0)
+        rec = self.last_record()
+        self.assertEqual(rec["stages"], ["start", "spec", "implement", "verify", "open-pr"])
+        self.assertEqual(rec["skipped"], ["review"])
+        self.assertEqual(rec["loops"], {"verify": 1})
+
+    def test_reads_the_closing_form_and_several_skips(self):
+        text = "stage: start → implement\nstage: implement (verify skipped: a, b; review skipped: c)\n"
+        self.assertEqual(self.from_lines(text)[0], 0)
+        rec = self.last_record()
+        self.assertEqual(rec["stages"], ["start", "implement"])
+        self.assertEqual(rec["skipped"], ["verify", "review"])
+
+    def test_refusals(self):
+        for text in ("stage: start → nowhere\n", "no stage lines here\n",
+                     "stage: start → review\nstage: review → land (review skipped: x)\n",
+                     "stage: start → spec → implement [verify skipped: no code] → review\n",
+                     "stage: start → implement (verify skipped: no code\n"):
+            code, _, err = self.from_lines(text)
+            self.assertEqual(code, 2, f"{text!r}: {err}")
+        code, _, _ = self.run_rec("r1", "--stage-lines", Path(self._dir.name) / "missing.txt", *ALL_ROLES, stages=None)
+        self.assertEqual(code, 2)
+        p = self.lines("stage: start → implement\n")
+        self.assertEqual(self.run_rec("r1", "--stage-lines", p, *ALL_ROLES)[0], 2)  # with --stages
+        self.assertEqual(self.run_rec("r1", "--stage-lines", p, "--skipped", "review", *ALL_ROLES, stages=None)[0], 2)
+        for extra in (("--first-run", "pass", "--fix-rounds", "0"), ("--role", "orchestrator")):
+            self.assertEqual(self.run_rec("r1", "--stage-lines", p, *extra, stages=None)[0], 2)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_a_note_that_names_no_skipped_stage_is_refused(self):
+        for text in ("stage: implement → verify [copy_flag_or_config_only]\n",
+                     "stage: start → implement (skip: docs only)\n"):
+            code, _, err = self.from_lines(text)
+            self.assertEqual(code, 2, f"{text!r}: {err}")
+            self.assertIn("<stage> skipped: <reason>", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+
+class ReviewFindings(Card):
+    """`review_findings`: one {pass, category, severity, count} entry per category and severity
+    in each review pass, so a record that went through two passes keeps them apart."""
+
+    def test_a_run_record_stores_its_review_findings_in_the_order_given(self):
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:major:2",
+                                    "--review-finding", "1:test-coverage:minor:1",
+                                    "--review-finding", "2:correctness:nit:1", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.last_record()["review_findings"], [
+            {"pass": 1, "category": "correctness", "severity": "major", "count": 2},
+            {"pass": 1, "category": "test-coverage", "severity": "minor", "count": 1},
+            {"pass": 2, "category": "correctness", "severity": "nit", "count": 1},
+        ])
+
+    def test_a_record_without_review_findings_has_no_key_and_the_ramp_is_unchanged(self):
+        self.run_rec("r1", *ALL_ROLES)
+        self.assertNotIn("review_findings", self.last_record())
+        before = self.status()
+        self.run_rec("r2", "--review-finding", "1:correctness:blocker:3", *ALL_ROLES)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"], rec["fix_rounds"], rec["first_run_pass"]), (0, "none", 0, True))
+        self.assertEqual(self.status(), before)
+
+    def test_a_task_record_refuses_review_findings(self):
+        code, _, err = self.rec("t1", 0, "pass", 0, "none", "--review-finding", "1:correctness:major:1")
+        self.assertEqual(code, 2)
+        self.assertIn("--review-finding", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_bad_review_findings_exit_2_and_write_nothing(self):
+        bad = ("1:correctness:major", "1:correctness:major:1:x", "x:correctness:major:1", "0:correctness:major:1",
+               "1::major:1", "1:Correctness:major:1", "1:test coverage:major:1", "1:-lead:major:1",
+               "1:correctness:none:1", "1:correctness:high:1", "1:correctness:major:0", "1:correctness:major:-1",
+               "1:correctness:major:1.5", "1:correctness:major:true", "1:correctness:major:", "correctness",
+               "")
+        for item in bad:
+            code, _, err = self.run_rec("r1", "--review-finding", item, *ALL_ROLES)
+            self.assertEqual(code, 2, f"{item!r}: {err}")
+            self.assertIn("--review-finding", err)
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:major:1",
+                                    "--review-finding", "1:correctness:major:2", *ALL_ROLES)
+        self.assertEqual(code, 2)
+        self.assertIn("given twice", err)
+        self.assertFalse((self.state / "ramp-log.yml").exists())
+
+    def test_the_same_category_may_repeat_across_passes_and_severities(self):
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:major:1",
+                                    "--review-finding", "1:correctness:nit:1",
+                                    "--review-finding", "2:correctness:major:1", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+
+    def test_amend_replaces_the_whole_list_and_an_empty_value_clears_it(self):
+        self.run_rec("r1", "--review-finding", "1:correctness:major:2", *ALL_ROLES)
+        seq = self.last_record()["seq"]
+        code, _, err = self.sc("amend", str(seq), "--set", "review_findings=1:correctness:major:1,2:simplification:nit:3",
+                               "--reason", "r")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.log()[-1]["set"], {"review_findings": [
+            {"pass": 1, "category": "correctness", "severity": "major", "count": 1},
+            {"pass": 2, "category": "simplification", "severity": "nit", "count": 3}]})
+        code, _, err = self.sc("amend", str(seq), "--set", "review_findings=", "--reason", "r")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.log()[-1]["set"], {"review_findings": []})
+
+    def test_amend_refuses_a_bad_list_and_a_task_record(self):
+        self.run_rec("r1", *ALL_ROLES)
+        seq = self.last_record()["seq"]
+        for bad in ("1:correctness:major", "1:correctness:major:0", "1:correctness:high:1",
+                    "1:correctness:major:1,1:correctness:major:1"):
+            code, _, err = self.sc("amend", str(seq), "--set", f"review_findings={bad}", "--reason", "r")
+            self.assertEqual(code, 2, f"{bad}: {err}")
+        self.rec("t1")
+        code, _, err = self.sc("amend", str(self.last_record()["seq"]), "--set", "review_findings=1:correctness:major:1",
+                               "--reason", "r")
+        self.assertEqual(code, 2)
+        self.assertIn("run record", err)
+
+    def test_the_schema_checks_the_shape(self):
+        schema = json.loads((REPO / "schema" / "ramp-log.v1.schema.json").read_text())
+        record = schema["$defs"]["record"]["properties"]["review_findings"]
+        good = [{"pass": 1, "category": "correctness", "severity": "major", "count": 2}]
+        validator = Draft202012Validator({**schema["$defs"]["reviewFindings"], "$defs": schema["$defs"]})
+        self.assertEqual(record, {"$ref": "#/$defs/reviewFindings"})
+        self.assertEqual(list(validator.iter_errors(good)), [])
+        for entry in ({**good[0], "count": 0}, {**good[0], "count": 1.5}, {**good[0], "count": True},
+                      {**good[0], "pass": 0}, {**good[0], "severity": "none"}, {**good[0], "category": ""},
+                      {**good[0], "category": "Not A Slug"}, {**good[0], "extra": 1}, {"pass": 1}):
+            self.assertTrue(list(validator.iter_errors([entry])), entry)
+        self.assertIn("reviewFindings", schema["$defs"]["amend"]["properties"]["set"]["properties"]["review_findings"]["$ref"])
+
+    def test_an_old_log_without_the_field_still_loads(self):
+        self.run_rec("r1", *ALL_ROLES)
+        code, _, err = self.sc("status", "--json")
+        self.assertEqual(code, 0, err)

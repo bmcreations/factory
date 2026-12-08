@@ -35,6 +35,29 @@ class SkillText(unittest.TestCase):
         self.assertIn("read the label back from the root and use the sha it holds for every later step", skill)
         self.assertIn("Start from the root's `definition` label", skill)
 
+    def test_final_report_records_every_run_first(self):
+        skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
+        report = skill.split("## Final report", 1)[1].split("\n## ", 1)[0]
+        record = report.index("`bin/factory scorecard record`")
+        self.assertLess(record, report.index("One report, in this order"))
+        for text in ("for every run it finishes", "`--status failed`", "`--status aborted`",
+                     "the run's own id as `--task`", "the pinned `factory.yml` as `--config`", "`--stage-lines FILE`"):
+            self.assertIn(text, report)
+        self.assertIn("<stage> skipped: <reason>", skill.split("**Stage lines**", 1)[1].split("\n", 1)[0])
+        template = (REPO / "skills" / "factory" / "references" / "stages-template.md").read_text()
+        self.assertIn("including failed and aborted ones, before it sends\nthe final report", template)
+
+    def test_the_orchestrator_records_review_finding_categories(self):
+        skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
+        report = skill.split("## Final report", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`--review-finding PASS:CATEGORY:SEVERITY:COUNT`", report)
+        self.assertIn("review pass", report)
+        gate = skill.split("**Review gate**", 1)[1].split("\n", 1)[0]
+        self.assertIn("`<category> <severity> <count>` lines", gate)
+        ref = (REPO / "skills" / "factory" / "references" / "scorecard.md").read_text()
+        self.assertIn("`review_findings`", ref)
+        self.assertIn("`--review-finding PASS:CATEGORY:SEVERITY:COUNT`", ref)
+
 
 if __name__ == "__main__":
     unittest.main()

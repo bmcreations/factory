@@ -16,6 +16,17 @@ NEVER and OWNER; slices with owned paths when the work splits three or more ways
 review before PR; a review gate run by a model from another family; human gates; a two-strike rule
 for failing workers; `stage: a → b` lines in every report; and a fixed final-report shape. The full text is in [`skills/factory/SKILL.md`](skills/factory/SKILL.md).
 
+## North star
+
+Push every decision we can into code that checks it: types, static analysis, tests (including
+differential and contract tests), runtime checks and CI gates. `factory validate`, the JSON schemas
+and `render --check` are the existing examples.
+
+What stays as agent judgment (the skill's rules, the worker briefs, review) needs an eval showing
+that it helps. `factory garden verify` is not that eval: it compares run records before and after
+an edit to `factory.yml`, so it is an observational check and cannot show the edit caused the
+change. Evals for judgment rules are scoped separately.
+
 ## Install
 
 For every project on this machine:
@@ -86,7 +97,7 @@ bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|status
 | `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. Without DOC it uses `render.doc`, resolved against the current directory. |
 | `plan` | Prints the stage lines, `loop:` lines, gates and per-platform tasks an ask would take, and can write a board task file. |
 | `migrate` | Converts a version 1 file to version 2 and prints it; `--write` replaces the file, `--check` exits 1 while it is still version 1 or does not validate. Refuses, and leaves the file alone, when the input does not validate, when the result would not validate or would hold different content, and on a layout it does not edit (a flow-style gates list or gate, a gate whose dash sits on its own line or whose first two keys are both dropped, a key from a merge key); the message names the layout. |
-| `scorecard` | Keeps an append-only log of finished tasks and derives streaks from it. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
+| `scorecard` | Keeps an append-only log of finished tasks and finished runs, and derives ramp streaks from the task records. Each event is checked against `schema/ramp-log.v1.schema.json` before it is written. The orchestrator records every run it finishes, failed and aborted ones included, before its final report. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`.
 
@@ -97,7 +108,7 @@ Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `ver
 .claude-plugin/marketplace.json   makes this repo installable as a marketplace
 skills/factory/SKILL.md           the skill
 skills/factory/references/        default factory.yml, templates, scorecard notes
-schema/                           factory.yml, roles and ramp-policy schemas
+schema/                           factory.yml, roles, ramp-policy and ramp-log schemas
 bin/factory                       the validate, render, check-doc, plan, migrate and scorecard tool
 tests/                            unittest suite with generic fixtures
 requirements.txt                  hashed pins for PyYAML and jsonschema
@@ -106,7 +117,7 @@ requirements.txt                  hashed pins for PyYAML and jsonschema
 
 ## Status
 
-Version 0.4.0. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
+Version 0.4.1. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
 per arm, 3 scenarios, with and without the skill text) found the skill changes behaviour: under
 "skip the ceremony" pressure the main session started one orchestrator and kept review in 5 of 5
 runs against 0 of 5 without the skill, and after two failed attempts it re-scoped without a third
