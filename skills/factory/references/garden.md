@@ -48,7 +48,8 @@ because `land` inherits the role of `implement`.
 
 There is one row per stage and kind, per role a stage resolves to (not `human`), per gate, and per
 stage with a `when` skip rule. Skip rules have no id, so two `when` rules on one stage share the
-`skip/<s>` row. The default file gives 38 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule.
+`skip/<s>` row. A gate row's `n` counts records that hold the gate, not asks: a run that asked the
+gate twice counts once, and counts as a rejection if any ask was rejected. The default file gives 38 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule.
 
 ## Findings
 
