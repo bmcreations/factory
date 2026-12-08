@@ -169,6 +169,20 @@ class Globs(unittest.TestCase):
             ("a[^x]b", "ayb", False),
         ])
 
+    def test_may_reach_under_a_directory(self):
+        cases = [
+            ("alpha-app/src/ui/**", "alpha-app/src/ui", True),
+            ("alpha-app/*/ui/*.swift", "alpha-app/src", True),
+            ("**/*.swift", "alpha-app/src/ui", True),
+            ("alpha-app/src/ui", "alpha-app/src/ui", False),  # the directory itself, not a file in it
+            ("beta-app/**", "alpha-app/src/ui", False),
+            ("alpha-app/src/ux/**", "alpha-app/src/ui", False),
+            ("alpha-app/**", ".", True),
+        ]
+        for glob, directory, want in cases:
+            with self.subTest(glob=glob, directory=directory):
+                self.assertIs(self.factory.glob_compile(glob).may_reach_under(directory), want)
+
     def test_matching_time_is_bounded(self):
         """Globs a regex engine backtracks on; each must finish well inside two seconds."""
         import sys
@@ -867,6 +881,38 @@ class ValidateGlobs(Tmp):
         code, _, err = run("validate", DERIVE, "--root", root, "--strict", env=env)
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
+
+    def test_parent_repo_files_inside_a_nested_repo_are_not_counted(self):
+        root = self.tree("alpha-app/src/parser/x", *(f for f in self.LIVE if f.startswith("beta-app/")))
+        git(root, "init", "-q", "-b", "main")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "c")
+        git(root / "alpha-app", "init", "-q", "-b", "main")  # its own repo, tracking nothing
+        code, _, err = run("validate", DERIVE, "--root", root)
+        self.assertEqual(code, 0, err)
+        dead = [line.split(": warning: ")[1].split(": [glob-dead]")[0] for line in err.splitlines()
+                if "[glob-dead]" in line]
+        self.assertEqual(dead, ["hotspots[0].paths.alpha[0]", "platforms.paths.alpha[0]",
+                                "facts.ui_change.derive.paths[0]"])
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads any directory")
+    def test_unreadable_directory_is_a_note(self):
+        root = self.tree(*self.LIVE)
+        ui = root / "alpha-app/src/ui"
+        ui.chmod(0)
+        self.addCleanup(ui.chmod, 0o755)
+        code, _, err = run("validate", DERIVE, "--root", root, "--strict")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("[glob-dead]", err)
+        self.assertIn(f"note: cannot read {ui}", err)
+        self.assertIn("1 glob(s) not checked", err)
+
+    def test_missing_root_is_one_note(self):
+        for root in (self.dir / "absent", self.write("plain.txt")):
+            with self.subTest(root=root.name):
+                code, _, err = run("validate", DERIVE, "--root", root)
+                notes = [line for line in err.splitlines() if ": note: " in line]
+                self.assertEqual(notes, [f"{DERIVE}: note: --root {root} is not a directory; 7 glob(s) not checked"])
 
     def test_absent_repo_is_a_note(self):
         root = self.tree(*(f for f in self.LIVE if f.startswith("alpha-app/")))

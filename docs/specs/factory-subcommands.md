@@ -971,6 +971,12 @@ From the review of the 0.4.6 build:
   `path` of a repo with `kind: secret` or `never: read`, so it is neither listed, counted nor
   matched, the same repos `validate --root` leaves out. A root repo that is itself secret or
   never read still exits 2.
+- **Roots `validate` cannot read.** A `--root` that is missing or not a directory gave one note
+  per repo saying it was not under the root. It now gives one note,
+  `--root ROOT is not a directory; N glob(s) not checked`. A directory the walk cannot list was
+  skipped without a word, so the globs inside it were reported dead. A dead glob that could match
+  a file under such a directory is now counted in `note: cannot read DIR (REASON); N glob(s) not
+  checked` instead. Neither note changes the count or the exit code.
 
 ## References
 

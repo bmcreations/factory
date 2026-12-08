@@ -1534,6 +1534,19 @@ class Glob:
                 return False
         return len(parts) in reach
 
+    def may_reach_under(self, directory: str) -> bool:
+        """Whether some file under `directory` (root-relative) could match: the
+        glob's leading segments fit the directory and segments are left over."""
+        parts = [p for p in directory.split("/") if p not in ("", ".")]
+        reach = {0}
+        for seg in self.segs:
+            if len(parts) in reach or seg is _DSTAR:
+                return True
+            reach = {p + 1 for p in reach if p < len(parts) and _segment_match(seg, parts[p])}
+            if not reach:
+                return False
+        return False
+
 
 def _strip_dot_slash(text: str) -> str:
     while text.startswith("./"):
@@ -1626,11 +1639,16 @@ def _git(argv: list[str]):
         return None
 
 
-def _walk_files(top: Path, skip: set[str]) -> list[str]:
+def _walk_files(top: Path, skip: set[str], unreadable: list[tuple[str, str]]) -> list[str]:
     """Every regular file under `top`, relative to it, not entering .git or a
-    directory in `skip` (relative paths of other repos)."""
+    directory in `skip` (relative paths of other repos). A directory the walk
+    cannot list goes in `unreadable` as (path, reason)."""
     out: list[str] = []
-    for here, dirs, names in os.walk(top):
+
+    def failed(err: OSError) -> None:
+        unreadable.append((os.fsdecode(err.filename or top), err.strerror or str(err)))
+
+    for here, dirs, names in os.walk(top, onerror=failed):
         rel = os.path.relpath(here, top)
         rel = "" if rel == "." else rel.replace(os.sep, "/") + "/"
         dirs[:] = sorted(d for d in dirs if d != ".git" and rel + d not in skip)
@@ -1641,12 +1659,12 @@ def _walk_files(top: Path, skip: set[str]) -> list[str]:
     return out
 
 
-def _tree_files(top: Path, skip: set[str]) -> list[str]:
+def _tree_files(top: Path, skip: set[str], unreadable: list[tuple[str, str]]) -> list[str]:
     """`git ls-files` when `top` is in a work tree (tracked files only), otherwise a walk."""
     proc = _git(["-C", str(top), "ls-files", "-z"])
     if proc is not None and proc.returncode == 0:
         return [os.fsdecode(n) for n in proc.stdout.split(b"\0") if n]
-    return _walk_files(top, skip)
+    return _walk_files(top, skip, unreadable)
 
 
 def _is_dir(path: Path) -> bool:
@@ -1660,6 +1678,9 @@ def glob_dead_checks(data: dict, report: Report, root: Path) -> None:
     """[glob-dead]: a glob that matches no file of the repos under the root."""
     homes = [(where, glob) for where, glob, _ in glob_homes(data)]
     if not homes:
+        return
+    if not _is_dir(root):
+        report.note(f"--root {root} is not a directory; {len(homes)} glob(s) not checked")
         return
     listed: dict[str, dict] = {}
     blocked: dict[str, tuple[dict, str]] = {}
@@ -1676,6 +1697,7 @@ def glob_dead_checks(data: dict, report: Report, root: Path) -> None:
         listed.pop(rel, None)
     every = set(listed) | set(blocked)
     files: set[str] = set()
+    unreadable: list[tuple[str, str]] = []
     for rel, r in listed.items():
         top = root if rel == "." else root / rel
         if not _is_dir(top):
@@ -1683,13 +1705,14 @@ def glob_dead_checks(data: dict, report: Report, root: Path) -> None:
             continue
         nested = {o for o in every if o != rel and _under(o, rel)}
         inner = {o if rel == "." else o[len(rel) + 1:] for o in nested}
-        for f in _tree_files(top, inner):
+        for f in _tree_files(top, inner, unreadable):
             full = f if rel == "." else f"{rel}/{f}"
             if not any(_under(full, o) for o in nested):
                 files.add(full)
     order = [repo_rel(r.get("path")) for r in data.get("repos") or [] if isinstance(r, dict)]
     owners = sorted(blocked, key=lambda rel: -len(rel.split("/")) if rel != "." else 0)
     unchecked: dict[str, int] = {}
+    unlisted = [0] * len(unreadable)
     for where, glob in homes:
         g = glob_compile(glob)
         if g is not None and any(g.match(f) for f in files):
@@ -1699,10 +1722,18 @@ def glob_dead_checks(data: dict, report: Report, root: Path) -> None:
         if owner is not None:
             unchecked[owner] = unchecked.get(owner, 0) + 1
             continue
+        hidden = [n for n, (path, _) in enumerate(unreadable)
+                  if g is not None and g.may_reach_under(os.path.relpath(path, root).replace(os.sep, "/"))]
+        if hidden:
+            unlisted[hidden[0]] += 1
+            continue
         report.warn(where, f"[glob-dead] {glob} matches no file under {root}")
     for rel in sorted(unchecked, key=order.index):
         repo, why = blocked[rel]
         report.note(f"repo {repo.get('id')} ({repo.get('path')}) {why}; {unchecked[rel]} glob(s) not checked")
+    for (path, why), count in zip(unreadable, unlisted):
+        if count:
+            report.note(f"cannot read {path} ({why}); {count} glob(s) not checked")
 
 
 def _changed_since(top: Path, ref: str) -> list[str]:
