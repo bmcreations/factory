@@ -430,6 +430,9 @@ findings:
   role_fix_rounds: 1.0              # mean per run that includes the role
   gate_never_rejects_min_asks: 15
   skip_never_fires_min_runs: 15
+review_category:                    # added after approval, see Changes after approval
+  min_runs_with: 5                  # a category in this many runs with a review stage is a finding
+  min_runs: 10                      # below this many such runs a review row prints "not enough data"
 verify:
   min_runs_floor: 10                # a proposal's min_runs cannot be lower
   min_baseline_runs: 8
@@ -537,7 +540,7 @@ AGENTS.md asks for a test per exit code a new command can return.
 
 14. No state dir: prints `no records`, exits 0, creates nothing.
 15. No policy: counts only, the `no --policy` line, exit 0.
-16. Each of the seven finding kinds fires at its threshold and not one record below it.
+16. Each of the eight finding kinds fires at its threshold and not one record below it.
 17. A row under its minimum reads `not enough data (n < MIN)` and is not a finding.
 18. `k/n` is on every row; `--json` carries the same rows.
 19. Task records and another project's records are counted in the header and in no row.
@@ -670,7 +673,8 @@ Each has a default the implementer follows unless the owner says otherwise.
   `worst` vocabulary without `none`; `count` is an integer of 1 or more. `record` takes
   `--review-finding PASS:CATEGORY:SEVERITY:COUNT`, repeatable, and refuses it without `--stages`.
   `amend --set review_findings=...` replaces the whole list. The field is not part of
-  `fix_rounds`, `first_run_pass` or the ramp counters, and `garden` has no finding kind for it.
+  `fix_rounds`, `first_run_pass` or the ramp counters; `garden` reads it for `review_category_recurs`
+  (see Changes after approval).
   Records without it stay valid.
 
 ## Changes after approval
@@ -687,7 +691,7 @@ Each has a default the implementer follows unless the owner says otherwise.
   cannot be read, exit 2 and write nothing. `verify` lists `stamp <name> differs` as a confounder.
   This covers the roster and skill-text case under Edits outside `factory.yml` when the
   orchestrator passes those files; the default stamp is still `factory.yml` only.
-- **`review_category_recurs`.** A `garden` row per review category, which replaces "garden has no
-  finding kind for it" above. `n` counts the window's runs with a `reviewer.*` stage, `k` the runs
-  naming the category; the thresholds are the required policy keys `review_category.min_runs_with`
+- **`review_category_recurs`.** A `garden` row per review category in `review_findings`. `n` counts
+  the most recent `findings.window` runs with a `reviewer.*` stage, `k` the runs among them naming
+  the category; the thresholds are the required policy keys `review_category.min_runs_with`
   and `review_category.min_runs`, with no default.
