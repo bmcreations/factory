@@ -311,11 +311,14 @@ class ReadOnly(Garden):
     def test_garden_writes_nothing(self):
         for i in range(4):
             self.rec(f"r{i}", "--loop", "verify=1")
+        (self.state / "ramp.lock").unlink()  # recording made it; garden must not make it again
         before = self.snapshot()
         config = DEFAULT.read_bytes()
-        for args, policy in (((), POLICY), (("--json",), POLICY), ((), None), (("--json",), None)):
-            self.garden(*args, policy=policy)
+        for args, policy, want in (((), POLICY, 1), (("--json",), POLICY, 1), ((), None, 0), (("--json",), None, 0)):
+            code, _, err = self.garden(*args, policy=policy)
+            self.assertEqual(code, want, err)
         self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.state / "ramp.lock").exists())
         self.assertEqual(DEFAULT.read_bytes(), config)
 
 
