@@ -927,6 +927,24 @@ Each has a default the implementer follows unless the owner says otherwise.
   decision was wrong.
 - A per-task override for a glob hit the owner judges wrong.
 
+## Changes after approval
+
+From the review of the 0.4.5 build:
+
+- **ATX headings only.** The lint reads `#` headings. A setext heading (text underlined with `===`
+  or `---`) is a text line and its underline another, so a setext title before `GOAL` is a finding.
+  Setext is not implemented.
+- **Front matter.** Rule 1 compares lines with trailing whitespace removed and also closes front
+  matter on `...`. A UTF-8 byte order mark at the start of the file is skipped.
+- **Hints.** A first H1 whose text is a label in another case (`# Goal`) gets the
+  `write GOAL` finding instead of being taken as the title. A line before `GOAL` that starts with
+  `GOAL` but is in none of the three forms (`GOAL` alone, an indented `  GOAL: a`) gets
+  `; write "## GOAL", "GOAL: text" or "GOAL  text" at the start of the line` after the finding.
+- **Output order.** Without `--json`, the spec's stdout line and findings are written before the
+  config is read, so an exit 1 or 2 from the config or a flag still shows them.
+- **Inputs.** `--files ''` counts as not given. A path whose check raises `OSError` (permission
+  denied, a name too long) is `missing`, not a traceback.
+
 ## References
 
 - The consuming project's north-star review, section "Decision, 2026-12-08: changes 1 and 2 are

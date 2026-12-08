@@ -21,16 +21,24 @@ some content. A label is written in one of three forms, and one spec may mix the
 | label line | `GOAL: one sentence` | the rest of the line and the lines below it |
 | column | `GOAL        one sentence` (two or more spaces, or a tab) | the same |
 
-Before `GOAL`, only blank lines, YAML front matter and one level-1 title may appear. Until `OWNER`,
-any other heading, or a label out of turn, is a finding. A section's content runs to the next
-label; `OWNER`'s runs to the next heading. A line inside a fenced code block is content, never a
-label. `## Goal`, `**GOAL:**`, `## Goal and scope` and `GOAL text` (one space, no colon) are not
-labels.
+Before `GOAL`, only blank lines, YAML front matter and one level-1 title may appear. Front matter
+opens with `---` on line 1 and closes with the next `---` or `...`; a UTF-8 byte order mark before
+it is skipped. Until `OWNER`, any other heading, or a label out of turn, is a finding. A section's
+content runs to the next label; `OWNER`'s runs to the next heading. A line inside a fenced code
+block is content, never a label. `## Goal`, `**GOAL:**`, `## Goal and scope` and `GOAL text` (one
+space, no colon) are not labels.
 
-Each finding is tagged `[spec-header]` and names the line:
+Only ATX headings (`#` to `######` at the start of a line) are headings. A setext heading, text
+underlined with `===` or `---`, is read as a text line and its underline as another, so
+`GOAL` over `====` is a finding and a setext title before `GOAL` is text before `GOAL`.
+
+Each finding is tagged `[spec-header]`. A finding that stops the scan names its line; `X is empty`
+and `X is missing` name the label instead:
 
 ```
 spec.md: error: [spec-header] line 3: expected GOAL, found "This spec covers"
+spec.md: error: [spec-header] line 1: expected GOAL, found "  GOAL: a"; write "## GOAL", "GOAL: text" or "GOAL  text" at the start of the line
+spec.md: error: [spec-header] line 1: found heading "Goal"; write GOAL
 spec.md: error: [spec-header] line 9: expected DONE MEANS, found NEVER
 spec.md: error: [spec-header] NEVER is empty
 ```
@@ -45,7 +53,7 @@ the gate needs before the reviewer starts:
 | `decided_by` | The check is decided from | `preflight` needs |
 |---|---|---|
 | `evidence` | a file the worker attaches: a test or build log, CI results saved to a file, a screenshot | `--input CHECK=PATH`, a file larger than 0 bytes |
-| `diff` | the list of changed files | `--files FILE`, a file that exists (it is not read) |
+| `diff` | the list of changed files | `--files FILE`, a file that exists (it is not read); `--files ''` counts as not given |
 | `reviewer` | a reviewer reading the diff against the spec | a spec whose header passes the lint |
 | absent | not declared | nothing; reported `undeclared`, a warning |
 
@@ -74,8 +82,14 @@ preflight: ok (5 checks at review, 0 warning(s))
 ```
 
 A missing input prints `missing` on its line and an `[input-missing]` finding on stderr that says
-what to pass. `--json` prints one object with `ok`, `spec`, `stage`, `checks` and `warnings`
-instead.
+what to pass. The spec's lines are written before the config is read, so a config or flag error
+after them does not hide the header findings.
+
+`--json` prints one object with `ok`, `spec`, `stage`, `checks` and `warnings` instead, and
+nothing on stderr. `ok` is true exactly when the exit is 0, so `--strict` with only warnings gives
+`"ok": false`. Each check row has `id`, `decided_by`, `status` (`ok`, `missing`, `undeclared` or
+`not-applicable`) and `input`: the path given for `evidence` and `diff`, and for `reviewer` the
+spec's path, even when the header fails and the row is `missing`.
 
 Exit codes: 0 when the header passes and no applicable check is missing (`undeclared` only
 warns); 1 on a `[spec-header]` or `[input-missing]` finding, a config that does not validate, or a
