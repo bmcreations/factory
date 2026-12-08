@@ -118,8 +118,8 @@ stage: open PR (land skipped: draft)
 Stage ids or names both work, `→` or `->`, the skip note in `(...)` or `[...]` with `; ` between
 skips, with or without a leading `- ` and backticks. Other lines are ignored. A stage seen twice is
 listed once, where it first ran; loops are not inferred from repeats, so pass `--loop` for them.
-A name that is not a stage, a note that names no `<stage> skipped: <reason>`, or a file with no
-`stage:` line exits 2.
+A name that is not a stage, a note that names no `<stage> skipped: <reason>`, text after the
+note, or a file with no `stage:` line exits 2.
 
 ## What the ramp counts
 

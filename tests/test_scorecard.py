@@ -713,7 +713,9 @@ class StageLines(Card):
 
     def test_refusals(self):
         for text in ("stage: start → nowhere\n", "no stage lines here\n",
-                     "stage: start → review\nstage: review → land (review skipped: x)\n"):
+                     "stage: start → review\nstage: review → land (review skipped: x)\n",
+                     "stage: start → spec → implement [verify skipped: no code] → review\n",
+                     "stage: start → implement (verify skipped: no code\n"):
             code, _, err = self.from_lines(text)
             self.assertEqual(code, 2, f"{text!r}: {err}")
         code, _, _ = self.run_rec("r1", "--stage-lines", Path(self._dir.name) / "missing.txt", *ALL_ROLES, stages=None)

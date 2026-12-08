@@ -42,7 +42,7 @@ Three layers keep the thread the user talks to quiet while the work runs.
   - the fetch failed, or the sha or path did not resolve: `definition: unchecked (<reason>)`; a failed fetch is never `changed`
   No outcome stops the gate or re-pins the run; it keeps reading the pinned copy to its end.
 - **Two strikes** [`limits.two_strikes`]. A worker that fails the same task `limits.two_strikes.attempts` times gets no further try. It hands back what it tried and what failed. The orchestrator re-scopes it up to `limits.two_strikes.rescopes` times (narrower brief, missing pointer, split, or next tier up). If a re-scoped task fails the same number of attempts, stop and wake the main session.
-- **Stage lines** [`stages`, `triggers`, `skip`]. Each agent reports `stage: <from> → <to>`, with the skip rule in brackets when a stage is skipped. The orchestrator copies them into its final report.
+- **Stage lines** [`stages`, `triggers`, `skip`]. Each agent reports `stage: <from> → <to>`, and when a stage is skipped, ends the line with `(<stage> skipped: <reason>)`, the reason being the skip rule; square brackets work too. The orchestrator copies them into its final report.
 - **Cheapest worker that can do it** [`stages`]. Each stage names a role; pick the model for that role from the device's roster, if it has one (see `references/roster-template.md`).
 - **Ramp log.** When a project moves build work to a new worker step by step, `bin/factory scorecard` keeps the log and the streaks (see `references/scorecard.md`). The thresholds come from the project's policy file. Beside the task records workers write, the orchestrator writes one run record per run, under the run's own id and with `--config` set to the pinned copy. Run records never move the ramp.
 

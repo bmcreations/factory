@@ -43,6 +43,7 @@ class SkillText(unittest.TestCase):
         for text in ("for every run it finishes", "`--status failed`", "`--status aborted`",
                      "the run's own id as `--task`", "the pinned `factory.yml` as `--config`", "`--stage-lines FILE`"):
             self.assertIn(text, report)
+        self.assertIn("<stage> skipped: <reason>", skill.split("**Stage lines**", 1)[1].split("\n", 1)[0])
         template = (REPO / "skills" / "factory" / "references" / "stages-template.md").read_text()
         self.assertIn("including failed and aborted ones, before it sends\nthe final report", template)
 

@@ -1596,7 +1596,11 @@ def read_stage_lines(path: Path, stages: dict[str, dict]) -> tuple[list[str], li
         body = line[len("stage:"):].strip()
         cut = re.search(r"[(\[]", body)
         if cut:
-            note, body = body[cut.start() + 1:].rstrip(")] "), body[:cut.start()].strip()
+            close = body.rfind(")" if body[cut.start()] == "(" else "]")
+            if close < cut.start() or body[close + 1:].strip():
+                raise FactoryError(f"{path}: {raw.strip()!r}: the skip note must close the line, "
+                                   "as in `stage: A → B (X skipped: reason)`")
+            note, body = body[cut.start() + 1:close], body[:cut.start()].strip()
             names = re.findall(r"(?:^|;)\s*([^;:]+?) skipped\b", note)
             if note.strip() and not names:
                 raise FactoryError(f"{path}: {raw.strip()!r}: the note names no skipped stage; "
