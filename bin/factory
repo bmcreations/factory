@@ -1784,8 +1784,15 @@ def _read_file_list(arg: str) -> list[str]:
 def changed_files(args, data: dict) -> list[str]:
     if args.files is not None:
         return _read_file_list(args.files)
-    root = _derive_root(args.root)
     repos = [r for r in data.get("repos") or [] if isinstance(r, dict)]
+    unread = [rel for r in repos if _repo_unread(r) and (rel := repo_rel(r.get("path"))) not in (None, ".")]
+    # A path under a secret or never-read repo is neither listed, counted nor matched,
+    # the way validate --root does not list those repos.
+    return [f for f in _git_changed_files(args, repos) if not any(_under(f, rel) for rel in unread)]
+
+
+def _git_changed_files(args, repos: list[dict]) -> list[str]:
+    root = _derive_root(args.root)
     if args.base is not None:
         _check_ref(args.base, "--base")
         for r in repos:

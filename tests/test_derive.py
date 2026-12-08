@@ -615,6 +615,36 @@ class ChangedFiles(Tmp):
         code, out, err = self.run_in(root, "derive", "--config", DERIVE, "--repo", "orchestrator=main")
         self.assertEqual((code, out), (0, "--fact ui_change=true\n"), err)
 
+    def test_repo_in_a_subdirectory_of_the_root_repo(self):
+        root = self.repo()
+        self.commit(root, {"README.md": "r\n"})
+        git(root, "switch", "-q", "-c", "topic")
+        self.commit(root, {UI: "x\n", BETA: "x\n"})
+        code, out, err = self.run_in(root, "derive", "--config", DERIVE, "--repo", "alpha-app=main", "--json")
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["files"], 1)  # beta-app is outside alpha-app
+        self.assertEqual(data["facts"]["ui_change"]["hits"][0]["file"], UI)
+
+    def test_git_modes_drop_paths_of_unread_repos(self):
+        def globs(d):
+            d["facts"]["ui_change"]["derive"]["paths"] += ["vault/**", "archive/**"]
+        cfg = self.config(globs)
+        root = self.repo()
+        self.commit(root, {"README.md": "r\n"})
+        git(root, "switch", "-q", "-c", "topic")
+        self.commit(root, {"vault/key.txt": "k\n", "archive/old.txt": "o\n", "README.md": "edited\n",
+                           "vaulted/a.txt": "a\n"})
+        for mode in (("--base", "main"), ("--repo", "orchestrator=main")):
+            with self.subTest(mode=mode[0]):
+                code, out, err = self.run_in(root, "derive", "--config", cfg, *mode, "--json")
+                self.assertEqual(code, 0, err)
+                data = json.loads(out)
+                self.assertEqual(data["files"], 2)  # README.md and vaulted/a.txt
+                self.assertEqual(data["args"], [])
+                self.assertNotIn("vault/", out)
+                self.assertNotIn("archive/", out)
+
     def test_unknown_or_unreadable_repo_exits_2(self):
         top = self.two_repos()
         for item, needle in (("nope=main", "nope"), ("vault=main", "secret"), ("archive=main", "never: read"),

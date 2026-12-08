@@ -83,7 +83,9 @@ is not read (`kind: secret`, `never: read`).
 `REF...HEAD` reads what the branch committed since the merge base; the working tree is not read. A
 rename counts at its old path and its new path, and a deleted file counts. `--root` defaults to the
 current directory. `--repo` is how two app repos enter one call. A repo whose `path` is `.` gets no
-prefix, and a repo with `kind: secret` or `never: read` is refused.
+prefix, and a repo with `kind: secret` or `never: read` is refused. In both git modes, a path
+under such a repo's `path` is dropped: it is not listed, counted or matched, the way
+`validate --root` does not list those repos.
 
 A caller in an app repo that builds its own list adds the prefix with git:
 

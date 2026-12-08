@@ -425,6 +425,8 @@ two git modes only.
   exits 2. A repo whose `path` is `.` gets no prefix.
 - For `--files`, a caller in an app repo adds the prefix itself:
   `git diff --name-only --no-renames -z --line-prefix=alpha-app/ main...HEAD`.
+- In both git modes, a path under the `path` of a repo with `kind: secret` or `never: read` is
+  dropped from the list.
 - An absolute path or a `..` segment in `--files` exits 2 and names the line.
 - A git command that fails exits 2 with git's message. An empty list is valid.
 
@@ -965,6 +967,10 @@ From the review of the 0.4.6 build:
   would otherwise point every `git -C DIR` at its own repo. A git command that gives no answer in
   60 seconds exits 2. A failed `git diff` prints the first line of git's message, and a root that
   is not in a work tree says so.
+- **Unread repos in a diff.** Decided: filter. `--base` and `--repo` drop a changed path under the
+  `path` of a repo with `kind: secret` or `never: read`, so it is neither listed, counted nor
+  matched, the same repos `validate --root` leaves out. A root repo that is itself secret or
+  never read still exits 2.
 
 ## References
 
