@@ -16,6 +16,17 @@ NEVER and OWNER; slices with owned paths when the work splits three or more ways
 review before PR; a review gate run by a model from another family; human gates; a two-strike rule
 for failing workers; `stage: a → b` lines in every report; and a fixed final-report shape. The full text is in [`skills/factory/SKILL.md`](skills/factory/SKILL.md).
 
+## North star
+
+Push every decision we can into code that checks it: types, static analysis, tests (including
+differential and contract tests), runtime checks and CI gates. `factory validate`, the JSON schemas
+and `render --check` are the existing examples.
+
+What stays as agent judgment (the skill's rules, the worker briefs, review) needs an eval showing
+that it helps. `factory garden verify` is not that eval: it compares run records before and after
+an edit to `factory.yml`, so it is an observational check and cannot show the edit caused the
+change. Evals for judgment rules are scoped separately.
+
 ## Install
 
 For every project on this machine:

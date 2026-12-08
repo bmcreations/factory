@@ -37,6 +37,7 @@ factory scorecard ... record --task ID [--config PATH] [--status completed|faile
     --stages A,B,C [--skipped A,B] | --stage-lines FILE
     [--spec-changed] [--gate ID=approved|rejected|overridden ...] [--loop STAGE=N ...]
     [--strike STAGE=N ...] [--wake STAGE=N ...] [--role-model ROLE=MODEL ...]
+    [--review-finding PASS:CATEGORY:SEVERITY:COUNT ...]
 factory scorecard ... amend SEQ --set FIELD=VALUE [--set ...] --reason TEXT
 factory scorecard ... status [--json]
 factory scorecard ... promote [--approved-by NAME]
@@ -97,11 +98,20 @@ Beside the five keys every record has (`first_run_pass`, `findings`, `worst`, `f
 | `strikes` | run | `--strike STAGE=N` | Two-strike hand-backs at that stage. |
 | `wake_ups` | run | `--wake STAGE=N` | Wake-ups of the main session at that stage, not counting gate asks or the final report. |
 | `spec_changed` | run | `--spec-changed` | The spec was edited after implementation started. Always written. |
+| `review_findings` | run | `--review-finding PASS:CATEGORY:SEVERITY:COUNT`, repeatable | Review findings by category: one entry per category and severity in each review pass, in the order given. Written only when a flag is given. |
 
 On a run record `fix_rounds` is the sum of `loops`, and `first_run_pass` is true when `loops` is
 empty and `status` is `completed`. Stage, gate and role ids must exist in the config (`human` is
 not a role a model fills), and keys of `loops`, `strikes` and `wake_ups` must be in `stages`;
 otherwise `record` exits 2.
+
+`review_findings` is a flat list of `{pass, category, severity, count}`; `pass` numbers the review
+passes of the run from 1, so two passes stay apart. `category` is a free-form slug of lowercase
+letters, digits, `-` and `_` (`correctness`, `test-coverage`, `simplification`). `severity` is `nit`,
+`minor`, `major` or `blocker`, the same words `--worst` takes without `none`. `count` is a whole
+number of 1 or more. A pass, category and severity given twice, or a flag that does not split into
+four parts, exits 2. It adds no counter: `findings`, `worst` and `fix_rounds` still come from their
+own flags, and the tool does not check that they agree with the list.
 
 ### Stage lines
 
@@ -137,7 +147,8 @@ a state dir once run records are in it.
 `amend` takes `first_run_pass`, `findings`, `worst`, `fix_rounds`, `overridden`, `note`, `status`,
 `role` and `model`. On a run record it also takes `stages`, `skipped`, `spec_changed`,
 `gates.<id>` (comma-separated outcomes), `loops.<stage>`, `strikes.<stage>`, `wake_ups.<stage>`
-(0 removes the key) and `models.<role>`.
+(0 removes the key), `models.<role>` and `review_findings` (comma-separated `PASS:CATEGORY:SEVERITY:COUNT`
+entries that replace the whole list; an empty value clears it).
 
 - `project`, `factory_sha256`, `factory_version` and `stage_reached` are not amendable;
   `stage_reached` follows `stages`.
