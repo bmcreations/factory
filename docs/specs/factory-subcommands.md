@@ -18,7 +18,9 @@ and raises the facts that the diff proves.
 - `factory validate --root DIR` warns on a version 2 file about a path glob that matches no file,
   and fails with `--strict`.
 - Every command in Acceptance passes. For a `factory.yml` that uses none of the new keys,
-  `validate`, `plan`, `render`, `check-doc` and `migrate` print what 0.4.4 printed, byte for byte.
+  `validate` without `--root`, `plan`, `render`, `check-doc` and `migrate` print what 0.4.4
+  printed, byte for byte. `validate --root` changes for one kind of existing file: a version 2
+  file whose `hotspots[].paths` globs match no file gains `[glob-dead]` warnings.
 
 ## NEVER
 
@@ -62,8 +64,8 @@ shape and platform keys only. The glob matcher in section 3 is new.
 ## Build order
 
 Two PRs, stacked on GitHub #7 (`feat/factory-garden-gaps`, version 0.4.4, head `c42fb3c`). The
-brief calls them PR 5 and PR 6. GitHub already has a #5 and a #6 in this stack, so this spec
-names them by version.
+request for this spec numbers them PR 5 and PR 6. GitHub already has a #5 and a #6 in this
+stack, so this spec names them by version.
 
 1. **0.4.5, branch `feat/factory-preflight`, base `feat/factory-garden-gaps`.** `decided_by` on a
    check, and `factory preflight` with the spec header lint.
@@ -269,7 +271,8 @@ object holds `ok` and `spec` only.
 | 2 | `SPEC` or the config cannot be read; unknown `--stage`; bad `--input` or `--fact`; `--header-only` beside a gate flag |
 | 3 | the config has an unsupported `version` |
 
-A version 1 config is read. Its checks cannot carry `decided_by`, so each one is `undeclared`.
+A version 1 config is read. Its checks cannot carry `decided_by`, so each applicable one is
+`undeclared`.
 
 `preflight` is not part of `validate` or `plan`. `validate` reads `factory.yml` and nothing about
 one task, and `plan` runs before the spec exists.
@@ -463,8 +466,16 @@ Stdout, one line per fact in the order `facts` declares them:
 --fact from_written_spec=false
 ```
 
-so `factory plan --ask ID $(factory derive --files changed.txt --fact ui_change=false)` works in
-a POSIX shell. Stderr says why, and stdout stays clean for the substitution:
+so the lines word-split into arguments in a POSIX shell. Capture them first: inside
+`factory plan --ask ID $(factory derive ...)` a failed `derive` leaves the substitution empty and
+`plan` runs with no facts.
+
+```sh
+facts=$(factory derive --files changed.txt --fact ui_change=false) || exit
+factory plan --ask ID $facts
+```
+
+Stderr says why each fact has its value, and stdout stays clean for the capture:
 
 ```
 derive: touches_hotspot=true: alpha-app/src/parser/lex.kt matches hotspots[0].paths.alpha[0] (alpha-app/src/parser/**)
@@ -556,12 +567,12 @@ line.
 
 ## Numbers
 
-The brief asks for every number to be named with what it yields on real data.
+Neither PR adds a policy or threshold key. Two numbers are fixed in the code:
 
 | Number | Where | What it yields |
 |---|---|---|
 | 0 bytes | an `evidence` input must be larger | a definition of "exists", not a tunable |
-| more than one platform | `derive: {from: platforms}` | the fixture and the consuming project each declare two platforms, so "more than one" and "all" pick the same diffs |
+| more than one platform | `derive: {from: platforms}` | `tests/fixtures/multi.yml` declares two platforms, as does the consuming project (see References), so "more than one" and "all" pick the same diffs |
 
 What the two PRs find on day one:
 
@@ -569,12 +580,11 @@ What the two PRs find on day one:
   one spec before this one, and it passes the lint. The default has `hotspots: []` and no
   `platforms`, so `derive` has no rule to run there.
 - **The fixtures.** `tests/fixtures/multi.yml` has two hotspots, one with `paths` (two globs).
-- **The consuming project** (see References). Its `factory.yml` has no `decided_by`, so every
-  check prints `undeclared` until the key is added. None of its hotspots has `paths`, and it has
-  no `platforms.paths` and no `derive`, so `derive` raises nothing and `[glob-dead]` reports
-  nothing. Its existing specs do not open with the header, so the lint is for specs written from
-  now on. The first non-zero result from 0.4.6 needs globs written in that project, which is work
-  outside this repo.
+- **A project that upgrades without editing its `factory.yml`.** Every applicable check prints
+  `undeclared`. `derive` raises nothing and `[glob-dead]` reports nothing until the file has
+  globs and a `derive` rule. The first non-zero result from 0.4.6 needs globs written in that
+  project, which is work outside this repo. References has the counts for the project this was
+  written for.
 
 ## What this does not do
 
@@ -718,7 +728,8 @@ Class `DecidedBy` (0.4.5):
 32. `test_v1_refuses_the_field`: a version 1 file with `decided_by` on a check exits 1 from
     `validate`.
 33. `test_v1_config_is_all_undeclared`: `preflight --config` on `tests/fixtures/v1/default.yml`
-    reports every check `undeclared` and exits 0.
+    reports every applicable check `undeclared`, the `when`-guarded one `not applicable`, and
+    exits 0.
 34. `test_x_key_on_a_check_is_ignored`: `x-decided-by: reviewer` validates and leaves the check
     `undeclared`.
 35. `test_the_default_declares_every_check`: no check in the shipped default lacks the field.
@@ -874,8 +885,8 @@ Each has a default the implementer follows unless the owner says otherwise.
 4. **Labels are capitals only.** Default: `## Goal` fails. `SKILL.md:33` writes them in capitals,
    and one spelling keeps `grep -c '^GOAL'` meaningful. The other choice accepts any case.
 5. **The column form passes.** Default: `GOAL        text` with two or more spaces is accepted,
-   because spec templates show the labels that way. The other choice requires a colon or a
-   heading.
+   because the consuming project's spec template writes the labels that way (see References).
+   The other choice requires a colon or a heading.
 6. **`preflight` takes `--files` and no `--base`.** Default: no git in 0.4.5; the same file list
    feeds `preflight` and `derive`. The other choice gives `preflight` its own git call.
 7. **An explicit `false` is raised by a glob hit.** Default: it comes out `true`, marked `raised`,
@@ -888,7 +899,7 @@ Each has a default the implementer follows unless the owner says otherwise.
    every platform in `platforms.order`; with two platforms the results are the same.
 10. **`derive.paths` is a flat list.** Default: flat. The other choice is a platform-keyed map
     like `hotspots[].paths`, which a project with no `platforms` key cannot fill.
-11. **A dead glob is a warning.** Default: warn, fail with `--strict`, as the brief asks. The
+11. **A dead glob is a warning.** Default: warn, fail with `--strict`. The
     other choice is an error like `[vector-missing]`; a glob for a directory a slice has not
     created yet would then fail every run.
 12. **Tracked files when git is there, every file when it is not.** Default: `git ls-files` in a
@@ -923,7 +934,11 @@ Each has a default the implementer follows unless the owner says otherwise.
   records that the schema already has the glob field, that derivation is a separate subcommand
   because `plan` takes facts from the caller, that a glob hit can only raise a fact, and that
   `checks[]` has no field saying how a check is decided.
-- Read from that project's `factory.yml` on 2026-12-08: no hotspot has `paths`, and
-  `platforms.order` has two entries. From the review: none of its existing spec files has a
-  `GOAL` or `DONE MEANS` line.
+- Read from that project's `factory.yml` on 2026-12-08: 6 checks, none with `decided_by`;
+  7 hotspots, none with `paths`; no `platforms.paths` and no `derive`; two entries in
+  `platforms.order`. On the day 0.4.6 lands there, `preflight` reports each applicable check
+  `undeclared`, `derive` raises nothing and `[glob-dead]` reports nothing.
+- From the review: none of that project's 73 existing spec files has a `GOAL` or `DONE MEANS`
+  line, so the header lint is for specs written from now on. Its spec template writes the four
+  labels in the column form.
 - `docs/specs/factory-garden.md`, the model for this file's layout.
