@@ -29,7 +29,7 @@ The parent flags (`--policy`, `--state-dir`, `--config`, `--json`) go before the
   applied. Task records and other projects' run records are counted in the header and nowhere else.
 - Stage-to-role and `on_fail` come from the config given here, not from the one each record was
   made with.
-- `garden` takes no lock and writes nothing. With no log it prints `no records`, exits 0, and the
+- The table (`garden` with no subcommand) takes no lock and writes nothing. With no log it prints `no records`, exits 0, and the
   state dir is still absent afterwards. With a log that holds no run record for the project it
   prints `no run records for <project> (N task, M other projects)` and exits 0; `--json` then has
   the counts and an empty `rows`.
@@ -42,7 +42,7 @@ An improvement entry on a stage changes that stage's rows, the rows of the gates
 
 | Entry | Rows |
 |---|---|
-| open (proposed or applied) | state `improvement #ID open`, with the counts still shown; the row never fires |
+| open (proposed or applied) | state `improvement #ID open`, with the counts still shown (from the cut of the entries before it); the row never fires |
 | kept | read only records after the entry's applied mark |
 | reverted | read only records after the reverted mark |
 | withdrawn | no change |
@@ -96,7 +96,8 @@ state:
 | `ok` | otherwise |
 
 Without `--policy` every record is read, each row's state is `no policy`, and the output ends with
-`no --policy: counts only, no thresholds applied`.
+`no --policy: counts only, no thresholds applied`. With or without a policy, an improvement entry
+changes the rows as the table under Commands says.
 
 ## Output
 
@@ -104,7 +105,7 @@ Without `--policy` every record is read, each row's state is `no policy`, and th
 garden: example  38 records (20 run, 18 task; 0 other projects)  factory.yml 3f2a9c01d4e7
 key                  kind           k/n     value  threshold  state
 stage/verify         fail_rate      9/20    0.45   >= 0.40    finding
-stage/review         fail_rate      3/17    0.18   >= 0.40    ok
+stage/review         fail_rate      3/17    0.18   >= 0.40    improvement #31 open
 stage/finalize-spec  fail_rate      1/6     -      >= 0.40    not enough data (n < 8)
 gate/spec-approval   never_rejects  0/10    -      15 asks    not enough data (n < 15)
 ...
@@ -220,7 +221,8 @@ two runs worse is.
 
 Confounders are listed and never change the verdict:
 
-- `model:` a role that ran on more than one model across the windows, or on none recorded (`unknown`)
+- `model:` a role that some record names a model for, and that ran on more than one across the
+  windows; a record that used the role's stage without naming its model counts as `unknown`
 - `factory.yml:` baseline records on a hash other than the base, or more than one hash after
 - `factory version:` more than one plugin version across the windows
 - `ramp:` a step event between the first and last record
