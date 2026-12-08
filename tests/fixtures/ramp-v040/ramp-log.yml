@@ -1,0 +1,9 @@
+- {"seq": 1, "ts": "2026-12-08T00:49:09+00:00", "kind": "step", "from": null, "to": 0, "reason": "init", "by": "factory"}
+- {"seq": 2, "ts": "2026-12-08T00:49:09+00:00", "kind": "record", "task": "t1", "first_run_pass": true, "findings": 0, "worst": "none", "fix_rounds": 0, "overridden": false}
+- {"seq": 3, "ts": "2026-12-08T00:49:09+00:00", "kind": "record", "task": "t2", "first_run_pass": true, "findings": 1, "worst": "nit", "fix_rounds": 0, "overridden": false, "model": "model-a"}
+- {"seq": 4, "ts": "2026-12-08T00:49:09+00:00", "kind": "record", "task": "t3", "first_run_pass": false, "findings": 2, "worst": "major", "fix_rounds": 1, "overridden": false, "model": "model-b"}
+- {"seq": 5, "ts": "2026-12-08T00:49:10+00:00", "kind": "record", "task": "t4", "first_run_pass": true, "findings": 0, "worst": "none", "fix_rounds": 0, "overridden": true}
+- {"seq": 6, "ts": "2026-12-08T00:49:10+00:00", "kind": "record", "task": "t5", "first_run_pass": true, "findings": 1, "worst": "minor", "fix_rounds": 0, "overridden": false, "note": "second reviewer"}
+- {"seq": 7, "ts": "2026-12-08T00:49:10+00:00", "kind": "record", "task": "t6", "first_run_pass": true, "findings": 0, "worst": "none", "fix_rounds": 0, "overridden": false}
+- {"seq": 8, "ts": "2026-12-08T00:49:10+00:00", "kind": "record", "task": "t7", "first_run_pass": true, "findings": 1, "worst": "nit", "fix_rounds": 0, "overridden": false}
+- {"seq": 9, "ts": "2026-12-08T00:49:10+00:00", "kind": "amend", "target": 6, "set": {"worst": "nit"}, "reason": "reviewer downgraded the finding"}
