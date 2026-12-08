@@ -1416,8 +1416,12 @@ def cmd_preflight(args) -> int:
 # --------------------------------------------------------------------------
 
 
-def _glob_class(glob: str, i: int) -> tuple[str | None, int]:
-    """The class that opens at glob[i] == '[': its regex and the index after it,
+_STAR, _ANY = ("*",), ("?",)  # tokens; a literal is ("c", ch), a class ("[", negate, ranges)
+_DSTAR = "**"
+
+
+def _glob_class(glob: str, i: int) -> tuple[tuple | None, int]:
+    """The class that opens at glob[i] == '[': its token and the index after it,
     or None when the bracket never closes, so the '[' is literal."""
     j = i + 1
     negate = j < len(glob) and glob[j] == "!"
@@ -1430,45 +1434,105 @@ def _glob_class(glob: str, i: int) -> tuple[str | None, int]:
         j += 1
     if j >= len(glob):
         return None, i + 1
-    body, members, k = glob[start:j], [], 0
+    body, ranges, k = glob[start:j], [], 0
     while k < len(body):
         if k + 2 < len(body) and body[k + 1] == "-":
-            lo, hi = body[k], body[k + 2]
-            if lo <= hi:  # a reversed range adds nothing
-                members.append(f"{re.escape(lo)}-{re.escape(hi)}")
+            if body[k] <= body[k + 2]:  # a reversed range adds nothing
+                ranges.append((body[k], body[k + 2]))
             k += 3
         else:
-            members.append(re.escape(body[k]))
+            ranges.append((body[k], body[k]))
             k += 1
-    inner = "".join(members)
-    if negate:
-        return f"[^/{inner}]", j + 1
-    # A class never matches '/', even when it lists it or a range spans it.
-    return (f"(?!/)[{inner}]" if inner else "(?!)"), j + 1
+    return ("[", negate, tuple(ranges)), j + 1
 
 
-def _glob_segment(seg: str) -> str:
+def _glob_tokens(seg: str) -> list[tuple]:
     out, i = [], 0
     while i < len(seg):
         c = seg[i]
         if c == "*":
             while i < len(seg) and seg[i] == "*":  # '**' inside a segment is '*'
                 i += 1
-            out.append("[^/]*")
+            out.append(_STAR)
             continue
         if c == "?":
-            out.append("[^/]")
+            out.append(_ANY)
         elif c == "[":
             cls, nxt = _glob_class(seg, i)
             if cls is not None:
                 out.append(cls)
                 i = nxt
                 continue
-            out.append(re.escape(c))
+            out.append(("c", c))
         else:
-            out.append(re.escape(c))
+            out.append(("c", c))
         i += 1
-    return "".join(out)
+    return out
+
+
+def _token_matches(tok: tuple, ch: str) -> bool:
+    if tok is _ANY:
+        return ch != "/"
+    if tok[0] == "c":
+        return tok[1] == ch
+    inside = any(lo <= ch <= hi for lo, hi in tok[2])
+    return ch != "/" and inside != tok[1]  # a class never matches '/'
+
+
+def _segment_match(tokens: list[tuple], text: str) -> bool:
+    """One glob segment against one path segment. Two pointers, going back only
+    to the last '*': O(len(tokens) * len(text)), with no backtracking blow-up."""
+    t = s = 0
+    star, mark = -1, 0
+    while s < len(text):
+        if t < len(tokens) and tokens[t] is _STAR:
+            star, mark = t, s
+            t += 1
+        elif t < len(tokens) and _token_matches(tokens[t], text[s]):
+            t += 1
+            s += 1
+        elif star >= 0:
+            t, mark = star + 1, mark + 1
+            s = mark
+        else:
+            return False
+    while t < len(tokens) and tokens[t] is _STAR:
+        t += 1
+    return t == len(tokens)
+
+
+class Glob:
+    """A compiled factory path glob: per segment, '**' or a token list."""
+
+    def __init__(self, segs: list):
+        self.segs = segs
+
+    def match(self, path: str) -> bool:
+        """Walks the glob a segment at a time, keeping the set of path positions
+        reached, so each '**' costs one pass over the path, not a backtrack."""
+        parts = _strip_dot_slash(path).split("/")
+        reach = [0]
+        last = len(self.segs) - 1
+        for n, seg in enumerate(self.segs):
+            if seg is _DSTAR and n == last:
+                # '.+' after the '/' before it: whatever is left, if it is not empty
+                return any(p < len(parts) - 1 or (p == len(parts) - 1 and parts[p]) for p in reach)
+            if seg is _DSTAR:
+                # zero or more non-empty segments, each followed by a '/'
+                out, seen = [], set()
+                for p in reach:
+                    while p not in seen:
+                        seen.add(p)
+                        out.append(p)
+                        if p >= len(parts) - 1 or not parts[p]:
+                            break
+                        p += 1
+                reach = sorted(out)
+            else:
+                reach = [p + 1 for p in reach if p < len(parts) and _segment_match(seg, parts[p])]
+            if not reach:
+                return False
+        return len(parts) in reach
 
 
 def _strip_dot_slash(text: str) -> str:
@@ -1477,9 +1541,9 @@ def _strip_dot_slash(text: str) -> str:
     return text
 
 
-def glob_regex(glob: str):
-    """A factory path glob as a compiled regex for re.fullmatch, or None when it
-    can match nothing (a leading '/', a '..' segment). No glob is an error."""
+def glob_compile(glob: str) -> Glob | None:
+    """A factory path glob, compiled; None when it can match nothing (a leading
+    '/', a '..' segment). No glob is an error."""
     glob = _strip_dot_slash(glob)
     if not glob or glob.startswith("/"):
         return None
@@ -1489,22 +1553,12 @@ def glob_regex(glob: str):
     if ".." in segs:
         return None
     segs = [seg for n, seg in enumerate(segs) if not (seg == "**" and n and segs[n - 1] == "**")]  # '**/**' is '**'
-    parts: list[str] = []
-    for n, seg in enumerate(segs):
-        last = n == len(segs) - 1
-        if seg == "**":
-            parts.append(".+" if last else "(?:[^/]+/)*")
-        else:
-            parts.append(_glob_segment(seg) + ("" if last else "/"))
-    try:
-        return re.compile("".join(parts), re.DOTALL)
-    except re.error:  # pragma: no cover - the translation escapes every literal
-        return None
+    return Glob([_DSTAR if seg == "**" else _glob_tokens(seg) for seg in segs])
 
 
 def glob_match(glob: str, path: str) -> bool:
-    rx = glob_regex(glob)
-    return rx is not None and rx.fullmatch(_strip_dot_slash(path)) is not None
+    g = glob_compile(glob)
+    return g is not None and g.match(path)
 
 
 def glob_homes(data: dict):
@@ -1626,8 +1680,8 @@ def glob_dead_checks(data: dict, report: Report, root: Path) -> None:
     owners = sorted(blocked, key=lambda rel: -len(rel.split("/")) if rel != "." else 0)
     unchecked: dict[str, int] = {}
     for where, glob in homes:
-        rx = glob_regex(glob)
-        if rx is not None and any(rx.fullmatch(f) for f in files):
+        g = glob_compile(glob)
+        if g is not None and any(g.match(f) for f in files):
             continue
         segs = _strip_dot_slash(glob).split("/")
         owner = next((o for o in owners if o == "." or segs[: len(o.split("/"))] == o.split("/")), None)
@@ -1748,8 +1802,8 @@ def changed_files(args, data: dict) -> list[str]:
 def _derive_hits(selected: list[tuple[str, str]], files: list[str]) -> list[dict]:
     hits = []
     for where, glob in selected:
-        rx = glob_regex(glob)
-        matched = [f for f in files if rx is not None and rx.fullmatch(f)]
+        g = glob_compile(glob)
+        matched = [f for f in files if g is not None and g.match(f)]
         if matched:
             hits.append({"where": where, "glob": glob, "file": matched[0], "files": len(matched)})
     return hits

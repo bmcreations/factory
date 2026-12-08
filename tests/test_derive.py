@@ -150,6 +150,53 @@ class Globs(unittest.TestCase):
             ("a/b.kt", "xa/b.kt", False),
         ])
 
+    def test_a_newline_is_an_ordinary_character(self):
+        self.check([
+            ("a/**", "a/b\nc", True),
+            ("a/*", "a/b\nc", True),
+            ("a/?", "a/\n", True),
+            ("a/b?c", "a/b\nc", True),
+            ("**", "\n", True),
+        ])
+
+    def test_a_class_never_matches_a_slash(self):
+        self.check([
+            ("a[--0]b", "a/b", False),  # the range '-'..'0' spans '/'
+            ("a[--0]b", "a.b", True),
+            ("a[!x]b", "a/b", False),
+            ("a[^x]b", "a^b", True),  # only '!' negates; '^' is a member
+            ("a[^x]b", "a/b", False),
+            ("a[^x]b", "ayb", False),
+        ])
+
+    def test_matching_time_is_bounded(self):
+        """Globs a regex engine backtracks on; each must finish well inside two seconds."""
+        import sys
+        cases = [
+            ("src/" + "*a" * 6 + "*b", "src/" + "a" * 254),
+            ("**/x/" * 4 + "nope", "/".join(["x"] * 500)),
+            ("**/" * 8 + "*a" * 6 + "*b", "/".join(["a" * 40] * 60)),
+        ]
+        script = (
+            "import importlib.util, sys, time\n"
+            "from importlib.machinery import SourceFileLoader\n"
+            "loader = SourceFileLoader('f', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('f', loader))\n"
+            "loader.exec_module(m)\n"
+            "t = time.monotonic(); r = m.glob_match(sys.argv[2], sys.argv[3])\n"
+            "print(r, time.monotonic() - t)\n"
+        )
+        for glob, path in cases:
+            with self.subTest(glob=glob):
+                try:
+                    proc = subprocess.run([sys.executable, "-c", script, str(FACTORY), glob, path],
+                                          capture_output=True, text=True, timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.fail(f"{glob} took more than 10s")
+                result, seconds = proc.stdout.split()
+                self.assertEqual(result, "False", proc.stderr)
+                self.assertLess(float(seconds), 2.0)
+
 
 # --------------------------------------------------------------------------
 # derive on the fixture, with --files

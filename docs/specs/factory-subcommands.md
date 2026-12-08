@@ -301,7 +301,7 @@ No glob is a syntax error. One that can match nothing is reported as dead under 
 (section 5), which keeps `validate` without `--root` unchanged for a file that already has
 `hotspots[].paths`.
 
-The matcher translates a glob to a regular expression in `bin/factory`. The standard library does
+The matcher is written by hand in `bin/factory`. The standard library does
 not cover it on Python 3.10, the lower end of the CI matrix (`.github/workflows/check.yml`). Run
 on 3.10: `fnmatch.fnmatchcase("a/b/c.kt", "a/*.kt")` is `True`, so `*` crosses `/`;
 `PurePosixPath("a/x/y/c.kt").match("a/**/c.kt")` is `False`; `PurePosixPath("x/a/b.kt")
@@ -953,6 +953,12 @@ From the review of the 0.4.6 build:
   list now exits 2 on any segment that starts with `"`, naming the line. Entries are normalised
   (`a//b` and `a/./b` are `a/b`), an entry empty after that (`./`) exits 2, a leading UTF-8 byte
   order mark is skipped, and `--files -` with stdin closed exits 2.
+- **The matcher.** The first build translated a glob to a regular expression, and Python's engine
+  backtracks: `src/*a*a*a*a*a*a*b` against a 254-character segment, or `**/x/` four times then
+  `nope` against 500 segments, ran for more than 10 seconds. A glob now matches one segment at a
+  time with two pointers, going back only to the last `*`, and keeps the set of path positions a
+  `**` can reach. Both cases finish in well under 2 seconds. The vectors, and 300,000 random
+  glob and path pairs run against the regex version, give the same answers.
 
 ## References
 
