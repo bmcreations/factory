@@ -959,6 +959,12 @@ From the review of the 0.4.6 build:
   time with two pointers, going back only to the last `*`, and keeps the set of path positions a
   `**` can reach. Both cases finish in well under 2 seconds. The vectors, and 300,000 random
   glob and path pairs run against the regex version, give the same answers.
+- **Git's environment.** `derive` and `validate --root` run git without the caller's `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_PREFIX`, `GIT_NAMESPACE`,
+  `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`. A hook or script that sets them
+  would otherwise point every `git -C DIR` at its own repo. A git command that gives no answer in
+  60 seconds exits 2. A failed `git diff` prints the first line of git's message, and a root that
+  is not in a work tree says so.
 
 ## References
 

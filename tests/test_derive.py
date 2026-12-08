@@ -646,6 +646,46 @@ class ChangedFiles(Tmp):
                 self.assertIn("factory: ", err)
                 self.assertNotIn("Traceback", err)
 
+    def other_git_dir(self) -> str:
+        """A repo elsewhere whose main and HEAD are the same commit, as a caller's GIT_DIR."""
+        other = self.repo("other")
+        self.commit(other, {"unrelated.txt": "u\n"})
+        return str(other / ".git")
+
+    def test_git_ignores_the_callers_git_dir(self):
+        top = self.two_repos()
+        env = {**os.environ, **GIT_ENV, "GIT_DIR": self.other_git_dir(), "GIT_WORK_TREE": str(self.dir / "other"),
+               "GIT_INDEX_FILE": str(self.dir / "other/.git/index")}
+        code, out, err = run("derive", "--config", DERIVE, "--root", top, "--repo", "alpha-app=main",
+                             "--repo", "beta-app=main", cwd=top, env=env)
+        self.assertEqual((code, out), (0, "--fact ui_change=true\n--fact on_both_platforms=true\n"), err)
+
+    def test_git_that_hangs_exits_2(self):
+        from unittest import mock
+        factory = load_factory()
+        fake = self.dir / "bin"
+        fake.mkdir()
+        (fake / "git").write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+        (fake / "git").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(fake)}), mock.patch.object(factory, "GIT_TIMEOUT", 0.2):
+            with self.assertRaises(factory.FactoryError) as caught:
+                factory._git(["diff"])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("0.2s", str(caught.exception))
+        self.assertGreaterEqual(factory.GIT_TIMEOUT, 60)
+
+    def test_git_errors_are_one_line(self):
+        root = self.repo()
+        self.commit(root, {"README.md": "r\n"})
+        code, out, err = self.run_in(root, "derive", "--config", DERIVE, "--base", "no-such-ref")
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        plain = self.dir / "plain"
+        plain.mkdir()
+        code, out, err = run("derive", "--config", DERIVE, "--base", "main", "--root", plain)
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertEqual(err, f"factory: derive: {plain} is not in a git work tree\n")
+
     def test_no_git_in_a_secret_root(self):
         root = self.repo()
         self.commit(root, {"README.md": "r\n"})
@@ -785,6 +825,16 @@ class ValidateGlobs(Tmp):
             git(root / name, "add", "-A")
             git(root / name, "commit", "-q", "-m", "c")
         code, _, err = run("validate", DERIVE, "--root", root, "--strict")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
+        other = self.dir / "other"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "main")
+        (other / "unrelated.txt").write_text("u\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "c")
+        env = {**os.environ, **GIT_ENV, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        code, _, err = run("validate", DERIVE, "--root", root, "--strict", env=env)
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
 

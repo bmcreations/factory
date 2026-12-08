@@ -1607,10 +1607,21 @@ def _repo_unread(repo: dict) -> str | None:
     return None
 
 
+GIT_TIMEOUT = 60  # seconds one git command may take
+# Variables that point git at one repo; a caller's would override the -C directory.
+GIT_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
 def _git(argv: list[str]):
-    """Run git with an argv list; None when git cannot be started."""
+    """Run git with an argv list, without the caller's repo variables; None
+    when git cannot be started."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_REPO_ENV}
     try:
-        return subprocess.run(["git", *argv], capture_output=True, stdin=subprocess.DEVNULL)
+        return subprocess.run(["git", *argv], capture_output=True, stdin=subprocess.DEVNULL, env=env,
+                              timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise FactoryError(f"git {' '.join(argv)}: no answer in {GIT_TIMEOUT}s; stopped") from exc
     except OSError:
         return None
 
@@ -1700,7 +1711,10 @@ def _changed_since(top: Path, ref: str) -> list[str]:
     if proc is None:
         raise FactoryError("derive: cannot run git; is it installed?")
     if proc.returncode:
-        msg = os.fsdecode(proc.stderr).strip() or f"exit {proc.returncode}"
+        text = os.fsdecode(proc.stderr)
+        if "not a git repository" in text.lower():
+            raise FactoryError(f"derive: {top} is not in a git work tree")
+        msg = next((line.strip() for line in text.splitlines() if line.strip()), f"exit {proc.returncode}")
         raise FactoryError(f"derive: git diff {ref}...HEAD in {top} failed: {msg}")
     return [os.fsdecode(n) for n in proc.stdout.split(b"\0") if n]
 
