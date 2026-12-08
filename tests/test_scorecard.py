@@ -581,7 +581,9 @@ class RampFilter(Card):
     def test_an_aborted_task_record_changes_no_counter(self):
         self.rec("t1")
         before = self.counters()
-        self.rec("t2", 2, "fail", 0, "none", "--status", "aborted")
+        code, _, err = self.rec("t2", 2, "fail", 0, "none", "--status", "aborted")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.last_record()["task"], self.last_record()["status"]), ("t2", "aborted"))
         self.assertEqual(self.counters(), before)
 
     def test_a_failed_task_record_is_bad_only_by_fix_rounds(self):
