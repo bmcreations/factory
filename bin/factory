@@ -1340,8 +1340,9 @@ def integer_floats(event: dict) -> list[str]:
         return []
     out = []
     for err in log_validator(event.get("kind"), StrictValidator).iter_errors(event):
-        if err.validator != "type" or not isinstance(err.instance, float):
-            continue
+        wanted = err.validator_value if isinstance(err.validator_value, list) else [err.validator_value]
+        if err.validator != "type" or not isinstance(err.instance, float) or "integer" not in wanted:
+            continue  # a float in a string, boolean or other field is not this warning's business
         path, value = list(err.absolute_path), err.instance
         field = json_path(path).removeprefix("$.")
         seq = event.get("seq")

@@ -65,6 +65,16 @@ class Floats(Verify):
         self.assertIn(f"seq {after[0]}: fix_rounds is 0.0", err)
         self.assertIn("seq 4: loops.verify is 1.0", err)
 
+    def test_a_float_in_a_field_that_is_not_an_integer_gets_no_float_warning(self):
+        seqs = self.fails(5)
+        self.hand_edit(seqs[0], lambda e: e.update(task=2.0, spec_changed=1.0, note=1.5))
+        for args in ((), ("--json",)):
+            code, _, err = self.g(*args)
+            self.assertNotIn("Traceback", err)
+            self.assertNotIn("not an integer", err)
+        _, _, err = self.status()
+        self.assertNotIn("not an integer", err)
+
     def test_a_fraction_still_loads(self):
         seqs = self.fails(5)
         self.hand_edit(seqs[0], lambda e: e["loops"].update(verify=1.5))
