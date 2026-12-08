@@ -91,14 +91,14 @@ bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|status
 bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json] [propose|mark|verify]
 bin/factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...]
                            [--input CHECK=PATH ...] [--files FILE] [--strict] [--json]
+bin/factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] [--config PATH]
+                   [--fact NAME=true|false ...] [--json]
 bin/factory next --run FILE [--config PATH] [--json]
 bin/factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms a,b]
 bin/factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
                  | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ...)
 bin/factory next --run FILE [--config PATH] scorecard-args [--aborted]
 bin/factory guard [--config PATH] [--json]
-bin/factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] [--config PATH]
-                   [--fact NAME=true|false ...] [--json]
 ```
 
 | Command | Does |
@@ -111,10 +111,9 @@ bin/factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] 
 | `scorecard` | Keeps an append-only log of finished tasks and finished runs, and derives ramp streaks from the task records. Each event is checked against `schema/ramp-log.v1.schema.json` before it is written. The orchestrator records every run it finishes, failed and aborted ones included, before its final report. `record --stamp-file PATH` adds the sha256 of another file, such as the roster, beside the `factory.yml` hash. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
 | `garden` | Reads the run records for the project in `factory.yml` and prints, per stage, role, gate and skip rule, each metric as k/n, and per review category the runs it came up in. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. `propose` registers an edit to `factory.yml` with the metric it should move, `mark` records it applied, kept, reverted or withdrawn, and `verify` compares the runs before and after it and prints a verdict and a proposal. Only `propose` and `mark` write, and only to the ramp log; nothing edits `factory.yml`. See [`garden.md`](skills/factory/references/garden.md). |
 | `preflight` | Run before the reviewer is dispatched. Lints the spec header (`GOAL`, `DONE MEANS`, `NEVER`, `OWNER`, in order, each with content) and, for each check of the stage (`review` by default) whose `when` holds, confirms the input its `decided_by` names exists: a non-empty `--input` file for `evidence`, the `--files` list for `diff`, a passing header for `reviewer`. A check without `decided_by` is reported `undeclared` and warns. It never decides whether a check passed. `--header-only` runs only the lint and reads no `factory.yml`. See [`preflight.md`](skills/factory/references/preflight.md). |
-skills/factory/references/        default factory.yml, templates, scorecard, garden, preflight, next and derive notes
-schema/                           factory.yml, roles, ramp-policy, ramp-log, garden-policy and run-log schemas
-bin/factory                       the validate, render, check-doc, plan, migrate, scorecard, garden, preflight, derive, next and guard tool
-hooks/                            the guard hook: hooks.json, guard.sh, guard.py (standard library only)
+| `derive` | Run once the diff exists, before verify. Reads the changed files (`git diff REF...HEAD` for `--base` or per `--repo`, or a `--files` list) and matches them against each fact's `derive` rule: its own globs, the hotspot globs, or the globs of more than one platform under `platforms.paths`. Prints one `--fact` line per fact that has a value, for `plan` and `preflight`. A hit only raises a fact to true, an explicit `false` that a hit raises is marked `raised`, and stderr says which file and glob did it. See [`derive.md`](skills/factory/references/derive.md). |
+| `next` | Replays a run log (JSONL, `schema/run-log.v1.schema.json`) against the `factory.yml` it started with and prints the one next step: `run`, `loop`, `rescope`, `wait`, `stop` or `done`. `start` pins the file's SHA-256 and a changed file is refused; `record` appends one stage result, gate answer, rescope or fact only when the transition rules allow it, and counts strikes per `on_fail` target; `scorecard-args` prints the flags `scorecard record` takes for the run. Only `start` and `record` write, and only to the run log. See [`next.md`](skills/factory/references/next.md). |
+| `guard` | Validates the file as `validate` does, then prints `guard: N rules from <file>` and one line per rule the [guard hook](#guard-hook) enforces: `never-edit` and `never-read` per repo that declares `never`, `checkout` per `kind: orchestrator` repo. `--json` prints the object the hook caches. It runs no git; the only paths it resolves are the repo folders for `[guard-same-folder]`. Exits 1 when the file does not validate. |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an

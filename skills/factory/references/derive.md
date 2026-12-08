@@ -59,7 +59,7 @@ case-sensitive on every OS.
 |---|---|
 | `*` | any run of characters within one segment, the empty run and a leading dot included |
 | `?` | one character other than `/` |
-| `[abc]`, `[a-z]`, `[!abc]` | one character other than `/` |
+| `[abc]`, `[a-z]`, `[!abc]` | one character other than `/`; only `!` negates, so `[^a]` matches `^` or `a` |
 | `**` as a whole segment | zero or more whole segments |
 | `**` inside a segment (`a/**.kt`) | the same as `*` |
 | a trailing `/` (`alpha-app/src/ui/`) | the same as `alpha-app/src/ui/**` |
@@ -68,9 +68,21 @@ case-sensitive on every OS.
 | `{a,b}`, a leading `!`, `\` | no meaning; the characters are literal |
 
 No glob is a syntax error. An unclosed `[` is a literal `[`, and a reversed range such as `[z-a]`
-adds nothing to its class. `validate --root DIR` reports a glob that matches no file of the repos
-under DIR as a `[glob-dead]` warning, and prints a note instead for a repo that is missing there or
-is not read (`kind: secret`, `never: read`).
+adds nothing to its class. Characters compare exactly, with no Unicode normalisation: an `é`
+written as one code point (NFC) does not match `e` plus a combining accent (NFD). Write the glob in
+the form git prints the path.
+
+`validate --root DIR` reports a glob that matches no file of the repos under DIR as a `[glob-dead]`
+warning, and prints a note instead for a repo that is missing there or is not read
+(`kind: secret`, `never: read`), for a directory it cannot list, and for a DIR that is not a
+directory. A repo in a git work tree lists its tracked files with `git ls-files`, symlinks
+included; a repo outside one is walked, and the walk skips symlinks. A glob that matches only a
+symlink is therefore live in a clone and dead in a plain copy.
+
+A git submodule is one entry in its parent repo: `git ls-files` and `git diff` give its path
+(`vendor/lib`), not the files inside it. A glob into a submodule (`vendor/lib/src/**`) is reported
+dead by `validate --root` and is never hit by `derive --base`. To check and match those files, list
+the submodule as its own entry under `repos` and pass it to `derive` with `--repo`.
 
 ## Changed files
 
@@ -115,7 +127,7 @@ A hit only raises a fact. On no hit `derive` prints nothing for it, never `false
 declared with `default: true` keeps its default. An explicit `true` stays `true`. An explicit
 `false` comes out `true` on a hit, marked `raised`. A caller who disagrees edits the glob.
 
-Stdout holds one `--fact` line per fact, in the order `facts` declares them. Stderr says why:
+Stdout holds one `--fact` line per fact that has a value, in the order `facts` declares them. Stderr says why:
 
 ```
 derive: touches_hotspot=true: alpha-app/src/parser/lex.kt matches hotspots[0].paths.alpha[0] (alpha-app/src/parser/**)
