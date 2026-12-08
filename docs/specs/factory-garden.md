@@ -660,3 +660,15 @@ Each has a default the implementer follows unless the owner says otherwise.
 - **Edits outside `factory.yml`.** A roster change or a skill-text change alters results without
   changing the hash. `verify` shows a model change as a confounder; it cannot register either as
   an improvement.
+
+## Additions after approval
+
+- **`review_findings` on a run record** (optional). A flat list of `{pass, category, severity,
+  count}` so the review findings of each pass can be grouped by category. `pass` numbers the review
+  passes of the run from 1, which keeps two passes apart without a nested list. `category` is a
+  free-form slug (`[a-z0-9][a-z0-9_-]*`); `severity` is `nit`, `minor`, `major` or `blocker`, the
+  `worst` vocabulary without `none`; `count` is an integer of 1 or more. `record` takes
+  `--review-finding PASS:CATEGORY:SEVERITY:COUNT`, repeatable, and refuses it without `--stages`.
+  `amend --set review_findings=...` replaces the whole list. The field is not part of
+  `fix_rounds`, `first_run_pass` or the ramp counters, and `garden` has no finding kind for it.
+  Records without it stay valid.

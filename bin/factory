@@ -1282,6 +1282,8 @@ def cmd_migrate(args) -> int:
 # --------------------------------------------------------------------------
 
 SEVERITIES = ("none", "nit", "minor", "major", "blocker")
+REVIEW_SEVERITIES = tuple(x for x in SEVERITIES if x != "none")
+CATEGORY_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 STATUSES = ("completed", "failed", "aborted")
 GATE_OUTCOMES = ("approved", "rejected", "overridden")
 AMENDABLE = ("first_run_pass", "findings", "worst", "fix_rounds", "overridden", "note", "status", "role", "model")
@@ -1290,7 +1292,8 @@ COUNT_MAPS = ("loops", "strikes", "wake_ups")
 RUN_MAPS = ("gates", *COUNT_MAPS, "models")
 # run-record flags: (argparse dest, flag)
 RUN_FLAGS = (("skipped", "--skipped"), ("spec_changed", "--spec-changed"), ("gate", "--gate"), ("loop", "--loop"),
-             ("strike", "--strike"), ("wake", "--wake"), ("role_model", "--role-model"), ("stage_lines", "--stage-lines"))
+             ("strike", "--strike"), ("wake", "--wake"), ("role_model", "--role-model"), ("stage_lines", "--stage-lines"),
+             ("review_finding", "--review-finding"))
 POLICY_SCHEMA = "ramp-policy.v1.schema.json"
 LOG_SCHEMA = "ramp-log.v1.schema.json"
 _log_validator = None
@@ -1551,6 +1554,27 @@ def gate_outcomes(raw: str, what: str) -> list[str]:
     return out
 
 
+def review_findings(items: list[str], what: str) -> list[dict]:
+    """`PASS:CATEGORY:SEVERITY:COUNT` entries, in the order given. Each category and severity is
+    given once per pass, so no entry hides another."""
+    out: list[dict] = []
+    for item in items:
+        parts = item.split(":")
+        if len(parts) != 4:
+            raise FactoryError(f"{what}: expected PASS:CATEGORY:SEVERITY:COUNT, got {item!r}")
+        num, category, severity, count = parts
+        if not CATEGORY_RE.fullmatch(category):
+            raise FactoryError(f"{what}: category is a slug of lowercase letters, digits, - and _, got {category!r}")
+        if severity not in REVIEW_SEVERITIES:
+            raise FactoryError(f"{what}: severity is one of {', '.join(REVIEW_SEVERITIES)}, got {severity!r}")
+        entry = {"pass": count_value(num, f"{what} pass"), "category": category, "severity": severity,
+                 "count": count_value(count, f"{what} count")}
+        if any(e["pass"] == entry["pass"] and e["category"] == category and e["severity"] == severity for e in out):
+            raise FactoryError(f"{what}: pass {entry['pass']} {category} {severity} given twice")
+        out.append(entry)
+    return out
+
+
 def bool_value(raw: str, what: str) -> bool:
     if raw not in ("true", "false"):
         raise FactoryError(f"{what}: expected true or false")
@@ -1713,10 +1737,12 @@ def run_fields(args, data: dict, stage_lines: Path | None) -> dict:
             used.append(role)
     missing = [r for r in used if r not in models]
     loops = counts["loops"]
+    reviewed = review_findings(args.review_finding or [], "--review-finding")
     return {
         "first_run_pass": not loops and args.status == "completed", "fix_rounds": sum(loops.values()),
         "stages": ran, "stage_reached": ran[-1], "skipped": skipped, "gates": gates, **counts,
         "models": models, "spec_changed": args.spec_changed,
+        **({"review_findings": reviewed} if reviewed else {}),
         "warnings": [f"no --role-model for {', '.join(missing)}; the model reads as unknown"] if missing else [],
     }
 
@@ -1775,7 +1801,7 @@ def amend_changes(current: dict, items: list[str]) -> dict:
     run = "stages" in current
     changes: dict = {}
     maps: dict[str, dict] = {}
-    allowed = ", ".join([*AMENDABLE, *RUN_AMENDABLE, *(f"{m}.<id>" for m in RUN_MAPS)])
+    allowed = ", ".join([*AMENDABLE, *RUN_AMENDABLE, "review_findings", *(f"{m}.<id>" for m in RUN_MAPS)])
     for item in items:
         key, sep, raw = item.partition("=")
         if not sep:
@@ -1800,6 +1826,10 @@ def amend_changes(current: dict, items: list[str]) -> dict:
                 if not raw:
                     raise FactoryError(f"{what}: expected a model")
                 m[sub] = raw
+        elif key == "review_findings":
+            if not run:
+                raise FactoryError(f"{what}: only a run record has {key}; a task record cannot become one")
+            changes[key] = review_findings(raw.split(",") if raw else [], what)
         elif key in RUN_AMENDABLE:
             if not run:
                 raise FactoryError(f"{what}: only a run record has {key}; a task record cannot become one")
@@ -2190,6 +2220,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--strike", action="append", metavar="STAGE=N", help="run record: strikes in a stage")
     sr.add_argument("--wake", action="append", metavar="STAGE=N", help="run record: wake-ups of the main session in a stage")
     sr.add_argument("--role-model", action="append", metavar="ROLE=MODEL", help="run record: the model that filled a role")
+    sr.add_argument("--review-finding", action="append", metavar="PASS:CATEGORY:SEVERITY:COUNT",
+                    help="run record: review findings of one category and severity in a review pass (nit, minor, major or blocker)")
     sr.add_argument("--note")
     sa = ssub.add_parser("amend", help="correct a record by appending an amendment")
     sa.add_argument("seq", type=int_arg)

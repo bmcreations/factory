@@ -47,6 +47,17 @@ class SkillText(unittest.TestCase):
         template = (REPO / "skills" / "factory" / "references" / "stages-template.md").read_text()
         self.assertIn("including failed and aborted ones, before it sends\nthe final report", template)
 
+    def test_the_orchestrator_records_review_finding_categories(self):
+        skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
+        report = skill.split("## Final report", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`--review-finding PASS:CATEGORY:SEVERITY:COUNT`", report)
+        self.assertIn("review pass", report)
+        gate = skill.split("**Review gate**", 1)[1].split("\n", 1)[0]
+        self.assertIn("`<category> <severity> <count>` lines", gate)
+        ref = (REPO / "skills" / "factory" / "references" / "scorecard.md").read_text()
+        self.assertIn("`review_findings`", ref)
+        self.assertIn("`--review-finding PASS:CATEGORY:SEVERITY:COUNT`", ref)
+
 
 if __name__ == "__main__":
     unittest.main()
