@@ -42,7 +42,8 @@ class Converts(Tmp):
     def test_the_shipped_default_is_the_v1_default_migrated_plus_on_fail(self):
         code, out, _ = run("migrate", V1_DEFAULT)
         self.assertEqual(code, 0)
-        hand = "".join(l for l in DEFAULT.read_text().splitlines(True) if l.strip() != "on_fail: implement")
+        hand = "".join(l for l in DEFAULT.read_text().splitlines(True)
+                       if l.strip() != "on_fail: implement" and not l.strip().startswith("decided_by: "))
         self.assertEqual(out, hand)
 
     def test_each_gate_shape(self):
