@@ -22,7 +22,9 @@ factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json]
 - Stage-to-role and `on_fail` come from the config given here, not from the one each record was
   made with.
 - `garden` takes no lock and writes nothing. With no log it prints `no records`, exits 0, and the
-  state dir is still absent afterwards.
+  state dir is still absent afterwards. With a log that holds no run record for the project it
+  prints `no run records for <project> (N task, M other projects)` and exits 0; `--json` then has
+  the counts and an empty `rows`.
 
 Exit codes: 0 no finding, 1 at least one row in state `finding`, 2 usage, I/O, no valid config or
 a bad policy, 3 a policy `version` other than 1.

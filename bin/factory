@@ -2077,6 +2077,13 @@ def cmd_garden(args) -> int:
     runs = [r for r in every if "stages" in r and r.get("project") == project]
     task = sum(1 for r in every if "stages" not in r)
     other = len(every) - len(runs) - task
+    if not runs:
+        if args.json:
+            sys.stdout.write(json.dumps({"project": project, "records": {"run": 0, "task": task, "other": other},
+                                         "factory_sha256": digest, "rows": [], "open": [], "unknown_ids": {}}) + "\n")
+        else:
+            sys.stdout.write(f"no run records for {project} ({task} task, {other} other projects)\n")
+        return OK
     rows = garden_rows(runs, data, policy)
     unknown = unknown_ids(runs, data)
     code = FINDINGS if any(r["state"] == "finding" for r in rows) else OK

@@ -77,6 +77,17 @@ class Empty(Garden):
         self.assertIn("no records", out)
         self.assertFalse(self.state.exists())
 
+    def test_no_run_records_for_the_project_prints_no_records(self):
+        self.task_rec("t1")
+        self.rec("o1", config=self.config(project="elsewhere"))
+        code, out, err = self.garden()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "no run records for example (1 task, 1 other projects)\n")
+        code, data = self.report()
+        self.assertEqual(code, 0)
+        self.assertEqual(data["records"], {"run": 0, "task": 1, "other": 1})
+        self.assertEqual((data["rows"], data["open"], data["unknown_ids"]), ([], [], {}))
+
     def test_no_state_dir_and_no_config_exits_2(self):
         code, _, err = self.garden(config=None, cwd=self.root)
         self.assertEqual(code, 2, err)
