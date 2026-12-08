@@ -176,8 +176,12 @@ nothing was changed. To apply: make the edit above in factory.yml, then run
 It exits 1, writing nothing, when the project and stage already have an open entry, when
 `--min-runs` is under `verify.min_runs_floor`, or when the baseline already meets the target. It
 exits 2 on an unknown stage, finding or metric id, a rate target outside 0..1, a mean target under
-0, or an `--edit-file` that is not a regular file of at most 16 KB. A baseline under
+0, or an `--edit-file` that is empty or not a regular file of at most 16 KB. A baseline under
 `verify.min_baseline_runs` prints a warning and is still accepted.
+
+`--json` prints `{"id", "event", "baseline": {"k", "n", "value", "seq": [lo, hi]}, "warnings"}`:
+`event` is the `improvement` event as appended, with its `seq` and `ts`; `baseline.seq` is `null`
+when the window is empty.
 
 ### mark
 
@@ -189,14 +193,19 @@ exits 2 on an unknown stage, finding or metric id, a rate target outside 0..1, a
 Any other move exits 1. `applied` exits 1 while `factory.yml` still has the base hash, and stores
 the new hash; its `seq` is the entry's effective seq. `kept` and `reverted` store what `verify`
 reads at that moment as `{verdict, baseline: {k, n}, after: {k, n}}`. An entry is open while it is
-proposed or applied.
+proposed or applied. Without a ramp log in the state directory every `mark` exits 2 and creates
+nothing.
+
+`--json` prints the `improvement-mark` event as appended: `{"seq", "ts", "kind", "target", "state",
+"by"}`, plus `applied_sha256` on `applied`, `verdict` on `kept` and `reverted`, and `note` when given.
 
 ### verify
 
 The two windows hold run records of the project only:
 
 - **Baseline**: the last `verify.baseline_max` eligible records after the cut and before the applied
-  mark (before the entry, while it is not applied). The cut comes from the most recent earlier
+  mark. While the entry is not applied, it runs to the end of the log, as `propose` counts it: the
+  baseline marking it applied now would give. The cut comes from the most recent earlier
   entry on the same project and stage, withdrawn ones skipped: its applied mark if it was kept,
   its reverted mark if it was reverted, else the start of the log.
 - **After**: eligible records after the applied mark, up to a kept or reverted mark. A record that
@@ -221,8 +230,9 @@ two runs worse is.
 
 Confounders are listed and never change the verdict:
 
-- `model:` a role that some record names a model for, and that ran on more than one across the
-  windows; a record that used the role's stage without naming its model counts as `unknown`
+- `model:` per role, the models in each window with counts, when the two windows differ or a record
+  has none (`unknown`). The roles are those the records' stages resolve to and those they name a
+  model for
 - `factory.yml:` baseline records on a hash other than the base, or more than one hash after
 - `factory version:` more than one plugin version across the windows
 - `ramp:` a step event between the first and last record
@@ -232,7 +242,10 @@ On an applied entry `verify` prints a proposal and never acts on it: `confirmed`
 `mark ID kept` line; `regressed` prints `proposal: revert the edit registered in #ID`, the edit,
 and the `mark ID reverted` line; `not confirmed` prints `proposal: drop the rule. Revert the edit
 registered in #ID, then run` and the `mark ID reverted` line. Output ends with `nothing was
-changed.`
+changed.` A kept or reverted entry has nothing left to propose: `verify` prints `entry is <state>;
+no proposal` in place of the proposal, and its exit code still follows the verdict, so one whose
+windows read `regressed` or `not confirmed` exits 1 with no proposal. A proposed or withdrawn entry
+was never applied and reads `inconclusive`.
 
 ```
 improvement #8  example  stage verify  applied at seq 9  by tester
