@@ -1,0 +1,11 @@
+{
+  "name": "factory-diagram",
+  "private": true,
+  "description": "Renders docs/factory.{svg,png}",
+  "scripts": { "build": "node factory.js ../../factory" },
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "opentype.js": "1.3.4",
+    "roughjs": "4.6.6"
+  }
+}
