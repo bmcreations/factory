@@ -12,7 +12,7 @@ The state dir is `$FACTORY_STATE_DIR`, else `~/.claude/state/factory/`; `--state
 
 | File | Holds |
 |---|---|
-| `ramp-log.yml` | Append-only list of events, each with a `seq` counted from 1: `step` (init, promote, demote), `record` (one finished task or run), `amend` (a correction to a record), `improvement` and `improvement-mark` (written by `garden`, in a later version). |
+| `ramp-log.yml` | Append-only list of events, each with a `seq` counted from 1: `step` (init, promote, demote), `record` (one finished task or run), `amend` (a correction to a record), `improvement` and `improvement-mark` (written by `garden propose` and `garden mark`). |
 | `ramp-step.yml` | `{step, since_seq}`: the current step, and the log position where it began. |
 | `ramp.lock` | `flock` target. Every write holds it. |
 

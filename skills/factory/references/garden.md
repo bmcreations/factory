@@ -3,17 +3,25 @@
 `bin/factory garden` reads the run records in the scorecard log and prints, for each stage, role,
 gate and skip rule in a project's `factory.yml`, how often it failed, stopped a run, struck out,
 woke the main session, or never did its job. Each row carries its count beside the value, so a
-reader can see how little data a number stands on. The tool proposes nothing and changes nothing.
+reader can see how little data a number stands on. `garden propose`, `mark` and `verify` then
+track one edit to `factory.yml` per stage: the edit is registered with a hypothesis, the person
+makes it by hand, and `verify` compares the runs before and after. No command edits `factory.yml`.
 
 It reads only run records (see [`scorecard.md`](scorecard.md)): records with `stages`, written
 by the orchestrator once per run. Task records and records written before run records existed
 carry no stage data, so they are never in a row.
 
-## Command
+## Commands
 
 ```sh
 factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json]
+factory garden [PARENT FLAGS] propose --stage S --finding KEY:KIND --edit-file FILE \
+    --metric KEY:NAME --direction up|down --target X --min-runs N --by NAME [--note TEXT]
+factory garden [PARENT FLAGS] mark ID applied|kept|reverted|withdrawn --by NAME [--note TEXT]
+factory garden [PARENT FLAGS] verify ID
 ```
+
+The parent flags (`--policy`, `--state-dir`, `--config`, `--json`) go before the subcommand.
 
 - `--config` is the `factory.yml` the rows are keyed to, or a directory holding one; without it the
   tool looks in the current directory. It must load and validate, or `garden` exits 2.
@@ -21,13 +29,25 @@ factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json]
   applied. Task records and other projects' run records are counted in the header and nowhere else.
 - Stage-to-role and `on_fail` come from the config given here, not from the one each record was
   made with.
-- `garden` takes no lock and writes nothing. With no log it prints `no records`, exits 0, and the
+- The table (`garden` with no subcommand) takes no lock and writes nothing. With no log it prints `no records`, exits 0, and the
   state dir is still absent afterwards. With a log that holds no run record for the project it
   prints `no run records for <project> (N task, M other projects)` and exits 0; `--json` then has
   the counts and an empty `rows`.
 
 Exit codes: 0 no finding, 1 at least one row in state `finding`, 2 usage, I/O, no valid config or
 a bad policy, 3 a policy `version` other than 1.
+
+An improvement entry on a stage changes that stage's rows, the rows of the gates under it and its
+`skip/<s>` row. The most recent entry on the stage decides, skipping withdrawn ones:
+
+| Entry | Rows |
+|---|---|
+| open (proposed or applied) | state `improvement #ID open`, with the counts still shown (from the cut of the entries before it); the row never fires |
+| kept | read only records after the entry's applied mark |
+| reverted | read only records after the reverted mark |
+| withdrawn | no change |
+
+Role rows span stages, so no entry changes them.
 
 ## Metrics
 
@@ -43,6 +63,12 @@ summed count and the value is `k / n`. A map key that is absent on a record coun
 | `role/<r>` `fix_rounds` | a stage in `stages` resolves to `r` | sum of `loops[t]` over stages `t` whose target resolves to `r`; the target of `t` is its `on_fail`, else `t` (a mean) |
 | `gate/<g>` `never_rejects` | `g` in `gates` | records with `rejected` in `gates[g]` |
 | `skip/<s>` `never_fires` | `s` in `stages` or `skipped` | `s` in `skipped` |
+| `run` `fix_rounds` | every run record | `fix_rounds` (a mean) |
+| `run` `wake_ups` | every run record | sum of all `wake_ups` (a mean) |
+| `run` `override_rate` | every run record | `overridden`, or `overridden` in any gate's outcomes |
+| `run` `stop_rate` | every run record | `status` is not `completed` |
+| `run` `spec_changed_rate` | every run record | `spec_changed` |
+| `gate/<g>` `override_rate` | `g` in `gates` | `overridden` in `gates[g]` |
 
 So a loop at `review` in the default file counts against `implementer.first`: `review` sends failed
 work back to `implement`, and `implement` is that role's stage. A loop at `land` counts there too,
@@ -52,6 +78,11 @@ There is one row per stage and kind, per role a stage resolves to (not `human`),
 stage with a `when` skip rule. Skip rules have no id, so two `when` rules on one stage share the
 `skip/<s>` row. A gate row's `n` counts records that hold the gate, not asks: a run that asked the
 gate twice counts once, and counts as a rejection if any ask was rejected. The default file gives 38 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule.
+
+The `run` metrics and `gate/<g>` `override_rate` have no row; `propose --metric` and the verify
+guards use them. As a metric, a gate's `never_rejects` row is `reject_rate` and a skip row's
+`never_fires` is `skip_rate`. A metric is written `KEY:NAME`, e.g. `stage/verify:fail_rate` or
+`run:fix_rounds`.
 
 ## Findings
 
@@ -65,7 +96,8 @@ state:
 | `ok` | otherwise |
 
 Without `--policy` every record is read, each row's state is `no policy`, and the output ends with
-`no --policy: counts only, no thresholds applied`.
+`no --policy: counts only, no thresholds applied`. With or without a policy, an improvement entry
+changes the rows as the table under Commands says.
 
 ## Output
 
@@ -73,11 +105,11 @@ Without `--policy` every record is read, each row's state is `no policy`, and th
 garden: example  38 records (20 run, 18 task; 0 other projects)  factory.yml 3f2a9c01d4e7
 key                  kind           k/n     value  threshold  state
 stage/verify         fail_rate      9/20    0.45   >= 0.40    finding
-stage/review         fail_rate      3/17    0.18   >= 0.40    ok
+stage/review         fail_rate      3/17    0.18   >= 0.40    improvement #31 open
 stage/finalize-spec  fail_rate      1/6     -      >= 0.40    not enough data (n < 8)
 gate/spec-approval   never_rejects  0/10    -      15 asks    not enough data (n < 15)
 ...
-findings: 1   not enough data: 6   open improvements: 0
+findings: 1   not enough data: 6   open improvements: 1
 ids in records but not in factory.yml: stage/design (4)
 ```
 
@@ -85,15 +117,16 @@ The last line appears when records name a stage, gate or role the config no long
 number of records that name each.
 
 `--json` prints `{"project", "records": {"run", "task", "other"}, "factory_sha256", "rows": [{"key",
-"kind", "k", "n", "value", "threshold", "state"}], "open": [], "unknown_ids": {}}`. `value` is null
+"kind", "k", "n", "value", "threshold", "state"}], "open": [ID], "unknown_ids": {}}`, where `open`
+lists the project's open entries. `value` is null
 where the text shows `-`; `threshold` is the row's minimum for a gate or skip row, and null without
 a policy.
 
 ## Policy
 
 Schema: `schema/garden-policy.v1.schema.json`. Every key is required and the tool has no default
-for any of them. The `verify` block is read by a later version; it is required now so that one
-policy file serves both.
+for any of them. `findings` is read by the table, `verify` by `propose`, `mark kept|reverted` and
+`verify`.
 
 ```yaml
 version: 1
@@ -119,3 +152,118 @@ enough data" until the eighth run record that includes a stage, and a gate asked
 needs about 30 runs before its `never_rejects` row can fire. A finding can be chance: at n = 20, a
 stage that truly fails a quarter of the time crosses the 0.40 fail-rate threshold in about 10% of
 logs.
+
+## Improvements
+
+An improvement entry is an `improvement` event in the ramp log; its `ID` is that event's `seq`.
+`propose` and `mark` append under the log's lock and write nothing else: no `ramp-step.yml`, no
+change to `factory.yml`, and the ramp's step and streaks read the same before and after. `verify`
+takes no lock and writes nothing. `propose`, `mark kept`, `mark reverted` and `verify` need
+`--policy` and exit 2 without one. An `ID` that is not an improvement, or that belongs to another
+project than `--config`'s, exits 2.
+
+### propose
+
+Stores the edit text, the base `factory.yml` hash, and the hypothesis: `--metric` should move
+`--direction` to `--target` within `--min-runs` runs after the edit. It prints the entry, the
+baseline, the edit, and ends:
+
+```
+nothing was changed. To apply: make the edit above in factory.yml, then run
+  factory garden mark 31 applied --by NAME
+```
+
+It exits 1, writing nothing, when the project and stage already have an open entry, when
+`--min-runs` is under `verify.min_runs_floor`, or when the baseline already meets the target. It
+exits 2 on an unknown stage, finding or metric id, a rate target outside 0..1, a mean target under
+0, or an `--edit-file` that is empty or not a regular file of at most 16 KB. A baseline under
+`verify.min_baseline_runs` prints a warning and is still accepted.
+
+`--json` prints `{"id", "event", "baseline": {"k", "n", "value", "seq": [lo, hi]}, "warnings"}`:
+`event` is the `improvement` event as appended, with its `seq` and `ts`; `baseline.seq` is `null`
+when the window is empty.
+
+### mark
+
+| From | To |
+|---|---|
+| proposed | applied, withdrawn |
+| applied | kept, reverted |
+
+Any other move exits 1. `applied` exits 1 while `factory.yml` still has the base hash, and stores
+the new hash; its `seq` is the entry's effective seq. `kept` and `reverted` store what `verify`
+reads at that moment as `{verdict, baseline: {k, n}, after: {k, n}}`. An entry is open while it is
+proposed or applied. Without a ramp log in the state directory every `mark` exits 2 and creates
+nothing.
+
+`--json` prints the `improvement-mark` event as appended: `{"seq", "ts", "kind", "target", "state",
+"by"}`, plus `applied_sha256` on `applied`, `verdict` on `kept` and `reverted`, and `note` when given.
+
+### verify
+
+The two windows hold run records of the project only:
+
+- **Baseline**: the last `verify.baseline_max` eligible records after the cut and before the applied
+  mark. While the entry is not applied, it runs to the end of the log, as `propose` counts it: the
+  baseline marking it applied now would give. The cut comes from the most recent earlier
+  entry on the same project and stage, withdrawn ones skipped: its applied mark if it was kept,
+  its reverted mark if it was reverted, else the start of the log.
+- **After**: eligible records after the applied mark, up to a kept or reverted mark. A record that
+  still carries the base hash ran the old `factory.yml`: it is left out and counted.
+
+The guards are `run:fix_rounds`, `run:wake_ups` and `run:override_rate`, minus the hypothesis
+metric, over the same two record sets. For all three, lower is better. A rate uses
+`verify.margin.rate`, a mean `verify.margin.mean`; values and margins compare exactly, as
+fractions.
+
+The verdict is the first rule that matches:
+
+| Verdict | When | Exit |
+|---|---|---|
+| `inconclusive` | not marked applied, the after window under `min_runs`, or the baseline under `verify.min_baseline_runs`; the reason names each | 0 |
+| `regressed` | the metric moved against the direction by more than the margin (`down`: after − baseline; `up`: baseline − after) | 1 |
+| `confirmed` | the after value meets the target (≤ for down, ≥ for up), is strictly better than the baseline, and no guard got worse by more than its margin | 0 |
+| `not confirmed` | `target missed`; `target met; no better than the baseline`; or `target met; <guard> got worse` | 1 |
+
+So at n = 10 a rate one run worse (0.30 → 0.40) equals the 0.10 margin and is not `regressed`;
+two runs worse is.
+
+Confounders are listed and never change the verdict:
+
+- `model:` per role, the models in each window with counts, when the two windows differ or a record
+  has none (`unknown`). The roles are those the records' stages resolve to and those they name a
+  model for
+- `factory.yml:` baseline records on a hash other than the base, or more than one hash after
+- `factory version:` more than one plugin version across the windows
+- `ramp:` a step event between the first and last record
+- `other entries:` another entry's applied or reverted mark between them
+
+On an applied entry `verify` prints a proposal and never acts on it: `confirmed` prints the
+`mark ID kept` line; `regressed` prints `proposal: revert the edit registered in #ID`, the edit,
+and the `mark ID reverted` line; `not confirmed` prints `proposal: drop the rule. Revert the edit
+registered in #ID, then run` and the `mark ID reverted` line. Output ends with `nothing was
+changed.` A kept or reverted entry has nothing left to propose: `verify` prints `entry is <state>;
+no proposal` in place of the proposal, and its exit code still follows the verdict, so one whose
+windows read `regressed` or `not confirmed` exits 1 with no proposal. A proposed or withdrawn entry
+was never applied and reads `inconclusive`.
+
+```
+improvement #8  example  stage verify  applied at seq 9  by tester
+hypothesis: stage/verify:fail_rate down to <= 0.20, min_runs 4
+baseline: seq 2..7  3/6  0.50
+after:    seq 10..13  1/4  0.25
+other metrics:
+  run:fix_rounds     3/6  0.50  ->  1/4  0.25  ok
+  run:wake_ups       0/6  0.00  ->  2/4  0.50  worse by 0.50 (margin 0.25)
+  run:override_rate  0/6  0.00  ->  0/4  0.00  ok
+confounders:
+  model: implementer.first  baseline m-a x6 | after m-a x3, m-b x1
+verdict: not confirmed (target missed)
+proposal: drop the rule. Revert the edit registered in #8, then run
+  factory garden mark 8 reverted --by NAME
+nothing was changed.
+```
+
+`--json` prints `{"id", "state", "hypothesis", "baseline": {"k", "n", "value", "seq": [lo, hi]},
+"after", "left_out", "guards": [{"metric", "baseline", "after", "worse_by", "margin", "state"}],
+"confounders", "verdict", "reason", "proposal"}`.

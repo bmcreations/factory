@@ -88,7 +88,7 @@ bin/factory check-doc [DOC] [--unmarked] [--config FILE]
 bin/factory plan --ask ID [--fact NAME=true|false ...] [--platforms a,b] [--board-file OUT.json]
 bin/factory migrate [PATH] [--write | --check]
 bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|status|promote|demote
-bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json]
+bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json] [propose|mark|verify]
 ```
 
 | Command | Does |
@@ -99,7 +99,7 @@ bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json]
 | `plan` | Prints the stage lines, `loop:` lines, gates and per-platform tasks an ask would take, and can write a board task file. |
 | `migrate` | Converts a version 1 file to version 2 and prints it; `--write` replaces the file, `--check` exits 1 while it is still version 1 or does not validate. Refuses, and leaves the file alone, when the input does not validate, when the result would not validate or would hold different content, and on a layout it does not edit (a flow-style gates list or gate, a gate whose dash sits on its own line or whose first two keys are both dropped, a key from a merge key); the message names the layout. |
 | `scorecard` | Keeps an append-only log of finished tasks and finished runs, and derives ramp streaks from the task records. Each event is checked against `schema/ramp-log.v1.schema.json` before it is written. The orchestrator records every run it finishes, failed and aborted ones included, before its final report. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
-| `garden` | Reads the run records for the project in `factory.yml` and prints, per stage, role, gate and skip rule, each metric as k/n. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. Writes nothing. See [`garden.md`](skills/factory/references/garden.md). |
+| `garden` | Reads the run records for the project in `factory.yml` and prints, per stage, role, gate and skip rule, each metric as k/n. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. `propose` registers an edit to `factory.yml` with the metric it should move, `mark` records it applied, kept, reverted or withdrawn, and `verify` compares the runs before and after it and prints a verdict and a proposal. Only `propose` and `mark` write, and only to the ramp log; nothing edits `factory.yml`. See [`garden.md`](skills/factory/references/garden.md). |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
@@ -121,7 +121,7 @@ requirements.txt                  hashed pins for PyYAML and jsonschema
 
 ## Status
 
-Version 0.4.2. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
+Version 0.4.3. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
 per arm, 3 scenarios, with and without the skill text) found the skill changes behaviour: under
 "skip the ceremony" pressure the main session started one orchestrator and kept review in 5 of 5
 runs against 0 of 5 without the skill, and after two failed attempts it re-scoped without a third
