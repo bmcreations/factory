@@ -1,0 +1,118 @@
+# Garden
+
+`bin/factory garden` reads the run records in the scorecard log and prints, for each stage, role,
+gate and skip rule in a project's `factory.yml`, how often it failed, stopped a run, struck out,
+woke the main session, or never did its job. Each row carries its count beside the value, so a
+reader can see how little data a number stands on. The tool proposes nothing and changes nothing.
+
+It reads only run records (see [`scorecard.md`](scorecard.md)): records with `stages`, written
+by the orchestrator once per run. Task records and records written before run records existed
+carry no stage data, so they are never in a row.
+
+## Command
+
+```sh
+factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json]
+```
+
+- `--config` is the `factory.yml` the rows are keyed to, or a directory holding one; without it the
+  tool looks in the current directory. It must load and validate, or `garden` exits 2.
+- Only run records whose `project` equals the config's `project` are read, with amendments
+  applied. Task records and other projects' run records are counted in the header and nowhere else.
+- Stage-to-role and `on_fail` come from the config given here, not from the one each record was
+  made with.
+- `garden` takes no lock and writes nothing. With no log it prints `no records`, exits 0, and the
+  state dir is still absent afterwards.
+
+Exit codes: 0 no finding, 1 at least one row in state `finding`, 2 usage, I/O, no valid config or
+a bad policy, 3 a policy `version` other than 1.
+
+## Metrics
+
+`n` is the number of eligible records and `k` the number that match. For a mean, `k` is the
+summed count and the value is `k / n`. A map key that is absent on a record counts as 0.
+
+| Row | Eligible records | k |
+|---|---|---|
+| `stage/<s>` `fail_rate` | `s` in `stages` | `loops[s]` ≥ 1, or `status` is `failed` and the run stopped at `s` |
+| `stage/<s>` `stop_rate` | `s` in `stages` | `status` is not `completed` and the run stopped at `s` |
+| `stage/<s>` `strike_rate` | `s` in `stages` | `strikes[s]` ≥ 1 |
+| `stage/<s>` `wake_ups` | `s` in `stages` | sum of `wake_ups[s]` (a mean) |
+| `role/<r>` `fix_rounds` | a stage in `stages` resolves to `r` | sum of `loops[t]` over stages `t` whose target resolves to `r`; the target of `t` is its `on_fail`, else `t` (a mean) |
+| `gate/<g>` `never_rejects` | `g` in `gates` | records with `rejected` in `gates[g]` |
+| `skip/<s>` `never_fires` | `s` in `stages` or `skipped` | `s` in `skipped` |
+
+So a loop at `review` in the default file counts against `implementer.first`: `review` sends failed
+work back to `implement`, and `implement` is that role's stage. A loop at `land` counts there too,
+because `land` inherits the role of `implement`.
+
+There is one row per stage and kind, per role a stage resolves to (not `human`), per gate, and per
+stage with a `when` skip rule. Skip rules have no id, so two `when` rules on one stage share the
+`skip/<s>` row. The default file gives 38 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule.
+
+## Findings
+
+With `--policy`, each row reads the most recent `findings.window` eligible records and gets one
+state:
+
+| State | When |
+|---|---|
+| `not enough data (n < MIN)` | `n` is below the row's minimum: `min_runs` for stage and role rows, `gate_never_rejects_min_asks` for a gate, `skip_never_fires_min_runs` for a skip rule |
+| `finding` | stage and role rows: the value is at or above its threshold (`stage_fail_rate`, `stage_stop_rate`, `stage_strike_rate`, `stage_wake_ups`, `role_fix_rounds`); gate and skip rows: `k` is 0 |
+| `ok` | otherwise |
+
+Without `--policy` every record is read, each row's state is `no policy`, and the output ends with
+`no --policy: counts only, no thresholds applied`.
+
+## Output
+
+```
+garden: example  38 records (20 run, 18 task; 0 other projects)  factory.yml 3f2a9c01d4e7
+key                  kind           k/n     value  threshold  state
+stage/verify         fail_rate      9/20    0.45   >= 0.40    finding
+stage/review         fail_rate      3/17    0.18   >= 0.40    ok
+stage/finalize-spec  fail_rate      1/6     -      >= 0.40    not enough data (n < 8)
+gate/spec-approval   never_rejects  0/10    -      15 asks    not enough data (n < 15)
+...
+findings: 1   not enough data: 6   open improvements: 0
+ids in records but not in factory.yml: stage/design (4)
+```
+
+The last line appears when records name a stage, gate or role the config no longer has, with the
+number of records that name each.
+
+`--json` prints `{"project", "records": {"run", "task", "other"}, "factory_sha256", "rows": [{"key",
+"kind", "k", "n", "value", "threshold", "state"}], "open": [], "unknown_ids": {}}`. `value` is null
+where the text shows `-`; `threshold` is the row's minimum for a gate or skip row, and null without
+a policy.
+
+## Policy
+
+Schema: `schema/garden-policy.v1.schema.json`. Every key is required and the tool has no default
+for any of them. The `verify` block is read by a later version; it is required now so that one
+policy file serves both.
+
+```yaml
+version: 1
+findings:
+  window: 30                        # most recent eligible records a row reads
+  min_runs: 8                       # below this a stage or role row prints "not enough data"
+  stage_fail_rate: 0.40
+  stage_stop_rate: 0.25
+  stage_strike_rate: 0.20
+  stage_wake_ups: 0.5               # mean per run that includes the stage
+  role_fix_rounds: 1.0              # mean per run that includes the role
+  gate_never_rejects_min_asks: 15
+  skip_never_fires_min_runs: 15
+verify:
+  min_runs_floor: 10
+  min_baseline_runs: 8
+  baseline_max: 20
+  margin: {rate: 0.10, mean: 0.25}
+```
+
+These are starter values, an example and not a recommendation. With them every row reads "not
+enough data" until the eighth run record that includes a stage, and a gate asked in half the runs
+needs about 30 runs before its `never_rejects` row can fire. A finding can be chance: at n = 20, a
+stage that truly fails a quarter of the time crosses the 0.40 fail-rate threshold in about 10% of
+logs.
