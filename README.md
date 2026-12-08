@@ -90,7 +90,9 @@ bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json]
 | `scorecard` | Keeps an append-only log of finished tasks and finished runs, and derives ramp streaks from the task records. Each event is checked against `schema/ramp-log.v1.schema.json` before it is written. The orchestrator records every run it finishes, failed and aborted ones included, before its final report. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
 | `garden` | Reads the run records for the project in `factory.yml` and prints, per stage, role, gate and skip rule, each metric as k/n. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. Writes nothing. See [`garden.md`](skills/factory/references/garden.md). |
 
-Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`.
+Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
+`scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
+unsupported `version` included; for them 3 means an unsupported policy `version`.
 
 ## Layout
 
