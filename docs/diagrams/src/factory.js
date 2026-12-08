@@ -73,7 +73,7 @@ const [workers, slices] = stack(2, [
     body: ['• One narrow brief each', '• Cheapest model from the device roster', '• Start no workers of their own'],
   },
   {
-    title: 'Slices', kind: 'build', dash: [10, 7], badge: { text: 'planned', kind: 'planned' },
+    title: 'Slices', kind: 'build', dash: [10, 7],
     sub: 'when there are 3+ independent pieces',
     body: ['Slice 0: interfaces, shared types with stub bodies', 'Slices 1, 2, 3: each its own worktree, owned paths, model, check', 'One feature branch: slices merge in dependency order', 'Fewer than 3 pieces: one worker is cheaper'],
   },
@@ -103,37 +103,37 @@ cv.arrow(
 );
 
 // 5 Ship
-const [pr, land, fin, report, rec, garden] = stack(4, [
+const [pr, land, fin, rec, report, garden] = stack(4, [
   { title: 'Open PR', kind: 'ship', fill: '#ffffff', body: ['Only after verify and review pass'] },
   { title: 'Land', kind: 'ship', fill: '#ffffff', body: ['Comments, CI and conflicts driven to merge'] },
   { title: 'Finalize spec', kind: 'ship', fill: '#ffffff', body: ['Reconcile the spec with what shipped'] },
+  {
+    title: 'Run record', kind: 'ship', fill: '#ffffff', sub: 'factory scorecard, no model',
+    body: ['One entry per finished run, failed and aborted included, before the final report'],
+  },
   {
     title: 'One final report', kind: 'ship', sub: 'Carries every agent\'s stage lines',
     body: ['Goal', 'Done, with the check that shows it', 'Next', 'Needs you', 'Found'],
   },
   {
-    title: 'Run record', kind: 'ship', fill: '#ffffff', sub: 'one entry per finished run',
-    body: ['Stamped project, sha, factory version, status'],
-  },
-  {
-    title: 'Garden', kind: 'ship', sub: 'weekly, read-only until you mark a change applied',
-    body: ['Findings: k of n runs, min-data floor', '→ propose a change → you mark it applied', '→ verify: confirmed, not confirmed, regressed or inconclusive'],
-    chips: [{ text: 'you apply the change', kind: 'gate' }],
+    title: 'Garden', kind: 'ship', sub: 'factory garden, no model',
+    body: ['Findings: k of n runs, min-data floor', '→ propose an edit; you edit factory.yml and mark it applied', '→ later runs test it; verify compares before and after (observational)'],
+    chips: [{ text: 'you edit factory.yml', kind: 'gate' }],
   },
 ], 30);
 cv.arrow([[review.r[0] + 2, review.y + 50], [pr.l[0] - 28, review.y + 50], [pr.l[0] - 28, pr.y + 50], [pr.l[0] - 4, pr.y + 50]], { ...A, stroke: PALETTE.ship.stroke });
 down(pr, land, PALETTE.ship.stroke);
 down(land, fin, PALETTE.ship.stroke);
-down(fin, report, PALETTE.ship.stroke);
-down(report, rec, PALETTE.ship.stroke);
-down(rec, garden, PALETTE.ship.stroke);
+down(fin, rec, PALETTE.ship.stroke);
+down(rec, report, PALETTE.ship.stroke);
+down(report, garden, PALETTE.ship.stroke);
 
 // The gardening loop
 const GL = { stroke: '#7446d1', sw: 3, dash: [12, 8] };
 const gy = top + colH - 50;
 cv.arrow([[garden.l[0] - 2, garden.y + 70], [xs[4] - 12, garden.y + 70], [xs[4] - 12, gy], [policy.t[0], gy], [policy.t[0], policy.y + policy.h + 4]], GL);
 cv.arrow([[policy.l[0] - 2, policy.y + 40], [xs[1] - 12, policy.y + 40], [xs[1] - 12, orch.y + 150], [orch.l[0] - 4, orch.y + 150]], GL);
-cv.text('the gardening loop: a verified change reaches the next run', (xs[1] + xs[4]) / 2, gy - 12, 24, { anchor: 'middle', color: GL.stroke, bold: true });
+cv.text('the gardening loop: you apply an edit, the next runs test it, verify compares', (xs[1] + xs[4]) / 2, gy - 12, 24, { anchor: 'middle', color: GL.stroke, bold: true });
 
 const lane = top + colH + 34;
 cv.arrow(
@@ -154,7 +154,7 @@ chain.forEach(([t, k], i) => {
   cx += (typeof w === 'number' ? w : t.length * 15 + 36) + (i < chain.length - 1 ? 50 : 0);
   if (i < chain.length - 1) cv.arrow([[cx - 46, by + 52], [cx - 6, by + 52]], { sw: 2.4, headSize: 12 });
 });
-cv.text('A stage runs only when its trigger fires. A project\'s pipeline.md replaces or extends this list.', M + 330, by + 104, 22, { color: '#495057' });
+cv.text('A stage runs only when its trigger fires. A project\'s factory.yml (or pipeline.md) replaces or extends this list.', M + 330, by + 104, 22, { color: '#495057' });
 cv.text('Human gates', M + 26, by + 172, 32, { bold: true });
 let gx = M + 330;
 for (const t of ['spec approval', 'real money or irreversible action', 'risky-diff finding', 'final report', 'apply a garden change']) {
