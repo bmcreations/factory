@@ -2279,10 +2279,11 @@ def confounders(events: list[dict], entries: dict[int, dict], iid: int, base: li
     e = entries[iid]["entry"]
     out: list[str] = []
     recs = [r for r, _ in base] + [r for r, _ in after]
-    roles: list[str] = []  # roles some record names a model for; a record that used one without naming it reads unknown
+    roles: list[str] = []  # the roles each record's stages resolve to, and the roles it names a model for
     for r in recs:
-        for role in r.get("models") or {}:
-            if role not in roles:
+        used = [resolve_role(stages, s) for s in r.get("stages") or [] if s in stages]
+        for role in [*used, *(r.get("models") or {})]:
+            if role != "human" and role not in roles:
                 roles.append(role)
 
     def models(window, role):
@@ -2296,7 +2297,7 @@ def confounders(events: list[dict], entries: dict[int, dict], iid: int, base: li
 
     for role in roles:
         bc, ac = models(base, role), models(after, role)
-        if len(set(bc) | set(ac)) > 1:
+        if set(bc) != set(ac) or "unknown" in bc or "unknown" in ac:
             out.append(f"model: {role}  baseline {_counts(bc) or 'none'} | after {_counts(ac) or 'none'}")
     other_hash = sum(1 for r, _ in base if r.get("factory_sha256") != e["base_sha256"])
     if other_hash:
