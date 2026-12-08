@@ -52,6 +52,8 @@ class SkillText(unittest.TestCase):
         report = skill.split("## Final report", 1)[1].split("\n## ", 1)[0]
         self.assertIn("`--review-finding PASS:CATEGORY:SEVERITY:COUNT`", report)
         self.assertIn("review pass", report)
+        gate = skill.split("**Review gate**", 1)[1].split("\n", 1)[0]
+        self.assertIn("`<category> <severity> <count>` lines", gate)
         ref = (REPO / "skills" / "factory" / "references" / "scorecard.md").read_text()
         self.assertIn("`review_findings`", ref)
         self.assertIn("`--review-finding PASS:CATEGORY:SEVERITY:COUNT`", ref)

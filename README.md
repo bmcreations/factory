@@ -23,10 +23,9 @@ differential and contract tests), runtime checks and CI gates. `factory validate
 and `render --check` are the existing examples.
 
 What stays as agent judgment (the skill's rules, the worker briefs, review) needs an eval showing
-that it helps, so a rule is kept because it was measured and not because it reads well.
-`factory garden verify` is not that eval. It compares run records before and after an edit to
-`factory.yml`, so it is an observational check and cannot show the edit caused the change. Evals
-for judgment rules are scoped separately.
+that it helps. `factory garden verify` is not that eval: it compares run records before and after
+an edit to `factory.yml`, so it is an observational check and cannot show the edit caused the
+change. Evals for judgment rules are scoped separately.
 
 ## Install
 
