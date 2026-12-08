@@ -111,7 +111,9 @@ enough data` for good. The table then prints one warning on stderr per such mini
 row kinds it holds back and both numbers:
 `factory: warning: findings.window 3 is below findings.min_runs 4: fail_rate, stop_rate,
 strike_rate, wake_ups and fix_rounds rows cannot leave "not enough data"`. `review_category.min_runs`
-above the window gets the same warning.
+above the window gets the same warning, and `review_category.min_runs_with` above it gets
+`... is below review_category.min_runs_with N: review_category_recurs rows can never be a finding`,
+since a row's `k` cannot exceed its `n`.
 
 Without `--policy` every record is read, each row's state is `no policy`, and the output ends with
 `no --policy: counts only, no thresholds applied`. With or without a policy, an improvement entry

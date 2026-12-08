@@ -474,8 +474,14 @@ class ReviewCategory(Garden):
 
     def test_a_window_equal_to_review_category_min_runs_is_not_a_warning(self):
         self.reviewed("r1")
-        _, _, err = self.garden(policy=self.policy(window=4, review={"min_runs": 4}))
+        _, _, err = self.garden(policy=self.policy(window=4, review={"min_runs": 4, "min_runs_with": 4}))
         self.assertNotIn("review_category", err)
+
+    def test_a_window_below_review_category_min_runs_with_warns(self):
+        self.reviewed("r1")
+        _, _, err = self.garden(policy=self.policy(window=4, review={"min_runs_with": 5}))
+        self.assertIn("factory: warning: findings.window 4 is below review_category.min_runs_with 5: "
+                      "review_category_recurs rows can never be a finding", err)
 
     def test_a_policy_without_review_category_is_refused(self):
         self.reviewed("r1")

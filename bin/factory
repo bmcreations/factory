@@ -2156,6 +2156,9 @@ def window_warnings(data: dict, policy: dict) -> list[str]:
     if policy["review_category"]["min_runs"] > findings["window"]:
         out.append(f"findings.window {findings['window']} is below review_category.min_runs "
                    f"{policy['review_category']['min_runs']}: {REVIEW_KIND} rows cannot leave \"not enough data\"")
+    if policy["review_category"]["min_runs_with"] > findings["window"]:  # k never exceeds the window
+        out.append(f"findings.window {findings['window']} is below review_category.min_runs_with "
+                   f"{policy['review_category']['min_runs_with']}: {REVIEW_KIND} rows can never be a finding")
     return out
 
 
