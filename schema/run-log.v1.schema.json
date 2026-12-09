@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bmcreations/factory/schema/run-log.v1.schema.json",
+  "title": "factory run log event, version 1",
+  "description": "One line of a run log, the JSON Lines file `factory next` keeps for one run. `factory next start` writes line 1 and `factory next record` appends the rest; each event is checked against this before it is appended and again when the log is read. Line 1 is always a `start` event.",
+  "oneOf": [
+    {"$ref": "#/$defs/start"},
+    {"$ref": "#/$defs/stage"},
+    {"$ref": "#/$defs/gate"},
+    {"$ref": "#/$defs/rescope"},
+    {"$ref": "#/$defs/fact"}
+  ],
+  "$defs": {
+    "seq": {"description": "The line number: 1..N in order.", "type": "integer", "minimum": 1},
+    "ts": {"description": "When the event was written, UTC, to the second.", "type": "string", "minLength": 1},
+    "id": {"type": "string", "minLength": 1},
+    "facts": {
+      "description": "Fact name to value, as given with --fact.",
+      "type": "object",
+      "additionalProperties": {"type": "boolean"}
+    },
+    "start": {
+      "type": "object",
+      "required": ["seq", "ts", "event", "log_version", "project", "ask", "facts", "platforms", "factory_sha256"],
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "event": {"const": "start"},
+        "log_version": {"const": 1},
+        "project": {"$ref": "#/$defs/id"},
+        "ask": {"$ref": "#/$defs/id"},
+        "facts": {"$ref": "#/$defs/facts"},
+        "platforms": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "factory_sha256": {"description": "SHA-256 of the factory.yml bytes the run started with.", "type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "factory_version": {"description": "The plugin version that wrote line 1.", "type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "stage": {
+      "type": "object",
+      "required": ["seq", "ts", "event", "stage", "result"],
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "event": {"const": "stage"},
+        "stage": {"$ref": "#/$defs/id"},
+        "result": {"enum": ["started", "passed", "failed"]}
+      },
+      "additionalProperties": false
+    },
+    "gate": {
+      "type": "object",
+      "required": ["seq", "ts", "event", "gate", "outcome"],
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "event": {"const": "gate"},
+        "gate": {"$ref": "#/$defs/id"},
+        "outcome": {"enum": ["raised", "approved", "rejected", "overridden"]}
+      },
+      "additionalProperties": false
+    },
+    "rescope": {
+      "type": "object",
+      "required": ["seq", "ts", "event", "stage"],
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "event": {"const": "rescope"},
+        "stage": {"description": "The target whose count is reset.", "$ref": "#/$defs/id"}
+      },
+      "additionalProperties": false
+    },
+    "fact": {
+      "type": "object",
+      "required": ["seq", "ts", "event", "facts"],
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "event": {"const": "fact"},
+        "facts": {"$ref": "#/$defs/facts", "minProperties": 1}
+      },
+      "additionalProperties": false
+    }
+  }
+}
