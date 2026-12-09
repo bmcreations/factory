@@ -8,9 +8,10 @@ from pathlib import Path
 
 import yaml
 
-from tests.helpers import FIXTURES, V1_DEFAULT, run
+from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, run
 
 ALPHA = FIXTURES / "next" / "alpha.yml"
+PLAN_UNCHANGED = FIXTURES / "next" / "plan-unchanged.json"  # what `plan` printed at 46f768e
 
 
 class Run(unittest.TestCase):
@@ -70,6 +71,14 @@ class Run(unittest.TestCase):
         """ask change: build and check pass; ship's before gate waits on its role."""
         self.start("change", *facts)
         self.rec("build:started", "build:passed", "check:started", "check:passed")
+
+    def variant(self, *edits):
+        """Point self.cfg at alpha.yml with each (old, new) text edit applied; call before start."""
+        text = ALPHA.read_text()
+        for old, new in edits:
+            self.assertIn(old, text)
+            text = text.replace(old, new, 1)
+        self.cfg.write_text(text)
 
     def stop_on_strikes(self):
         """Two strikes on build, one from check and one from audit, with the rescope between."""
@@ -185,6 +194,47 @@ class ExitOk(Run):
         self.next_is("run stage=draft attempt=1 of=2 state=ready")
         self.rec("draft:started", "draft:passed")
         self.next_is("wait gate=draft-approval stage=draft at=after approver=human", code=1)
+
+    def test_a_cleared_gate_is_asked_again_after_its_stage_is_sent_back(self):
+        self.to_ship()
+        self.record("--gate", "ship-go=approved")
+        self.rec("ship:started", "ship:failed")
+        self.next_is("wait gate=ship-go stage=ship at=before approver=reviewer.routine")
+
+    def test_a_chained_on_fail_edge_counts_loop_and_run_attempts_alike(self):
+        self.variant(("    on_fail: build\n    gates:\n      - {id: audit-findings",
+                      "    on_fail: check\n    gates:\n      - {id: audit-findings"))
+        self.start("change", "needs_audit=true")
+        self.rec("build:started", "build:passed", "check:started", "check:passed", "audit:started", "audit:failed")
+        self.next_is("loop from=audit to=check attempt=1 of=2")
+        self.rec("check:started")
+        self.next_is("run stage=check attempt=1 of=2 state=running")
+        self.rec("check:failed")
+        self.next_is("loop from=check to=build attempt=2 of=2")
+        self.rec("build:started")
+        self.next_is("run stage=build attempt=2 of=2 state=running")
+
+    def test_the_worked_trace_on_the_default_file(self):
+        shutil.copy(DEFAULT, self.cfg)
+        self.assertEqual(self.start("change", "behavior_change=true"), f"started seq 1  factory.yml {self.digest()[:12]}\n")
+        self.next_is("run stage=implement attempt=1 of=2 state=ready")
+        self.rec("implement:started", "implement:passed", "verify:started", "verify:failed")
+        self.next_is("loop from=verify to=implement attempt=2 of=2")
+        self.rec("implement:started", "implement:passed", "verify:started", "verify:passed", "review:started",
+                 "review:failed")
+        self.next_is("rescope stage=implement from=review left=1 of=1")
+        self.assertEqual(self.record("--rescope", "implement")[0], 0)
+        self.next_is("loop from=review to=implement attempt=1 of=2")
+        self.rec(*["implement:started", "implement:passed", "verify:started", "verify:failed"] * 2)
+        self.next_is("stop stage=implement from=verify reason=strikes-exhausted", code=1)
+        self.refused("--stage", "implement", "--result", "started", reason="the run has stopped")
+        self.assertEqual(self.n("scorecard-args")[:2],
+                         (0, "--status failed --stages start,implement,verify,review "
+                             "--loop verify=2 --loop review=1 --strike implement=2\n"))
+        self.log = self.dir / "spec.jsonl"
+        self.start("plan-or-spec")
+        self.rec("spec:started", "spec:passed")
+        self.next_is("wait gate=spec-approval stage=spec at=after approver=human", code=1)
 
     def test_an_on_finding_gate_raised_then_approved_returns_to_the_running_stage(self):
         self.start("change", "needs_audit=true", "risky=true")
@@ -315,6 +365,17 @@ class ExitOne(Run):
         self.rec("build:started")
         self.refused("--fact", "needs_audit=true", reason="build is running")
 
+    def test_a_fact_that_moves_a_failed_stage_to_another_target_is_refused(self):
+        self.variant(("  risky: The change is risky.\n", "  risky: The change is risky.\n  no_build: There is no build.\n"),
+                     ("skip:\n", "skip:\n  - {stage: build, reason: no build, text: may be skipped when there is no build., "
+                                  "when: {no_build: true}}\n"))
+        self.start("draft-first")  # build is not the ask's first stage, so the skip rule can drop it
+        self.rec("draft:started", "draft:passed")
+        self.record("--gate", "draft-approval=approved")
+        self.rec("build:started", "build:passed", "check:started", "check:failed")
+        self.refused("--fact", "no_build=true", reason="it would move the on_fail target of check")
+        self.next_is("loop from=check to=build attempt=2 of=2")
+
     def test_any_event_after_done_is_refused(self):
         self.to_ship()
         self.record("--gate", "ship-go=approved")
@@ -410,6 +471,24 @@ class ExitUsage(Run):
         self.record("--gate", "ship-go=rejected")
         self.assert_usage(self.n("scorecard-args", "--aborted"), "--aborted: the run is over")
 
+    def test_a_config_broken_mid_run_is_refused_on_the_pin(self):
+        self.start()
+        then = self.digest()
+        self.cfg.write_text("version: [\n")
+        for args in ((), ("record", "--stage", "build", "--result", "started")):
+            with self.subTest(args=args):
+                self.assert_usage(self.n(*args), f"is not the file this run started with ({then[:12]} then")
+
+    def test_line_1_without_a_whole_log_version(self):
+        missing = self.first()
+        del missing["log_version"]
+        for ev, want in ((missing, ":1: does not fit run-log.v1.schema.json"),
+                         (self.first(log_version=1.0), ":1: log_version 1.0 is not a whole number"),
+                         (self.first(log_version=True), ":1: log_version true is not a whole number")):
+            with self.subTest(ev.get("log_version")):
+                self.write_log(ev)
+                self.assert_usage(self.n(), f"{self.log}{want}")
+
     def test_a_config_that_does_not_load_or_validate(self):
         self.assert_usage(self.n("start", "--ask", "change", config=FIXTURES / "bad-yaml.yml"))
         broken = self.dir / "broken.yml"
@@ -435,6 +514,18 @@ class ExitVersion(Run):
         code, out, err = self.n()
         self.assertEqual((code, out), (3, ""))
         self.assertIn(f"{self.log}:1: log_version 2", err)
+
+
+class Unchanged(unittest.TestCase):
+    def test_plan_output_matches_46f768e(self):
+        """stdout, exit code and board file of `plan` on the default file and multi.yml, as 46f768e printed them."""
+        with tempfile.TemporaryDirectory() as d:
+            for i, case in enumerate(json.loads(PLAN_UNCHANGED.read_text())):
+                with self.subTest(config=case["config"], args=case["args"]):
+                    board = Path(d) / f"b{i}.json"
+                    code, out, err = run("plan", "--config", REPO / case["config"], *case["args"], "--board-file", board)
+                    self.assertEqual((code, out), (case["exit"], case["stdout"]), err)
+                    self.assertEqual(json.loads(board.read_text()), case["board"])
 
 
 if __name__ == "__main__":

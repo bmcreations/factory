@@ -1,0 +1,1658 @@
+[
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: verify fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, verify, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify",
+    "text": "verify",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "verify"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 open PR (review skipped: copy, flag or config only)\nstage: open PR \u2192 land\nstage: land \u2192 finalize spec\ntasks: implement, open-pr, land, finalize-spec once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   },
+   {
+    "key": "finalize-spec",
+    "text": "finalize spec",
+    "labels": {
+     "step": "finalize-spec",
+     "slice": "none",
+     "role": "orchestrator"
+    },
+    "needs": [
+     "land"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: verify fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, verify, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify",
+    "text": "verify",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "verify"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: verify fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify",
+    "text": "verify",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "verify"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 open PR (review skipped: copy, flag or config only)\nstage: open PR \u2192 land\nstage: land \u2192 finalize spec\ngates: spec-approval (after spec)\ntasks: implement, open-pr, land, finalize-spec once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   },
+   {
+    "key": "finalize-spec",
+    "text": "finalize spec",
+    "labels": {
+     "step": "finalize-spec",
+     "slice": "none",
+     "role": "orchestrator"
+    },
+    "needs": [
+     "land"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: verify fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify",
+    "text": "verify",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "verify"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "ambiguous"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: verify fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify",
+    "text": "verify",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "verify"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 open PR (review skipped: copy, flag or config only)\nstage: open PR \u2192 land\nstage: land \u2192 finalize spec\ngates: spec-approval (after spec)\ntasks: implement, open-pr, land, finalize-spec once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   },
+   {
+    "key": "finalize-spec",
+    "text": "finalize spec",
+    "labels": {
+     "step": "finalize-spec",
+     "slice": "none",
+     "role": "orchestrator"
+    },
+    "needs": [
+     "land"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\nloop: verify fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\nloop: review fails \u2192 implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify",
+    "text": "verify",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "verify"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 research\ntasks: research once\n",
+  "board": [
+   {
+    "key": "research",
+    "text": "research",
+    "labels": {
+     "step": "research",
+     "slice": "none",
+     "role": "researcher"
+    },
+    "needs": []
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 research\ntasks: research once\n",
+  "board": [
+   {
+    "key": "research",
+    "text": "research",
+    "labels": {
+     "step": "research",
+     "slice": "none",
+     "role": "researcher"
+    },
+    "needs": []
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "touches_hotspot=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 research\ntasks: research once\n",
+  "board": [
+   {
+    "key": "research",
+    "text": "research",
+    "labels": {
+     "step": "research",
+     "slice": "none",
+     "role": "researcher"
+    },
+    "needs": []
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "copy_flag_or_config_only=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 research\ntasks: research once\n",
+  "board": [
+   {
+    "key": "research",
+    "text": "research",
+    "labels": {
+     "step": "research",
+     "slice": "none",
+     "role": "researcher"
+    },
+    "needs": []
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 parity\nstage: parity \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\ngates: spec-approval (after spec)\ntasks: implement alpha implementer.first; implement beta implementer.port; verify, review, open-pr, land per platform; parity once\n",
+  "board": [
+   {
+    "key": "implement-alpha",
+    "text": "implement (alpha)",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": []
+   },
+   {
+    "key": "implement-beta",
+    "text": "implement (beta)",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.port",
+     "platform": "beta"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify-alpha",
+    "text": "verify (alpha)",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": [
+     "implement-alpha"
+    ]
+   },
+   {
+    "key": "verify-beta",
+    "text": "verify (beta)",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "implement-beta"
+    ]
+   },
+   {
+    "key": "parity",
+    "text": "parity",
+    "labels": {
+     "step": "parity",
+     "slice": "none",
+     "role": "reviewer.parity"
+    },
+    "needs": [
+     "verify-alpha",
+     "verify-beta"
+    ]
+   },
+   {
+    "key": "review-alpha",
+    "text": "review (alpha)",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine",
+     "platform": "alpha"
+    },
+    "needs": [
+     "verify-alpha"
+    ]
+   },
+   {
+    "key": "review-beta",
+    "text": "review (beta)",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine",
+     "platform": "beta"
+    },
+    "needs": [
+     "verify-beta"
+    ]
+   },
+   {
+    "key": "open-pr-alpha",
+    "text": "open PR (alpha)",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": [
+     "review-alpha"
+    ]
+   },
+   {
+    "key": "open-pr-beta",
+    "text": "open PR (beta)",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "review-beta"
+    ]
+   },
+   {
+    "key": "land-alpha",
+    "text": "land (alpha)",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": [
+     "open-pr-alpha"
+    ]
+   },
+   {
+    "key": "land-beta",
+    "text": "land (beta)",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "open-pr-beta"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "touches_hotspot=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 hotspot-check\nstage: hotspot-check \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\ngates: spec-approval (after spec), hotspot-findings (on finding in hotspot-check)\ntasks: implement beta implementer.first; hotspot-check, review, open-pr, land on beta\n",
+  "board": [
+   {
+    "key": "implement-beta",
+    "text": "implement (beta)",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": []
+   },
+   {
+    "key": "hotspot-check-beta",
+    "text": "hotspot-check (beta)",
+    "labels": {
+     "step": "hotspot-check",
+     "slice": "none",
+     "role": "reviewer.redteam",
+     "platform": "beta"
+    },
+    "needs": [
+     "implement-beta"
+    ]
+   },
+   {
+    "key": "review-beta",
+    "text": "review (beta)",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine",
+     "platform": "beta"
+    },
+    "needs": [
+     "implement-beta",
+     "hotspot-check-beta"
+    ]
+   },
+   {
+    "key": "open-pr-beta",
+    "text": "open PR (beta)",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "review-beta"
+    ]
+   },
+   {
+    "key": "land-beta",
+    "text": "land (beta)",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "open-pr-beta"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "copy_flag_or_config_only=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 spec\nstage: spec \u2192 implement\nstage: implement \u2192 open PR (review skipped: copy, flag or config only)\nstage: open PR \u2192 land\ngates: spec-approval (after spec)\ntasks: implement, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\ntasks: implement, review, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "review",
+    "text": "review",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 verify\nstage: verify \u2192 parity\nstage: parity \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\ntasks: implement alpha implementer.first; implement beta implementer.port; verify, review, open-pr, land per platform; parity once\n",
+  "board": [
+   {
+    "key": "implement-alpha",
+    "text": "implement (alpha)",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": []
+   },
+   {
+    "key": "implement-beta",
+    "text": "implement (beta)",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.port",
+     "platform": "beta"
+    },
+    "needs": []
+   },
+   {
+    "key": "verify-alpha",
+    "text": "verify (alpha)",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": [
+     "implement-alpha"
+    ]
+   },
+   {
+    "key": "verify-beta",
+    "text": "verify (beta)",
+    "labels": {
+     "step": "verify",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "implement-beta"
+    ]
+   },
+   {
+    "key": "parity",
+    "text": "parity",
+    "labels": {
+     "step": "parity",
+     "slice": "none",
+     "role": "reviewer.parity"
+    },
+    "needs": [
+     "verify-alpha",
+     "verify-beta"
+    ]
+   },
+   {
+    "key": "review-alpha",
+    "text": "review (alpha)",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine",
+     "platform": "alpha"
+    },
+    "needs": [
+     "verify-alpha"
+    ]
+   },
+   {
+    "key": "review-beta",
+    "text": "review (beta)",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine",
+     "platform": "beta"
+    },
+    "needs": [
+     "verify-beta"
+    ]
+   },
+   {
+    "key": "open-pr-alpha",
+    "text": "open PR (alpha)",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": [
+     "review-alpha"
+    ]
+   },
+   {
+    "key": "open-pr-beta",
+    "text": "open PR (beta)",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "review-beta"
+    ]
+   },
+   {
+    "key": "land-alpha",
+    "text": "land (alpha)",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "alpha"
+    },
+    "needs": [
+     "open-pr-alpha"
+    ]
+   },
+   {
+    "key": "land-beta",
+    "text": "land (beta)",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "open-pr-beta"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "touches_hotspot=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 hotspot-check\nstage: hotspot-check \u2192 review\nstage: review \u2192 open PR\nstage: open PR \u2192 land\ngates: hotspot-findings (on finding in hotspot-check)\ntasks: implement beta implementer.first; hotspot-check, review, open-pr, land on beta\n",
+  "board": [
+   {
+    "key": "implement-beta",
+    "text": "implement (beta)",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": []
+   },
+   {
+    "key": "hotspot-check-beta",
+    "text": "hotspot-check (beta)",
+    "labels": {
+     "step": "hotspot-check",
+     "slice": "none",
+     "role": "reviewer.redteam",
+     "platform": "beta"
+    },
+    "needs": [
+     "implement-beta"
+    ]
+   },
+   {
+    "key": "review-beta",
+    "text": "review (beta)",
+    "labels": {
+     "step": "review",
+     "slice": "none",
+     "role": "reviewer.routine",
+     "platform": "beta"
+    },
+    "needs": [
+     "implement-beta",
+     "hotspot-check-beta"
+    ]
+   },
+   {
+    "key": "open-pr-beta",
+    "text": "open PR (beta)",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "review-beta"
+    ]
+   },
+   {
+    "key": "land-beta",
+    "text": "land (beta)",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first",
+     "platform": "beta"
+    },
+    "needs": [
+     "open-pr-beta"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "copy_flag_or_config_only=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 implement\nstage: implement \u2192 open PR (review skipped: copy, flag or config only)\nstage: open PR \u2192 land\ntasks: implement, open-pr, land once\n",
+  "board": [
+   {
+    "key": "implement",
+    "text": "implement",
+    "labels": {
+     "step": "implement",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": []
+   },
+   {
+    "key": "open-pr",
+    "text": "open PR",
+    "labels": {
+     "step": "open-pr",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "implement"
+    ]
+   },
+   {
+    "key": "land",
+    "text": "land",
+    "labels": {
+     "step": "land",
+     "slice": "none",
+     "role": "implementer.first"
+    },
+    "needs": [
+     "open-pr"
+    ]
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 parity\ntasks: parity once\n",
+  "board": [
+   {
+    "key": "parity",
+    "text": "parity",
+    "labels": {
+     "step": "parity",
+     "slice": "none",
+     "role": "reviewer.parity"
+    },
+    "needs": []
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 parity\ntasks: parity once\n",
+  "board": [
+   {
+    "key": "parity",
+    "text": "parity",
+    "labels": {
+     "step": "parity",
+     "slice": "none",
+     "role": "reviewer.parity"
+    },
+    "needs": []
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "touches_hotspot=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 parity\ntasks: parity once\n",
+  "board": [
+   {
+    "key": "parity",
+    "text": "parity",
+    "labels": {
+     "step": "parity",
+     "slice": "none",
+     "role": "reviewer.parity"
+    },
+    "needs": []
+   }
+  ]
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "copy_flag_or_config_only=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start \u2192 parity\ntasks: parity once\n",
+  "board": [
+   {
+    "key": "parity",
+    "text": "parity",
+    "labels": {
+     "step": "parity",
+     "slice": "none",
+     "role": "reviewer.parity"
+    },
+    "needs": []
+   }
+  ]
+ }
+]
