@@ -48,7 +48,7 @@ Brandon McAnsh approves this spec and merges the PR.
 | `--fact NAME=true\|false`, `--platforms`, checked against the config | `parse_facts`, `:876`; `cmd_plan`, `:1037` | reused by `next start` and `next record --fact` |
 | A gate applies when its `when` matches; every gate with its stage, `at` and `approver` | `matches`, `:592`; `gates_of`, `:211` | reused |
 | `on_fail` names a stage that runs earlier | `v2_checks`, `:467-478` | relied on: a loop always goes backwards |
-| The fix-loop bound printed per `on_fail` edge | `loop_lines`, `:618` | `next` enforces the bound that line only prints |
+| The fix-loop bound printed per `on_fail` edge | `loop_lines`, `:618` | `next` enforces that bound, counted per target: edges into one stage share it. The printed line is unchanged |
 | SHA-256 of the config's bytes, stored as `factory_sha256` | `record_config`, `:1961` | the same hash pins a run log |
 | Append one JSON event under `flock`, then `fsync` | `Ramp.append`, `:1665` | the run log is appended the same way |
 | Run-record flags `--stages`, `--skipped`, `--gate`, `--loop`, `--strike` | `run_fields`, `:2002` | `scorecard-args` prints them; `scorecard` itself is unchanged |
@@ -64,8 +64,8 @@ edits `bin/factory`. Two assumptions:
 
 - Version **0.4.7**: `origin/feat/factory-derive` (0.4.6 at `8ed57c1`) merges first; whichever
   lands second takes the next number. Not 0.5.0, which `AGENTS.md` keeps for dropping version 1.
-- The sender-check paragraph under Human gates in `SKILL.md`, uncommitted on this branch when
-  this was written, is committed before the `SKILL.md` edits below.
+- The sender-check paragraph under Human gates in `SKILL.md` is in place before the `SKILL.md`
+  edits below.
 
 ## Owned paths
 
@@ -122,8 +122,13 @@ State is recomputed on every call and never stored.
 - **Plan.** `kept` and `skipped` from `build_plan` for the logged ask and platforms, with the
   facts of line 1 overlaid by each `fact` event in order. `kept` is one linear order; `start`,
   when the config has that stage, counts as passed at line 1.
-- **Per stage.** `passed`, `running`, `fails` (failed results since its last rescope), `rescopes`
-  used, and `sent back from` (set when a later stage returns work to it).
+- **Per stage.** `passed`, `running`, and `sent back from` (set when a later stage returns work to
+  it). A stage's **target** is its `on_fail` stage when that stage is in `kept`, else itself.
+- **Per target.** `fails` (failed results of every stage with that target since its last rescope)
+  and `rescopes` used. Strikes count against the target, not the failing stage; the owner chose
+  this at approval. On the default file `verify` and `review` return to `implement` and `implement`
+  has no `on_fail`, so the three share one count, as in "fails the same task" (`SKILL.md`, Two
+  strikes).
 - **Per gate.** `cleared`, and for an `on-finding` gate `raised`.
 
 With `m` = `limits.two_strikes.attempts`, `r` = `limits.two_strikes.rescopes`, and `X` the first
@@ -131,14 +136,15 @@ stage in `kept` that has not passed, `factory next` prints the first action that
 
 | # | Condition | Action |
 |---|---|---|
-| 1 | a stage has `fails = m` and `rescopes = r` | `stop`, reason `strikes-exhausted` |
+| 1 | a target has `fails = m` and `rescopes = r` | `stop`, reason `strikes-exhausted` |
 | 2 | a `before` gate was rejected | `stop`, reason `gate-rejected` |
-| 3 | a stage has `fails = m` and `rescopes < r` | `rescope`, with `r - rescopes` left |
+| 3 | a target has `fails = m` and `rescopes < r` | `rescope`, with `r - rescopes` left |
 | 4 | a raised `on-finding` gate has no answer; else a passed stage before `X` has an uncleared `after` gate; else `X` has an uncleared `before` gate (gates whose `when` holds, in `gates_of` order) | `wait` |
 | 5 | `X` is running, or ready | `run`, `state=running` or `state=ready`; `loop` instead when `X` was sent back from a later stage and has not started since |
 | 6 | no `X` | `done` |
 
-`attempt` is `fails + 1`: of the stage itself on a `run` line, of the failing stage on a `loop`.
+`attempt` is `fails + 1` of the named stage's target (on a `loop` line, of `to`). On a `rescope` or
+`stop` line `stage` is the target and `from` is the stage whose failed result reached `m`.
 
 What `record` accepts, and what each event does:
 
@@ -146,17 +152,16 @@ What `record` accepts, and what each event does:
 |---|---|---|
 | `--stage S --result started` | the action is `run S` with `state=ready`, or `loop` to `S` | `S` is running |
 | `--stage S --result passed` | `S` is running and no gate is waiting | `S` has passed |
-| `--stage S --result failed` | `S` is running and no gate is waiting | `S.fails += 1`; work is sent back (below) |
-| `--rescope S` | the action is `rescope S` | `S.rescopes += 1`, `S.fails = 0` |
+| `--stage S --result failed` | `S` is running and no gate is waiting | `fails` of `S`'s target `+= 1`; work is sent back (below) |
+| `--rescope T` | the action is `rescope T` (`T` is a target) | `T.rescopes += 1`, `T.fails = 0` |
 | `--gate G=raised` | `G` is `on-finding`, its `when` holds, its stage is running | `G` waits |
 | `--gate G=approved`, `G=overridden` | the action is `wait G` | `G` is cleared |
 | `--gate G=rejected` | the action is `wait G` | `before`: rule 2. `after`, `on-finding`: work is sent back, and `fails` does not change |
 | `--fact ...` | no stage is running and the action is not `stop` or `done` | the plan is recomputed |
 
-**Sent back.** From stage `S` the target `T` is `S.on_fail` when that stage is in `kept`, else `S`
-itself (the default's `implement`, `spec` and `land` have no `on_fail`). Every `kept` stage from
-`T` to `S` becomes not passed and not running, and its gates lose `cleared`, so a gate is asked
-again when its stage runs again. When `T` is not `S`, `T` is marked sent back from `S`.
+**Sent back.** From stage `S` with target `T`, every `kept` stage from `T` to `S` becomes not
+passed and not running, and its gates lose `cleared`, so a gate is asked again when its stage runs
+again. When `T` is not `S`, `T` is marked sent back from `S`.
 
 Anything else is refused: `record` prints `refused: <event>: <reason>; next: <the current
 action>`, appends nothing and exits 1. After `stop` and after `done` no event is accepted.
@@ -173,9 +178,9 @@ numbers are integers, and `of` is keyed `attempts` on `run` and `loop`, `rescope
 ```text
 next: run stage=<id> attempt=<n> of=<m> state=ready|running
 next: loop from=<id> to=<id> attempt=<n> of=<m>
-next: rescope stage=<id> left=<k> of=<r>
+next: rescope stage=<id> from=<id> left=<k> of=<r>
 next: wait gate=<id> stage=<id> at=before|after|on-finding approver=human|<role>
-next: stop stage=<id> reason=strikes-exhausted
+next: stop stage=<id> from=<id> reason=strikes-exhausted
 next: stop gate=<id> stage=<id> reason=gate-rejected
 next: done
 ```
@@ -202,21 +207,23 @@ $ N start --ask change --fact behavior_change=true     → started seq 1  factor
 $ N                                                    → next: run stage=implement attempt=1 of=2 state=ready
   implement started, passed; verify started, failed
 $ N                                                    → next: loop from=verify to=implement attempt=2 of=2
-  implement started, passed; verify started, failed
-$ N                                                    → next: rescope stage=verify left=1 of=1
-$ N record --rescope verify; N                         → next: loop from=verify to=implement attempt=1 of=2
-  the same two rounds fail again
-$ N                                                    → next: stop stage=verify reason=strikes-exhausted   (exit 1)
+  implement started, passed; verify started, passed; review started, failed
+$ N                                                    → next: rescope stage=implement from=review left=1 of=1
+$ N record --rescope implement; N                      → next: loop from=review to=implement attempt=1 of=2
+  implement started, passed; verify started, failed; then the same again
+$ N                             → next: stop stage=implement from=verify reason=strikes-exhausted   (exit 1)
 $ N record --stage implement --result started          → refused: ...   (exit 1, log unchanged)
-$ N scorecard-args  → --status failed --stages start,implement,verify --loop verify=3 --strike verify=2
+$ N scorecard-args
+  → --status failed --stages start,implement,verify,review --loop verify=2 --loop review=1 --strike implement=2
   with --ask plan-or-spec, once spec has passed:
 $ N                 → next: wait gate=spec-approval stage=spec at=after approver=human   (exit 1)
 ```
 
 ## Feeding the scorecard
 
-`scorecard-args` prints one line of flags for `factory scorecard record`. Every token is a config
-id, a fixed word or a whole number, so the line needs no quoting.
+`scorecard-args` prints one line of flags for `factory scorecard record`, in the order of this
+table, a repeated flag in config order. Every token is a config id, a fixed word or a whole number,
+so the line needs no quoting.
 
 | Flag | From the log |
 |---|---|
@@ -224,21 +231,29 @@ id, a fixed word or a whole number, so the line needs no quoting.
 | `--stages` | `start` when the config has it, then each stage with a `started` event, in the order of its first one |
 | `--skipped` | the plan's `skipped` stages that never started; omitted when there are none |
 | `--gate G=o1,o2` | one flag per gate, its `approved`, `rejected` and `overridden` outcomes in log order; `raised` is not an outcome |
-| `--loop S=N` | failed results of `S`, less the one that ended the run in `stop`; omitted at 0 |
-| `--strike S=N` | times `S.fails` reached `m`; omitted at 0 |
+| `--loop S=N` | keyed by the failing stage: failed results of `S`, less the one that ended the run in `stop`; omitted at 0 |
+| `--strike T=N` | keyed by the target: times `T.fails` reached `m`; omitted at 0 |
+
+`loops` stay keyed by the failing stage because `garden` reads them so: `stage/<s>:fail_rate` tests
+`loops[s]`, and a role's `fix_rounds` maps each key through that stage's `on_fail` itself
+(`metric_point`, `bin/factory:2318`). `strikes` move to the target, whose count it is:
+`stage/<s>:strike_rate` then names the stage whose task was handed back. `scorecard record` accepts
+both, since a target has always started.
 
 The log does not hold `--task`, `--config`, `--role-model`, `--review-finding`, `--wake`,
 `--spec-changed`, `--findings`, `--worst`, `--overridden`, `--stamp-file` or `--note`; the caller
 still passes those. `--stage-lines` cannot be combined with the printed `--stages`. `stage_reached`
 is not fixed here: `scorecard record` sets it to the last entry of `--stages`, the last stage to
-start for the first time, which is not always the stage a run stopped at.
+start for the first time, which is not always the stage a run stopped at (`review` in the trace
+above, which stopped on a `verify` failure). A stopping stage with no earlier failure of its own
+then has no `loops` entry either, and `garden` counts no failure of it for that run.
 
 ## Numbers
 
 This spec adds no threshold; the two it enforces are the project's. The default `{attempts: 2,
-rescopes: 1}` allows `2 × (1 + 1) = 4` failed results of one stage, and the fourth prints `stop`.
-The count is per failing stage (open decision 1): `verify` and `review` both return to `implement`,
-each with its own four. With `rescopes: 0`, failure number `attempts` prints `stop`.
+rescopes: 1}` allows `2 × (1 + 1) = 4` failed results per target, and the fourth prints `stop`. On
+the default file `implement`, `verify` and `review` share those four, and every other stage has its
+own. With `rescopes: 0`, failure number `attempts` prints `stop`.
 
 ## Upgrade and compatibility
 
@@ -249,26 +264,31 @@ hand-counted `scorecard record` flags still work. Only this command refuses a ve
 ## Tests
 
 `tests/test_next.py` drives the CLI through `tests/helpers.run`, with logs in temp dirs.
-`tests/fixtures/next/alpha.yml` is a version 2 file with an `on_fail` edge, a `before`, an `after`
-and an `on-finding` gate (one with a role approver), a skip rule and a trigger.
+`tests/fixtures/next/alpha.yml` is a version 2 file with two `on_fail` edges into one stage, a
+stage that can fail with no `on_fail`, a `before`, an `after` and an `on-finding` gate (one with a
+role approver), a skip rule and a trigger.
 
 **Exit 0**
 - `start`, then `run` for the ask's first stage; `start` again with the same inputs writes nothing.
 - A clean run to `done`, each line as specified; `--json` carries the same fields.
 - Fail, then `loop` over `on_fail` with `attempt=2`; the target's `started` turns it into `run`.
   A failed stage with no `on_fail` prints `run` for itself.
-- Attempts exhausted: `rescope` with `left=1 of=1`; after `--rescope`, `attempt=1` again.
+- Attempts exhausted by one failure each of two stages with one target: `rescope` names the target,
+  `from` the second stage, `left=1 of=1`; after `--rescope`, `attempt=1` again. A failure of a
+  stage with another target leaves that count alone.
 - A stage skipped by a fact is never named. A `fact` event between stages adds a triggered stage.
 - A gate approved, and one overridden, both clear. A role-approver gate prints `wait`, exit 0.
 - An `after` gate rejected sends the stage back with `fails` unchanged and is asked again. An
   `on-finding` gate raised, then approved, returns to `run` with `state=running`.
 - `scorecard-args` output, appended to `scorecard record --task t1 --config ...` in a temp state
-  dir, exits 0; the record in `ramp-log.yml` holds the expected `loops`, `strikes` and `gates`.
+  dir, exits 0; `ramp-log.yml` holds the expected `loops` (by failing stage), `strikes` (by target)
+  and `gates`.
 - A different `factory_version` in line 1 warns on stderr and prints the same line.
 
 **Exit 1**
-- A `human` gate pending: `wait`. Rescopes exhausted: `stop`, `strikes-exhausted`. A `before` gate
-  rejected: `stop`, `gate-rejected`. `scorecard-args` on an open run without `--aborted`.
+- A `human` gate pending: `wait`. Rescopes exhausted across two stages with one target: `stop`
+  names the target. A `before` gate rejected: `stop`, `gate-rejected`. `scorecard-args` on an open
+  run without `--aborted`.
 - `record` refused, log byte-identical: `started` after `stop`, for a skipped stage, and out of
   order; `passed` for a stage not running; `--rescope` when not offered; a gate answer when none
   waits; `raised` on a `before` gate; a `fact` while a stage runs; any event after `done`.
@@ -317,12 +337,9 @@ claude plugin validate .
 
 ## Open decisions
 
-Each has a default the implementer follows unless the owner says otherwise.
+Decision 1 was settled at approval (see "Changes after approval"); 2 to 11 keep their numbers. Each
+has a default the implementer follows unless the owner says otherwise.
 
-1. **Strikes are counted per failing stage.** Default: `verify` failing twice exhausts `verify`,
-   whatever `review` did; `loop_lines` and the scorecard's `loops` and `strikes` count the same
-   way. The other choice counts against the `on_fail` target: on the default file `verify`,
-   `review` and `implement` then share one set of four.
 2. **`wait` on a human gate and `stop` exit 1, as does a refused `record`.** Default: yes, so a
    script can branch on the code. The other choice exits 0 for every printed action.
 3. **A changed config is refused, exit 2.** Default: refuse. The other choice warns and goes on,
@@ -348,3 +365,14 @@ Each has a default the implementer follows unless the owner says otherwise.
     path. The other choice adds `--run-id ID`, resolved under the scorecard's state dir.
 11. **Wake-ups stay hand-counted.** Default: no `wake` event, so `--wake` is the one count the
     orchestrator still keeps. The other choice adds `record --wake STAGE`, which changes no state.
+
+## Changes after approval
+
+From the owner's review of this spec (2026-12-09):
+
+- **Strikes count against the `on_fail` target** (was open decision 1, whose default counted per
+  failing stage). Changed with it: the per-target state and rules 1 and 3; `rescope` and `stop`
+  lines name the target as `stage` and gain `from`; `record --rescope` takes the target; the worked
+  trace; `--strike` is keyed by the target while `--loop` stays by failing stage; Numbers; the
+  tests and the fixture.
+- The defaults of decisions 2 to 11 stand as written.
