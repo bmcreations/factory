@@ -80,6 +80,16 @@ class Run(unittest.TestCase):
             text = text.replace(old, new, 1)
         self.cfg.write_text(text)
 
+    def past_draft_with_no_build_fact(self):
+        """alpha.yml plus a no_build fact that skips build; ask draft-first, since a skip rule cannot drop
+        the ask's first stage; the draft passed and approved."""
+        self.variant(("  risky: The change is risky.\n", "  risky: The change is risky.\n  no_build: There is no build.\n"),
+                     ("skip:\n", "skip:\n  - {stage: build, reason: no build, text: may be skipped when there is no build., "
+                                  "when: {no_build: true}}\n"))
+        self.start("draft-first")
+        self.rec("draft:started", "draft:passed")
+        self.record("--gate", "draft-approval=approved")
+
     def stop_on_strikes(self):
         """Two strikes on build, one from check and one from audit, with the rescope between."""
         self.start("change", "needs_audit=true")
@@ -213,6 +223,13 @@ class ExitOk(Run):
         self.next_is("loop from=check to=build attempt=2 of=2")
         self.rec("build:started")
         self.next_is("run stage=build attempt=2 of=2 state=running")
+
+    def test_a_target_a_fact_drops_from_the_plan_no_longer_rescopes_or_stops(self):
+        self.past_draft_with_no_build_fact()
+        self.rec("build:started", "build:failed", "build:started", "build:failed")
+        self.next_is("rescope stage=build from=build left=1 of=1")
+        self.assertEqual(self.record("--fact", "no_build=true")[0], 0)
+        self.next_is("run stage=check attempt=1 of=2 state=ready")
 
     def test_the_worked_trace_on_the_default_file(self):
         shutil.copy(DEFAULT, self.cfg)
@@ -366,12 +383,7 @@ class ExitOne(Run):
         self.refused("--fact", "needs_audit=true", reason="build is running")
 
     def test_a_fact_that_moves_a_failed_stage_to_another_target_is_refused(self):
-        self.variant(("  risky: The change is risky.\n", "  risky: The change is risky.\n  no_build: There is no build.\n"),
-                     ("skip:\n", "skip:\n  - {stage: build, reason: no build, text: may be skipped when there is no build., "
-                                  "when: {no_build: true}}\n"))
-        self.start("draft-first")  # build is not the ask's first stage, so the skip rule can drop it
-        self.rec("draft:started", "draft:passed")
-        self.record("--gate", "draft-approval=approved")
+        self.past_draft_with_no_build_fact()
         self.rec("build:started", "build:passed", "check:started", "check:failed")
         self.refused("--fact", "no_build=true", reason="it would move the on_fail target of check")
         self.next_is("loop from=check to=build attempt=2 of=2")
