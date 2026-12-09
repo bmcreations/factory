@@ -376,3 +376,11 @@ From the owner's review of this spec (2026-12-09):
   trace; `--strike` is keyed by the target while `--loop` stays by failing stage; Numbers; the
   tests and the fixture.
 - The defaults of decisions 2 to 11 stand as written.
+
+From the review of the implementation (round 1); none changes the default file's behaviour:
+
+- A `loop` line's `attempt` counts the failures of `to`'s target, the same count the `run` line uses.
+  This only differs from per-edge counting when `on_fail` edges chain.
+- Rules 1 and 3 read only targets still in the plan.
+- `record --fact` is refused (exit 1, log unchanged) when it would give a stage that already has a
+  failed result a different `on_fail` target, so a fact can't split a strike count.
