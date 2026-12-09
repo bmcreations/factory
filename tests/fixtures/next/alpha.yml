@@ -1,0 +1,56 @@
+# A generic factory for the `factory next` tests. Names are made up.
+# check and audit both return to build (two on_fail edges into one stage); build and
+# ship fail back to themselves. draft has an after gate, audit an on-finding gate and
+# ship a before gate whose approver is a role.
+version: 2
+project: alpha
+repos:
+  - {id: alpha-app, path: alpha-app, base_branch: main, kind: app, platform: alpha}
+  - {id: beta-app, path: beta-app, base_branch: main, kind: app, platform: beta}
+platforms: {order: [alpha, beta]}
+facts:
+  needs_audit: The change needs an audit.
+  docs_only: The whole diff is docs.
+  risky: The change is risky.
+stages:
+  - {id: start, does: Classify the ask, owner: orchestrator, role: orchestrator, plan_task: false}
+  - id: draft
+    does: Write the text the build follows
+    owner: orchestrator
+    role: spec.writer
+    next: [build]
+    gates:
+      - {id: draft-approval, at: after, text: the draft is approved}
+  - {id: build, does: Make the change, owner: worker, role: implementer.first, produces_diff: true, needs: [draft]}
+  - {id: check, does: Run the checks, owner: worker, role: {inherit: build}, needs: [build], on_fail: build}
+  - id: audit
+    does: Audit the diff
+    owner: auditor
+    role: reviewer.redteam
+    needs: [check]
+    on_fail: build
+    gates:
+      - {id: audit-findings, at: on-finding, when: {risky: true}, text: a finding with a proposed fix}
+  - id: ship
+    does: Ship the change
+    owner: worker
+    role: {inherit: build}
+    needs: [audit]
+    gates:
+      - {id: ship-go, at: before, approver: reviewer.routine, text: the release reviewer says go}
+asks:
+  - {id: draft-first, text: A change that needs a draft, to: draft}
+  - {id: change, text: A change, to: build}
+triggers:
+  - {text: Any diff, next_text: check, when: {}, then: [check]}
+  - {text: A change that needs an audit, next_text: audit, when: {needs_audit: true}, then: [audit]}
+  - {text: All stages pass, next_text: ship, when: {}, then: [ship]}
+skip:
+  - {stage: check, reason: docs only, text: may be skipped when the whole diff is docs., when: {docs_only: true}}
+checks: []
+slices:
+  min_independent_pieces: 3
+  interfaces_slice: 0
+  kinds: {interfaces: slice.interfaces}
+limits:
+  two_strikes: {attempts: 2, rescopes: 1}
