@@ -91,6 +91,11 @@ bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|status
 bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--json] [propose|mark|verify]
 bin/factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...]
                            [--input CHECK=PATH ...] [--files FILE] [--strict] [--json]
+bin/factory next --run FILE [--config PATH] [--json]
+bin/factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms a,b]
+bin/factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
+                 | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ...)
+bin/factory next --run FILE [--config PATH] scorecard-args [--aborted]
 ```
 
 | Command | Does |
@@ -103,10 +108,14 @@ bin/factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact 
 | `scorecard` | Keeps an append-only log of finished tasks and finished runs, and derives ramp streaks from the task records. Each event is checked against `schema/ramp-log.v1.schema.json` before it is written. The orchestrator records every run it finishes, failed and aborted ones included, before its final report. `record --stamp-file PATH` adds the sha256 of another file, such as the roster, beside the `factory.yml` hash. Thresholds come from a `--policy` file. See [`scorecard.md`](skills/factory/references/scorecard.md). |
 | `garden` | Reads the run records for the project in `factory.yml` and prints, per stage, role, gate and skip rule, each metric as k/n, and per review category the runs it came up in. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. `propose` registers an edit to `factory.yml` with the metric it should move, `mark` records it applied, kept, reverted or withdrawn, and `verify` compares the runs before and after it and prints a verdict and a proposal. Only `propose` and `mark` write, and only to the ramp log; nothing edits `factory.yml`. See [`garden.md`](skills/factory/references/garden.md). |
 | `preflight` | Run before the reviewer is dispatched. Lints the spec header (`GOAL`, `DONE MEANS`, `NEVER`, `OWNER`, in order, each with content) and, for each check of the stage (`review` by default) whose `when` holds, confirms the input its `decided_by` names exists: a non-empty `--input` file for `evidence`, the `--files` list for `diff`, a passing header for `reviewer`. A check without `decided_by` is reported `undeclared` and warns. It never decides whether a check passed. `--header-only` runs only the lint and reads no `factory.yml`. See [`preflight.md`](skills/factory/references/preflight.md). |
+| `next` | Replays a run log (JSONL, `schema/run-log.v1.schema.json`) against the `factory.yml` it started with and prints the one next step: `run`, `loop`, `rescope`, `wait`, `stop` or `done`. `start` pins the file's SHA-256 and a changed file is refused; `record` appends one stage result, gate answer, rescope or fact only when the transition rules allow it, and counts strikes per `on_fail` target; `scorecard-args` prints the flags `scorecard record` takes for the run. Only `start` and `record` write, and only to the run log. See [`next.md`](skills/factory/references/next.md). |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
 unsupported `version` included; for them 3 means an unsupported policy `version`.
+`next` exits 1 on a `wait` for a human, a `stop` and a refused event; 2 when its `factory.yml` does
+not validate or is not the file the run started with; 3 for a version 1 file or a run log whose
+`log_version` it does not read.
 
 ## Layout
 
@@ -114,9 +123,9 @@ unsupported `version` included; for them 3 means an unsupported policy `version`
 .claude-plugin/plugin.json        plugin manifest
 .claude-plugin/marketplace.json   makes this repo installable as a marketplace
 skills/factory/SKILL.md           the skill
-skills/factory/references/        default factory.yml, templates, scorecard, garden and preflight notes
-schema/                           factory.yml, roles, ramp-policy, ramp-log and garden-policy schemas
-bin/factory                       the validate, render, check-doc, plan, migrate, scorecard, garden and preflight tool
+skills/factory/references/        default factory.yml, templates, scorecard, garden, preflight and next notes
+schema/                           factory.yml, roles, ramp-policy, ramp-log, garden-policy and run-log schemas
+bin/factory                       the validate, render, check-doc, plan, migrate, scorecard, garden, preflight and next tool
 tests/                            unittest suite with generic fixtures
 requirements.txt                  hashed pins for PyYAML and jsonschema
 .github/workflows/check.yml       CI: unit tests and a validate run
@@ -124,7 +133,7 @@ requirements.txt                  hashed pins for PyYAML and jsonschema
 
 ## Status
 
-Version 0.4.5. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
+Version 0.4.7. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions, 5 runs
 per arm, 3 scenarios, with and without the skill text) found the skill changes behaviour: under
 "skip the ceremony" pressure the main session started one orchestrator and kept review in 5 of 5
 runs against 0 of 5 without the skill, and after two failed attempts it re-scoped without a third
