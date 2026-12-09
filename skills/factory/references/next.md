@@ -61,9 +61,9 @@ stage in the plan that has not passed, `factory next` prints the first action th
 
 | # | Condition | Action |
 |---|---|---|
-| 1 | a target has `fails = m` and `rescopes = r` | `stop`, reason `strikes-exhausted` |
+| 1 | a target in the plan has `fails = m` and `rescopes = r` | `stop`, reason `strikes-exhausted` |
 | 2 | a `before` gate was rejected | `stop`, reason `gate-rejected` |
-| 3 | a target has `fails = m` and `rescopes < r` | `rescope`, with `r - rescopes` left |
+| 3 | a target in the plan has `fails = m` and `rescopes < r` | `rescope`, with `r - rescopes` left |
 | 4 | a raised `on-finding` gate has no answer; else a passed stage before `X` has an uncleared `after` gate; else `X` has an uncleared `before` gate (only gates whose `when` holds) | `wait` |
 | 5 | `X` is running, or ready | `run`, `state=running` or `state=ready`; `loop` instead when `X` was sent back from a later stage and has not started since |
 | 6 | no `X` | `done` |
@@ -84,7 +84,7 @@ What `record` accepts, and what each event does:
 | `--gate G=raised` | `G` is `on-finding`, its `when` holds, its stage is running | `G` waits |
 | `--gate G=approved`, `G=overridden` | the action is `wait G` | `G` is cleared |
 | `--gate G=rejected` | the action is `wait G` | `before`: rule 2. `after`, `on-finding`: work is sent back, and `fails` does not change |
-| `--fact ...` | no stage is running and the action is not `stop` or `done` | the plan is recomputed |
+| `--fact ...` | no stage is running, the action is not `stop` or `done`, and no stage with a failed result would get another target | the plan is recomputed |
 
 **Sent back.** From stage `S` with target `T`, every planned stage from `T` to `S` becomes not
 passed and not running, and its gates lose `cleared`, so a gate is asked again when its stage runs

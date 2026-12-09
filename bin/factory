@@ -3159,10 +3159,12 @@ def parse_run_log(path: Path, raw: bytes) -> list[dict]:
         if n == 1:
             if kind != "start":
                 raise FactoryError(f"{where}: the first event is {kind!r}, not start")
-            version = ev.get("log_version")
-            if version != RUN_LOG_VERSION or isinstance(version, bool):
-                raise FactoryError(f"{where}: log_version {version!r}; this factory reads log_version {RUN_LOG_VERSION}",
+            version = ev.get("log_version")  # a missing one is left to the schema check (exit 2)
+            if type(version) is int and version != RUN_LOG_VERSION:
+                raise FactoryError(f"{where}: log_version {version}; this factory reads log_version {RUN_LOG_VERSION}",
                                    VERSION)
+            if "log_version" in ev and type(version) is not int:
+                raise FactoryError(f"{where}: log_version {json.dumps(version)} is not a whole number")
         elif kind == "start":
             raise FactoryError(f"{where}: a second start event; one log holds one run")
         if kind not in RUN_EVENTS:
@@ -3232,16 +3234,20 @@ class RunState:
             raise FactoryError(f"fact {', '.join(unknown)}: not declared under facts "
                                f"({', '.join(self.data['facts']) or 'none'})")
 
+    def plan_with(self, facts: dict) -> tuple[dict, dict, list[str], list[str]]:
+        """The given facts, all facts, kept and skipped once `facts` are added; changes nothing."""
+        given = {**self.given, **facts}
+        merged = {**declared_facts(self.data), **given}
+        plan = build_plan(self.data, self.ask, merged, self.platforms)
+        return given, merged, plan["kept"], plan["skipped"]
+
     def set_facts(self, facts: dict) -> None:
         self.check_fact_names(facts)
-        self.given.update(facts)
-        self.facts = {**declared_facts(self.data), **self.given}
-        plan = build_plan(self.data, self.ask, self.facts, self.platforms)
-        self.kept, self.skipped = plan["kept"], plan["skipped"]
+        self.given, self.facts, self.kept, self.skipped = self.plan_with(facts)
 
-    def target(self, sid: str) -> str:
+    def target(self, sid: str, kept: list[str] | None = None) -> str:
         to = self.stages[sid].get("on_fail")
-        return to if to in self.kept else sid
+        return to if to in (self.kept if kept is None else kept) else sid
 
     def applicable_gates(self) -> list[dict]:
         return [g for g in gates_of(self.data) if g["stage"] in self.kept and matches(g.get("when"), self.facts)]
@@ -3250,13 +3256,14 @@ class RunState:
         return next((s for s in self.kept if s not in self.passed), None)
 
     def action(self) -> dict:
-        for t in self.order:
+        targets = [t for t in self.order if t in self.kept]  # a count left behind by a fact event is not read
+        for t in targets:
             if self.fails.get(t, 0) >= self.m and self.rescopes.get(t, 0) >= self.r:
                 return {"action": "stop", "stage": t, "from": self.reached_from[t], "reason": "strikes-exhausted"}
         if self.rejected_before:
             g = self.gates[self.rejected_before]
             return {"action": "stop", "gate": g["id"], "stage": g["stage"], "reason": "gate-rejected"}
-        for t in self.order:
+        for t in targets:
             if self.fails.get(t, 0) >= self.m:
                 return {"action": "rescope", "stage": t, "from": self.reached_from[t],
                         "left": self.r - self.rescopes.get(t, 0), "rescopes": self.r}
@@ -3275,7 +3282,8 @@ class RunState:
         if x is None:
             return {"action": "done"}
         if self.running != x and x in self.sent_back:
-            return {"action": "loop", "from": self.sent_back[x], "to": x, "attempt": self.fails.get(x, 0) + 1,
+            return {"action": "loop", "from": self.sent_back[x], "to": x,
+                    "attempt": self.fails.get(self.target(x), 0) + 1,
                     "attempts": self.m}
         return {"action": "run", "stage": x, "attempt": self.fails.get(self.target(x), 0) + 1, "attempts": self.m,
                 "state": "running" if self.running == x else "ready"}
@@ -3325,6 +3333,11 @@ class RunState:
         elif kind == "fact":
             if self.running:
                 raise Refused(f"{self.running} is running; record a fact between stages")
+            kept = self.plan_with(ev["facts"])[2]
+            moved = [s for s in self.order if self.failed.get(s) and self.target(s) != self.target(s, kept)]
+            if moved:
+                raise Refused(f"it would move the on_fail target of {', '.join(moved)}, which already failed, "
+                              "and split its strike count")
             self.set_facts(ev["facts"])
 
     def _stage(self, sid: str, result: str, act: dict) -> None:
