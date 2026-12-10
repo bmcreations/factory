@@ -5,6 +5,7 @@
 d="${CLAUDE_PROJECT_DIR:-$PWD}"
 if [ -f "$d/factory.yml" ] || [ -f "$d/docs/factory.yml" ] || [ -f "$d/factory/factory.yml" ]; then
   command -v python3 >/dev/null 2>&1 || exit 0
-  exec python3 "${CLAUDE_PLUGIN_ROOT:-${0%/*}/..}/hooks/guard.py" "$@"
+  # No exec: whatever python3 exits with, the hook exits 0, so it can never block a call (exit 2).
+  python3 "${CLAUDE_PLUGIN_ROOT:-${0%/*}/..}/hooks/guard.py" "$@"
 fi
 exit 0

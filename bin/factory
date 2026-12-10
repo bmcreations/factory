@@ -543,8 +543,20 @@ def v2_checks(data: dict, report: Report) -> None:
                     f"repos[{i}].guard.allow[{j}]",
                     f"[guard-allow] {entry!r} must be a repo-relative path: not empty, not absolute, no '..'",
                 )
+        allow_env = (r.get("guard") or {}).get("allow_env")
+        if allow_env == "FACTORY_GUARD_ALLOW":
+            report.error(
+                f"repos[{i}].guard.allow_env",
+                "[guard-allow-env] FACTORY_GUARD_ALLOW is the guard's own escape hatch; name a variable of the project's",
+            )
+        elif allow_env in GENERIC_SHELL_VARIABLES:
+            report.warn(
+                f"repos[{i}].guard.allow_env",
+                f"{allow_env} is a shell variable, not a project flag; when it is 1 the checkout rule is off",
+            )
 
 
+GENERIC_SHELL_VARIABLES = ("SHLVL", "PATH", "HOME", "PWD", "USER", "SHELL", "TERM", "LANG")
 GATES_MOVED = "[gates-moved] gates is not a v2 key; declare each gate under its stage (factory migrate does this)"
 V1_NOTE = "note: version 1 is read until v0.5.0; run factory migrate"
 

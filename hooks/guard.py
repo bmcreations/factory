@@ -47,6 +47,11 @@ MARKER = "factory-requirements.sha256"
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FACTORY_BIN = os.path.join(PLUGIN_ROOT, "bin", "factory")
 REQUIREMENTS = os.path.join(PLUGIN_ROOT, "requirements.txt")
+PLUGIN_JSON = os.path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")
+# Entries kept for a config that does not compile: findings (1), an unsupported version (3), and a
+# YAML parse error (2 with this text). Other failures, a missing dependency among them, recompile.
+CACHED_ERRORS = (1, 3)
+CACHED_USAGE_ERROR = "not valid YAML"
 
 
 # --------------------------------------------------------------------------
@@ -82,6 +87,17 @@ def inside(target, folder, strict=False):
     if target == folder:
         return not strict
     return target.startswith(folder if folder.endswith(os.sep) else folder + os.sep)
+
+
+def in_git_tree(folder):
+    """A .git entry at folder or above it: git should be able to answer for folder."""
+    while True:
+        if os.path.lexists(os.path.join(folder, ".git")):
+            return True
+        up = os.path.dirname(folder)
+        if up == folder:
+            return False
+        folder = up
 
 
 def existing_folder(path):
@@ -178,10 +194,11 @@ def compile_rules(found):
                               capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, False
-    if proc.returncode in (1, 2, 3):
-        return {"format": FORMAT, "config": name, "error": first_error(proc.stderr)}, True
     if proc.returncode != 0:
-        return None, False
+        if proc.returncode not in (1, 2, 3):
+            return None, False
+        cacheable = proc.returncode in CACHED_ERRORS or CACHED_USAGE_ERROR in proc.stderr
+        return {"format": FORMAT, "config": name, "error": first_error(proc.stderr)}, cacheable
     guard = json.loads(proc.stdout)
     if not isinstance(guard, dict) or guard.get("format") != FORMAT:
         return None, False
@@ -195,8 +212,8 @@ def compile_rules(found):
         return seen[folder]
 
     here = tree(root)
-    if here is None:
-        cacheable = False
+    if here is None or (here == "fail" and in_git_tree(root)):
+        cacheable = False  # git did not answer, or failed where it should have: R' may be missing
     elif here != "fail" and here[0] != here[1]:
         roots.append(os.path.dirname(here[1]))  # R': the main checkout of the worktree R
     dirs, commons = [], []
@@ -207,17 +224,40 @@ def compile_rules(found):
             if d not in resolved:
                 resolved.append(d)
         dirs.append(resolved)
-        common = None
+        common = None  # resolved again at decision time when git gave no answer here
         if repo["kind"] == "orchestrator":
             folder = next((d for d in resolved if os.path.isdir(d)), None)
             answer = tree(folder) if folder else "fail"
-            if answer is None:
-                cacheable = False
-            elif answer != "fail":
+            if answer is not None and answer != "fail":
                 common = answer[1]
         commons.append(common)
     entry = {"format": FORMAT, "config": name, "roots": roots, "guard": guard, "dirs": dirs, "common": commons}
     return entry, cacheable
+
+
+def plugin_version():
+    try:
+        with open(PLUGIN_JSON) as fh:
+            version = json.load(fh).get("version")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return version if isinstance(version, str) else ""
+
+
+def cache_key(root, raw):
+    """SHA-256 of the format, the plugin version, R and the config's bytes."""
+    return sha256(("%d\0%s\0%s\0" % (FORMAT, plugin_version(), root)).encode("utf-8") + raw).hexdigest()
+
+
+def well_formed(entry):
+    if not isinstance(entry, dict) or entry.get("format") != FORMAT:
+        return False
+    if "error" in entry:
+        return isinstance(entry["error"], str)
+    return (isinstance(entry.get("guard"), dict) and isinstance(entry["guard"].get("repos"), list)
+            and isinstance(entry.get("dirs"), list) and isinstance(entry.get("common"), list)
+            and isinstance(entry.get("roots"), list)
+            and len(entry["dirs"]) == len(entry["common"]) == len(entry["guard"]["repos"]))
 
 
 def load_rules(found):
@@ -225,12 +265,13 @@ def load_rules(found):
     root, _, path = found
     with open(path, "rb") as fh:
         raw = fh.read()
-    key = sha256(("%d\0%s\0" % (FORMAT, root)).encode("utf-8") + raw).hexdigest()
     _, cache = data_dirs()
-    entry_path = os.path.join(cache, key + ".json")
+    entry_path = os.path.join(cache, cache_key(root, raw) + ".json")
     try:
         with open(entry_path) as fh:
-            return json.load(fh)
+            entry = json.load(fh)
+        if well_formed(entry):
+            return entry
     except (OSError, ValueError):
         pass
     entry, cacheable = compile_rules(found)
@@ -251,14 +292,45 @@ def load_rules(found):
 # --------------------------------------------------------------------------
 
 
-def owner(entry, target):
-    """(repo, its matching directory) for the declared repo whose directory is the longest prefix."""
+def dir_ids(entry):
+    """(st_dev, st_ino) of each declared repo directory that exists, to its (repo, directory)."""
+    ids = {}
+    for repo, dirs in zip(entry["guard"]["repos"], entry["dirs"]):
+        for d in dirs:
+            try:
+                st = os.stat(d)
+            except (OSError, ValueError):
+                continue
+            ids.setdefault((st.st_dev, st.st_ino), (repo, d))
+    return ids
+
+
+def owner(entry, target, ids):
+    """(repo, its matching directory, target) for the declared repo that owns target, with target
+    rewritten onto that directory. The owner is the longest directory prefix, unless an existing
+    ancestor below it is a repo directory under another name: a case variant on a case-insensitive
+    volume, a firmlink, or a symlink that replaced the directory after the cache was written. Those
+    are found by comparing (st_dev, st_ino), deepest first."""
     best, best_dir = None, None
     for repo, dirs in zip(entry["guard"]["repos"], entry["dirs"]):
         for d in dirs:
             if inside(target, d) and (best_dir is None or len(d) > len(best_dir)):
                 best, best_dir = repo, d
-    return best, best_dir
+    p = target
+    while p != best_dir:
+        try:
+            st = os.stat(p)
+        except (OSError, ValueError):
+            st = None
+        if st is not None:
+            hit = ids.get((st.st_dev, st.st_ino))
+            if hit is not None:
+                return hit[0], hit[1], hit[1] + target[len(p):]
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    return best, best_dir, target
 
 
 def shown(target, entry):
@@ -280,16 +352,32 @@ def allowed(rel, allow):
         if entry.startswith("./"):
             entry = entry[2:]
         if entry.endswith("/"):
-            if rel == entry.rstrip("/") or rel.startswith(entry):
+            if rel.startswith(entry):  # a folder: what is below it, not a file of that name
                 return True
         elif rel == entry:
             return True
     return False
 
 
+def lift_text(repo):
+    lift = "FACTORY_GUARD_ALLOW=checkout"
+    if repo["allow_env"]:
+        lift += " or %s=1" % repo["allow_env"]
+    return lift
+
+
 def checkout_reason(target, repo, folder, common):
     if allowed(os.path.relpath(target, folder), repo["allow"]):
         return None  # 1
+    if common is None:  # git gave no answer when the rules were compiled
+        tree = rev_parse(folder)
+        if tree is None or tree == "fail":
+            return None  # 2
+        common = tree[1]
+    if inside(target, common):
+        return ("factory guard [checkout]: %s is inside the git directory of %s (%s). Change the repo through git "
+                "commands, not by editing its git directory. To lift the rule, the user starts the session with %s."
+                % (os.path.relpath(target, os.path.dirname(common)), repo["id"], common, lift_text(repo)))
     start = existing_folder(target)
     tree = rev_parse(start) if start else None
     if tree is None or tree == "fail":
@@ -303,12 +391,9 @@ def checkout_reason(target, repo, folder, common):
     ignored = git(top, "check-ignore", "-q", "--", rel)
     if ignored is None or ignored[0] != 1:
         return None  # 5: ignored (0), or git failed (anything else)
-    lift = "FACTORY_GUARD_ALLOW=checkout"
-    if repo["allow_env"]:
-        lift += " or %s=1" % repo["allow_env"]
     return ("factory guard [checkout]: %s is a file git tracks or would track in the main checkout of %s (%s). "
             "Change it in a linked worktree and land it by PR; do not make this write another way. To lift the rule, "
-            "the user starts the session with %s." % (rel, repo["id"], top, lift))
+            "the user starts the session with %s." % (rel, repo["id"], top, lift_text(repo)))
 
 
 def bash_targets(command, cwd):
@@ -362,8 +447,9 @@ def decide(payload, entry):
         return None
 
     edit = tool in EDIT_TOOLS
+    ids = dir_ids(entry)
     for target, strict in targets:
-        repo, folder = owner(entry, target)
+        repo, folder, target = owner(entry, target, ids)
         if repo is None or (strict and target == folder):
             continue
         if repo["never"] == "read" and "never-read" not in skip:
@@ -372,8 +458,7 @@ def decide(payload, entry):
             return never_reason("never-edit", target, repo, entry)
     if not edit:
         return None
-    target = targets[0][0]
-    repo, folder = owner(entry, target)
+    repo, folder, target = owner(entry, targets[0][0], ids)
     if repo is None or repo["kind"] != "orchestrator" or "checkout" in skip:
         return None
     if repo["allow_env"] and os.environ.get(repo["allow_env"]) == "1":
@@ -406,12 +491,14 @@ def off_cause():
         return ("factory guard is off: it needs Python 3.10 or later to read factory.yml, and python3 on PATH is "
                 "%d.%d." % sys.version_info[:2])
     data, _ = data_dirs()
-    failed = os.path.join(data, "venv.failed")
-    if not build_running(data) and os.path.isfile(failed):
+    if build_running(data):
+        return ("factory guard is off until its Python environment is built; the build is running in the background "
+                "and the guard turns on when it finishes.")
+    if os.path.isfile(os.path.join(data, "venv.failed")):
         return ("factory guard is off: the last build of its Python environment failed (log: %s). It retries in "
                 "the background at each session start." % os.path.join(data, "venv-build.log"))
-    return ("factory guard is off until its Python environment is built; the build is running in the background "
-            "and the guard turns on when it finishes.")
+    return ("factory guard is off until its Python environment is built; it builds in the background at session "
+            "start and the guard turns on when it finishes.")
 
 
 def prepare(found):
@@ -441,6 +528,9 @@ def build():
         fcntl.flock(lock, fcntl.LOCK_EX)
         if interpreter() is not None:
             return  # another session built it while this one waited
+        for name in os.listdir(data):  # left by a build that was killed; this one holds the lock
+            if name.startswith(("venv.tmp-", "venv.old-")):
+                shutil.rmtree(os.path.join(data, name), ignore_errors=True)
         tmp = tempfile.mkdtemp(prefix="venv.tmp-", dir=data)
         try:
             with open(os.path.join(data, "venv-build.log"), "w") as log:
