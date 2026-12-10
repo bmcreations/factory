@@ -1,0 +1,75 @@
+# Two app repos under one orchestrator, with a derive rule on three facts.
+version: 2
+project: alpha-beta
+
+repos:
+  - {id: orchestrator, path: ., base_branch: main, kind: orchestrator}
+  - {id: alpha-app, path: alpha-app, base_branch: main, kind: app, platform: alpha}
+  - {id: beta-app, path: beta-app, base_branch: main, kind: app, platform: beta}
+  - {id: vault, path: vault, kind: secret}
+  - {id: archive, path: archive, base_branch: main, kind: app, never: read}
+
+platforms:
+  order: [alpha, beta]
+  paths:
+    alpha: ["alpha-app/**"]
+    beta: ["beta-app/**"]
+    x-note: ["docs/**"]
+
+facts:
+  touches_hotspot:
+    description: The diff touches a hotspot path.
+    derive: {from: hotspots}
+  ui_change:
+    description: The diff changes something a user sees.
+    derive: {paths: ["alpha-app/src/ui/**", "beta-app/Sources/Screens/**"]}
+  on_both_platforms:
+    description: The diff changes code on more than one platform.
+    derive: {from: platforms}
+  behavior_change: The change alters what the product does.
+  copy_flag_or_config_only: The whole diff is copy, a flag flip or config.
+  from_written_spec: The task started from a spec a person wrote.
+
+stages:
+  - {id: start, does: Classify the ask, owner: orchestrator, role: orchestrator, plan_task: false}
+  - {id: spec, does: One frozen text, owner: orchestrator, role: spec.writer, next: [implement], plan_task: false}
+  - {id: implement, does: The change, owner: worker, role: implementer.first, produces_diff: true, needs: [spec]}
+  - {id: hotspot-check, does: Red-team a hotspot diff, owner: reviewer worker, role: reviewer.redteam, pre_pr: true, needs: [implement]}
+  - {id: verify, does: Acceptance checks, owner: implementing worker, role: {inherit: implement}, pre_pr: true, needs: [implement]}
+  - {id: review, does: Review the diff, owner: reviewer worker, role: reviewer.routine, pre_pr: true, needs: [verify]}
+  - {id: open-pr, name: open PR, does: Open the PR, owner: implementing worker, role: {inherit: implement}, needs: [review]}
+
+asks:
+  - {id: change, text: A bug or a screen, to: implement}
+
+triggers:
+  - {text: A hotspot diff, next_text: hotspot check, when: {touches_hotspot: true}, then: [hotspot-check]}
+  - {text: A visible change, next_text: verify, when: {ui_change: true}, then: [verify]}
+  - {text: Any diff, next_text: review, when: {}, then: [review, open-pr]}
+
+checks:
+  - {id: tests-pass, stage: review, text: The tests pass., decided_by: evidence}
+  - {id: ui-exercised, stage: review, text: The UI was exercised., when: {ui_change: true}, decided_by: evidence}
+
+hotspots:
+  - id: parser
+    name: Parser and printer
+    paths:
+      alpha: ["alpha-app/src/parser/**"]
+      beta: ["beta-app/Sources/Parser/**"]
+      x-old: ["docs/**"]
+    vectors: [vectors/parser.json]
+  - id: codec
+    name: Codec
+    paths: {beta: ["beta-app/Sources/Codec/**"]}
+    vectors: [vectors/codec.json]
+
+skip: []
+
+slices:
+  min_independent_pieces: 3
+  interfaces_slice: 0
+  kinds: {interfaces: slice.interfaces}
+
+limits:
+  two_strikes: {attempts: 2, rescopes: 1}

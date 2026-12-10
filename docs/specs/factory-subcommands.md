@@ -301,7 +301,7 @@ No glob is a syntax error. One that can match nothing is reported as dead under 
 (section 5), which keeps `validate` without `--root` unchanged for a file that already has
 `hotspots[].paths`.
 
-The matcher translates a glob to a regular expression in `bin/factory`. The standard library does
+The matcher is written by hand in `bin/factory`. The standard library does
 not cover it on Python 3.10, the lower end of the CI matrix (`.github/workflows/check.yml`). Run
 on 3.10: `fnmatch.fnmatchcase("a/b/c.kt", "a/*.kt")` is `True`, so `*` crosses `/`;
 `PurePosixPath("a/x/y/c.kt").match("a/**/c.kt")` is `False`; `PurePosixPath("x/a/b.kt")
@@ -424,7 +424,9 @@ two git modes only.
   before the first `=`. An id not in `repos`, or a repo with `kind: secret` or `never: read`,
   exits 2. A repo whose `path` is `.` gets no prefix.
 - For `--files`, a caller in an app repo adds the prefix itself:
-  `git diff --name-only --no-renames --line-prefix=alpha-app/ main...HEAD`.
+  `git diff --name-only --no-renames -z --line-prefix=alpha-app/ main...HEAD`.
+- In both git modes, a path under the `path` of a repo with `kind: secret` or `never: read` is
+  dropped from the list.
 - An absolute path or a `..` segment in `--files` exits 2 and names the line.
 - A git command that fails exits 2 with git's message. An empty list is valid.
 
@@ -944,6 +946,37 @@ From the review of the 0.4.5 build:
   config is read, so an exit 1 or 2 from the config or a flag still shows them.
 - **Inputs.** `--files ''` counts as not given. A path whose check raises `OSError` (permission
   denied, a name too long) is `missing`, not a traceback.
+
+From the review of the 0.4.6 build:
+
+- **`--files` and git quoting.** The `--line-prefix` recipe gains `-z`. Without it git C-quotes a
+  path that holds a quote, a newline or a non-ASCII byte (`alpha-app/"src/ui/\303\251.kt"`), the
+  quoted text matches no glob, and `derive` exited 0 with the fact unraised. A newline-separated
+  list now exits 2 on any segment that starts with `"`, naming the line. Entries are normalised
+  (`a//b` and `a/./b` are `a/b`), an entry empty after that (`./`) exits 2, a leading UTF-8 byte
+  order mark is skipped, and `--files -` with stdin closed exits 2.
+- **The matcher.** The first build translated a glob to a regular expression, and Python's engine
+  backtracks: `src/*a*a*a*a*a*a*b` against a 254-character segment, or `**/x/` four times then
+  `nope` against 500 segments, ran for more than 10 seconds. A glob now matches one segment at a
+  time with two pointers, going back only to the last `*`, and keeps the set of path positions a
+  `**` can reach. Both cases finish in well under 2 seconds. The vectors, and 300,000 random
+  glob and path pairs run against the regex version, give the same answers.
+- **Git's environment.** `derive` and `validate --root` run git without the caller's `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_PREFIX`, `GIT_NAMESPACE`,
+  `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`. A hook or script that sets them
+  would otherwise point every `git -C DIR` at its own repo. A git command that gives no answer in
+  60 seconds exits 2. A failed `git diff` prints the first line of git's message, and a root that
+  is not in a work tree says so.
+- **Unread repos in a diff.** Decided: filter. `--base` and `--repo` drop a changed path under the
+  `path` of a repo with `kind: secret` or `never: read`, so it is neither listed, counted nor
+  matched, the same repos `validate --root` leaves out. A root repo that is itself secret or
+  never read still exits 2.
+- **Roots `validate` cannot read.** A `--root` that is missing or not a directory gave one note
+  per repo saying it was not under the root. It now gives one note,
+  `--root ROOT is not a directory; N glob(s) not checked`. A directory the walk cannot list was
+  skipped without a word, so the globs inside it were reported dead. A dead glob that could match
+  a file under such a directory is now counted in `note: cannot read DIR (REASON); N glob(s) not
+  checked` instead. Neither note changes the count or the exit code.
 
 ## References
 

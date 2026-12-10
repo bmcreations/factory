@@ -952,9 +952,13 @@ class Shape(unittest.TestCase):
                                        "importlib.util", "shutil", "tempfile"})
         top = {alias.name for node in guard.body if isinstance(node, ast.Import) for alias in node.names}
         self.assertEqual(top, {"json", "os", "sys"})
+        # `factory derive` runs git through _git; `factory guard` runs none.
         factory = ast.parse((REPO / "bin" / "factory").read_text())
-        imported = {alias.name for node in ast.walk(factory) if isinstance(node, ast.Import) for alias in node.names}
-        self.assertNotIn("subprocess", imported)
+        users = {fn.name for fn in ast.walk(factory) if isinstance(fn, ast.FunctionDef)
+                 and any(isinstance(n, ast.Name) and n.id == "subprocess" for n in ast.walk(fn))}
+        self.assertEqual(users, {"_git"})
+        guard_cmd = next(fn for fn in ast.walk(factory) if isinstance(fn, ast.FunctionDef) and fn.name == "cmd_guard")
+        self.assertFalse({n.id for n in ast.walk(guard_cmd) if isinstance(n, ast.Name)} & {"_git", "subprocess"})
 
     def test_the_default_comparison_drops_only_the_example_comments(self):
         from tests import helpers
