@@ -17,9 +17,11 @@ Three layers keep the thread the user talks to quiet while the work runs.
 
 1. Read the project's `factory.yml` (repo root, then `docs/`, then `factory/`). It holds the stages, asks, triggers, skip rules, gates, review checks, roles and limits. Without one, read `docs/pipeline.md` (see `references/stages-template.md`); without that, use `references/factory.default.yml`. When `bin/factory` is available, `factory validate` checks the file and `factory plan --ask <id>` prints the stage lines for a task.
 2. A task that needs one stage and one worker runs inline; skip the orchestrator.
-3. Otherwise start one orchestrator. Its brief holds: the task, the acceptance checks, the main thread ID, the stage table, and "you may start workers".
-   - T3 Code: `delegate_task`; workers are children of the orchestrator.
+3. Otherwise start one orchestrator. Any main session provider (Claude, Codex, Gemini/Antigravity, or another harness) may run the main session and start the orchestrator. Its brief holds: the task, the acceptance checks, the main thread ID, the stage table, and "you may start workers".
+   - T3 Code (any provider): `delegate_task`; workers are children of the orchestrator.
    - Plain Claude Code: the `Agent` tool.
+   - Plain Codex: `spawn_agent`.
+   - Plain Antigravity: `invoke_subagent`.
 4. Pin the definition. The orchestrator's first action: in the repo that holds `factory.yml`, run `git fetch -q origin <default branch>`; the commit is the output of `git rev-parse FETCH_HEAD`. Label the run's root task `definition=<owner/name>@<full sha>` with that commit, only when the root has no `definition` label yet, so a re-entry never moves the pin. Then read the label back from the root and use the sha it holds for every later step: on a re-entry, or when the root already had a label, that sha is the pin, not the commit just fetched. Never pin the worktree's copy: a branch edit to `factory.yml` reaches a run only after it merges.
 5. Read the pinned copy. With `<sha>` from the label and `<path>` where step 1 found the file, write `git show <sha>:<path>` to a temp file and pass that file to `factory validate` and to every later `factory plan --config`, including any re-entry after a wake-up (`--config` takes a regular file, not a pipe). If `factory validate` fails on that copy, stop and report; do not fall back to another commit.
 6. Start the run log. Run `factory next --run <log> --config <pinned copy> start --ask <id>`, with a `--fact` for each fact the task decides and `--platforms` for the platforms it touches. On a re-entry the same call prints `already started` and writes nothing (see `references/next.md`).
@@ -59,3 +61,5 @@ One report, in this order: Goal, Done (with the check that shows it works), Next
 ## Extending
 
 A project adds a `factory.yml` (copy `references/factory.default.yml`) and runs `bin/factory validate` on it. Prose docs that repeat it carry `<!-- factory:ID -->` markers, and `bin/factory render --check` keeps them in step. A project without the tool can keep a `docs/pipeline.md` instead; it opens with "Extends the `factory` skill" and must make sense to someone who does not have this plugin installed.
+
+To ensure **any** main session provider enters the factory on turn 1 (not just Claude Code), pair `CLAUDE.md` with `AGENTS.md` (loaded by Codex, Antigravity, and T3 Code) and, when using Antigravity, an always-on rule in `.agents/rules/factory.md` (`trigger: always_on`) requiring the agent to classify and route the task through `factory.yml` before reading or editing child repos.

@@ -62,7 +62,9 @@ Limits:
   volume `guard.allow` entries still compare case-sensitively, so `NOTES/a.md` is denied when only
   `notes/` is listed.
 - A main checkout that is itself a linked worktree (of a bare repo, say) passes the `checkout` rule.
-- Only Claude Code runs it, and a project's own permission rules are still needed beside it.
+- Only Claude Code runs the hook, so a project's own permission rules are still needed beside it,
+  and projects that allow any main session provider (Codex, Antigravity/Gemini, T3 Code) should pair
+  it with `AGENTS.md` and `.agents/rules/` so every provider enters the factory on turn 1.
 - The hook arrives with the installed plugin, not with the tool version a project's CI pins. A
   config that uses `guard` fails `validate` on 0.4.7 and earlier, so it gains the key in the same
   change that moves its CI to 0.4.8.

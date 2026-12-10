@@ -66,6 +66,12 @@ class SkillText(unittest.TestCase):
         self.assertNotIn("spec kit", skill.lower())
         self.assertTrue((REPO / "skills" / "factory" / "references" / "plugins.md").is_file())
 
+    def test_skill_allows_any_main_session_provider(self):
+        skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
+        self.assertIn("Any main session provider", skill)
+        self.assertIn("AGENTS.md", skill)
+        self.assertIn(".agents/rules/factory.md", skill)
+
 
 if __name__ == "__main__":
     unittest.main()
