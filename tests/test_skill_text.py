@@ -58,6 +58,14 @@ class SkillText(unittest.TestCase):
         self.assertIn("`review_findings`", ref)
         self.assertIn("`--review-finding PASS:CATEGORY:SEVERITY:COUNT`", ref)
 
+    def test_stage_plugins_stay_generic_in_skill_and_point_to_reference(self):
+        skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
+        self.assertIn("**Stage plugins** [`stages.uses`]", skill)
+        self.assertIn("references/plugins.md", skill)
+        self.assertNotIn("speckit", skill.lower())
+        self.assertNotIn("spec kit", skill.lower())
+        self.assertTrue((REPO / "skills" / "factory" / "references" / "plugins.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

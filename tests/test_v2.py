@@ -1,11 +1,13 @@
 """Version 2: inline gates, on_fail loops, the stricter checks, and v1 kept as it was."""
+import json
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
 
 import yaml
 
-from tests.helpers import DEFAULT, FIXTURES, V1_DEFAULT, run
+from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, run
 
 SHAPES_V1 = FIXTURES / "v1" / "gates-shapes.yml"
 SHAPES_V2 = FIXTURES / "v2" / "gates-shapes.yml"
@@ -271,6 +273,167 @@ class Blocks(Tmp):
         code, _, err = run("render", "--check", cwd=self.dir)
         self.assertEqual(code, 2)
         self.assertIn("no DOC given and render.doc is not set", err)
+
+
+class StageUses(Tmp):
+    def test_valid_uses_passes_strict(self):
+        def mut(d):
+            d["stages"][1]["uses"] = ["spec-draft", "spec-plan", "spec-tasks"]
+            d["stages"][4]["uses"] = ["static-check"]
+        code, _, err = run("validate", "--strict", self.config(mut))
+        self.assertEqual(code, 0, err)
+
+    def test_blank_uses_entry_fails_on_v2_only(self):
+        code, _, err = self.validate(lambda d: d["stages"][1].update(uses=["   "]))
+        self.assertEqual(code, 1)
+        self.assertIn("stages[1].uses[0]: [stage-uses] entry '   ' must not be blank", err)
+        code, _, err = self.validate(lambda d: d["stages"][1].update(uses=["   "]), V1_DEFAULT)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stage-uses", err)
+
+    def test_duplicate_uses_entry_warns_on_v2_only(self):
+        path = self.config(lambda d: d["stages"][1].update(uses=["spec-draft", "spec-draft"]))
+        code, _, err = run("validate", path)
+        self.assertEqual(code, 0)
+        self.assertIn("stages[1].uses[1]: [stage-uses] duplicate entry 'spec-draft'", err)
+        code, _, _ = run("validate", "--strict", path)
+        self.assertEqual(code, 1)
+        code, _, err = run("validate", "--strict", self.config(lambda d: d["stages"][1].update(uses=["spec-draft", "spec-draft"]), V1_DEFAULT))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stage-uses", err)
+
+    def test_plan_prints_uses_for_planned_stages_and_board_tasks(self):
+        def mut(d):
+            d["stages"][1]["uses"] = ["spec-draft", "spec-tasks"]
+            d["stages"][4]["uses"] = ["static-check"]
+            d["stages"][5]["uses"] = ["pr-template"]
+        path = self.config(mut)
+        board = self.dir / "board.json"
+        code, out, err = run("plan", "--config", path, "--ask", "plan-or-spec", "--board-file", board)
+        self.assertEqual(code, 0, err)
+        self.assertIn("uses: spec (spec-draft, spec-tasks); review (static-check); open PR (pr-template)", out)
+        # Stage lines stay untouched for scorecard --stage-lines.
+        for line in out.splitlines():
+            if line.startswith("stage:"):
+                self.assertNotIn("spec-draft", line)
+                self.assertNotIn("static-check", line)
+        tasks = {t["key"]: t for t in json.loads(board.read_text())}
+        self.assertEqual(tasks["review"]["uses"], ["static-check"])
+        self.assertEqual(tasks["open-pr"]["uses"], ["pr-template"])
+        self.assertNotIn("uses", tasks["implement"])
+
+    def test_plan_omits_uses_for_unreached_or_skipped_stages(self):
+        def mut(d):
+            d["stages"][1]["uses"] = ["spec-draft"]
+            d["stages"][4]["uses"] = ["static-check"]
+        path = self.config(mut)
+        code, out, err = run(
+            "plan", "--config", path, "--ask", "change",
+            "--fact", "copy_flag_or_config_only=true",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("uses:", out)
+
+    def test_speckit_example_runs_the_whole_pipeline(self):
+        cfg = REPO / "docs" / "examples" / "speckit" / "factory.yml"
+        spec = REPO / "docs" / "examples" / "speckit" / "spec.md"
+
+        # 1. Validate the example config strictly.
+        code, _, err = run("validate", cfg, "--strict")
+        self.assertEqual(code, 0, err)
+
+        # 2. Plan the run and verify `uses:` is surfaced cleanly without altering `stage:` lines.
+        board = self.dir / "board.json"
+        code, plan_out, err = run(
+            "plan", "--config", cfg, "--ask", "plan-or-spec",
+            "--fact", "behavior_change=true", "--fact", "from_written_spec=true",
+            "--board-file", board,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("uses: spec (speckit-specify, speckit-plan, speckit-tasks)", plan_out)
+        stage_lines = self.dir / "stages.txt"
+        stage_lines.write_text("\n".join(l for l in plan_out.splitlines() if l.startswith("stage:")) + "\n")
+
+        # 3. Preflight the Spec Kit spec header before spec approval.
+        code, pre_out, err = run("preflight", spec, "--header-only")
+        self.assertEqual(code, 0, err)
+        self.assertIn("header ok", pre_out)
+
+        # 4. Walk every stage through `factory next` and gate approval.
+        log = self.dir / "run.jsonl"
+        code, _, err = run(
+            "next", "--run", log, "--config", cfg,
+            "start", "--ask", "plan-or-spec",
+            "--fact", "behavior_change=true", "--fact", "from_written_spec=true",
+        )
+        self.assertEqual(code, 0, err)
+
+        def step(stage: str):
+            c, out, e = run("next", "--run", log, "--config", cfg)
+            self.assertEqual(c, 0, e)
+            self.assertIn(f"next: run stage={stage} ", out)
+            for result in ("started", "passed"):
+                c, _, e = run("next", "--run", log, "--config", cfg, "record", "--stage", stage, "--result", result)
+                self.assertEqual(c, 0, e)
+
+        step("spec")
+        code, out, _ = run("next", "--run", log, "--config", cfg)
+        self.assertEqual(code, 1)
+        self.assertIn("next: wait gate=spec-approval stage=spec at=after approver=human", out)
+        code, _, err = run("next", "--run", log, "--config", cfg, "record", "--gate", "spec-approval=approved")
+        self.assertEqual(code, 0, err)
+
+        step("implement")
+        step("verify")
+
+        # 5. Preflight the review gate inputs before dispatching review.
+        tests_log = self.dir / "tests.txt"
+        build_log = self.dir / "build.txt"
+        files_list = self.dir / "files.txt"
+        tests_log.write_text("Ran 12 tests in 0.1s\nOK\n")
+        build_log.write_text("build ok\n")
+        files_list.write_text("src/export.py\ntests/test_export.py\n")
+        code, pre_out, err = run(
+            "preflight", spec, "--config", cfg, "--stage", "review",
+            "--fact", "behavior_change=true", "--fact", "from_written_spec=true",
+            "--input", f"tests-pass={tests_log}", "--input", f"build-clean={build_log}",
+            "--files", files_list, "--strict",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("preflight: ok", pre_out)
+
+        step("review")
+        step("open-pr")
+        step("land")
+        step("finalize-spec")
+
+        code, out, err = run("next", "--run", log, "--config", cfg)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "next: done")
+
+        # 6. Record the finished run to scorecard (via scorecard-args and stage-lines) and read it in garden.
+        code, sc_args, err = run("next", "--run", log, "--config", cfg, "scorecard-args")
+        self.assertEqual(code, 0, err)
+        state = self.dir / "state"
+        code, _, err = run(
+            "scorecard", "--state-dir", state, "record",
+            "--task", "speckit-e2e-1", "--config", cfg,
+            *shlex.split(sc_args),
+            "--role-model", "spec.writer=model-a", "--role-model", "implementer.first=model-a",
+            "--role-model", "reviewer.routine=model-b",
+        )
+        self.assertEqual(code, 0, err)
+        code, _, err = run(
+            "scorecard", "--state-dir", state, "record",
+            "--task", "speckit-e2e-2", "--config", cfg,
+            "--stage-lines", stage_lines, "--gate", "spec-approval=approved",
+            "--role-model", "spec.writer=model-a", "--role-model", "implementer.first=model-a",
+            "--role-model", "reviewer.routine=model-b",
+        )
+        self.assertEqual(code, 0, err)
+        code, g_out, err = run("garden", "--config", cfg, "--state-dir", state)
+        self.assertEqual(code, 0, err)
+        self.assertIn("2 records (2 run, 0 task", g_out)
 
 
 if __name__ == "__main__":

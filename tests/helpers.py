@@ -8,20 +8,25 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 DEFAULT = REPO / "skills" / "factory" / "references" / "factory.default.yml"
 V1_DEFAULT = FIXTURES / "v1" / "default.yml"  # the default as v0.3.0 shipped it
 GUARD_EXAMPLE = ("# The guard hook denies", "# A repo with never: edit or never: read is guarded too")
+USES_EXAMPLE = ("# Any stage may list plugins", "# The stage keeps its own output contract")
 
 
 def default_minus_hand_edits():
     """The shipped default without what was added to it by hand after migrate produced it: the
-    on_fail and decided_by lines and the commented guard example. Only comment lines of the example
-    are dropped, so a line in it that is not a comment still fails the comparison."""
-    out, in_example = [], False
+    on_fail and decided_by lines and the commented guard/uses examples. Only comment lines of an
+    example are dropped, so a line in it that is not a comment still fails the comparison."""
+    out, in_end = [], None
     for line in DEFAULT.read_text().splitlines(True):
-        if line.startswith(GUARD_EXAMPLE[0]):
-            in_example = True
-        if in_example and line.startswith("#"):
-            in_example = not line.startswith(GUARD_EXAMPLE[1])
+        if in_end is None:
+            for start, end in (GUARD_EXAMPLE, USES_EXAMPLE):
+                if line.startswith(start):
+                    in_end = end
+                    break
+        if in_end is not None and line.startswith("#"):
+            if line.startswith(in_end):
+                in_end = None
             continue
-        in_example = False
+        in_end = None
         if line.strip() != "on_fail: implement" and not line.strip().startswith("decided_by: "):
             out.append(line)
     return "".join(out)

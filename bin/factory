@@ -592,6 +592,25 @@ def v2_checks(data: dict, report: Report, root: Path | None = None) -> None:
     if root is not None:
         glob_dead_checks(data, report, root)
 
+    # 19. stages[].uses entries are non-blank and warn on duplicates
+    for i, s in enumerate(stages):
+        if not isinstance(s, dict):
+            continue
+        seen_uses: set[str] = set()
+        for j, entry in enumerate(s.get("uses") or []):
+            if not entry.strip():
+                report.error(
+                    f"stages[{i}].uses[{j}]",
+                    f"[stage-uses] entry {entry!r} must not be blank",
+                )
+            elif entry in seen_uses:
+                report.warn(
+                    f"stages[{i}].uses[{j}]",
+                    f"[stage-uses] duplicate entry {entry!r}",
+                )
+            else:
+                seen_uses.add(entry)
+
 GENERIC_SHELL_VARIABLES = ("SHLVL", "PATH", "HOME", "PWD", "USER", "SHELL", "TERM", "LANG")
 GATES_MOVED = "[gates-moved] gates is not a v2 key; declare each gate under its stage (factory migrate does this)"
 V1_NOTE = "note: version 1 is read until v0.5.0; run factory migrate"
@@ -1129,14 +1148,19 @@ def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[
             labels = {"step": sid, "slice": "none", "role": role}
             if platform:
                 labels["platform"] = platform
-            board.append({
+            item = {
                 "key": key,
                 "text": f"{s['name']}" + (f" ({platform})" if platform else ""),
                 "labels": labels,
                 "needs": needs,
-            })
-    return {"stage_lines": lines, "loops": loop_lines(data, kept), "gates": gates, "tasks": texts, "board": board,
-            "kept": kept, "skipped": [s for s in seq if s in skipped]}
+            }
+            if s.get("uses"):
+                item["uses"] = list(s["uses"])
+            board.append(item)
+    uses = [f"{stages[sid]['name']} ({', '.join(stages[sid]['uses'])})"
+            for sid in kept if stages[sid].get("uses")]
+    return {"stage_lines": lines, "loops": loop_lines(data, kept), "gates": gates, "uses": uses, "tasks": texts,
+            "board": board, "kept": kept, "skipped": [s for s in seq if s in skipped]}
 
 
 def cmd_plan(args) -> int:
@@ -1154,6 +1178,8 @@ def cmd_plan(args) -> int:
     out += [f"loop: {line}" for line in plan["loops"]]
     if plan["gates"]:
         out.append("gates: " + ", ".join(plan["gates"]))
+    if plan["uses"]:
+        out.append("uses: " + "; ".join(plan["uses"]))
     if plan["tasks"]:
         out.append("tasks: " + "; ".join(plan["tasks"]))
     sys.stdout.write("\n".join(out) + "\n")

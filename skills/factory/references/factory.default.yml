@@ -29,6 +29,9 @@ facts:
   ui_change: The diff changes something a user sees.
 
 stages:
+# Any stage may list plugins (skills, commands or tools) it runs in order under `uses`:
+#   uses: [spec-plugin, plan-plugin]
+# The stage keeps its own output contract, checks and gates; see references/plugins.md.
   - id: start
     does: Classify the ask and pick the first stage
     owner: orchestrator
