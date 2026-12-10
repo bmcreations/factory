@@ -287,6 +287,9 @@ class Aliases(Project):
         self.assertDenied(self.call("Edit", file_path=str(self.root / "OLD-COPY" / "a.txt")), "never-edit")
         reason = self.assertDenied(self.call("Write", file_path=str(self.tmp / "ALPHA" / "README.md")), "checkout")
         self.assertIn("factory guard [checkout]: README.md is a file git tracks", reason)
+        for path in (".GIT/config", ".Git/hooks/pre-commit"):
+            reason = self.assertDenied(self.call("Write", file_path=str(self.root / path)), "checkout")
+            self.assertIn(" is inside the git directory of alpha ", reason)
 
     def test_firmlink(self):
         data_volume = Path("/System/Volumes/Data" + str(self.root))

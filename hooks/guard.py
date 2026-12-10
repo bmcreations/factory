@@ -366,6 +366,26 @@ def lift_text(repo):
     return lift
 
 
+def below_by_inode(target, folder):
+    """An existing ancestor of target, below folder's parent, is folder under another spelling (.GIT on a
+    case-insensitive volume, say)."""
+    try:
+        want = os.stat(folder)
+    except (OSError, ValueError):
+        return False
+    top = os.path.dirname(folder)
+    p = target
+    while inside(p, top, strict=True):
+        try:
+            st = os.stat(p)
+        except (OSError, ValueError):
+            st = None
+        if st is not None and (st.st_dev, st.st_ino) == (want.st_dev, want.st_ino):
+            return True
+        p = os.path.dirname(p)
+    return False
+
+
 def checkout_reason(target, repo, folder, common):
     if allowed(os.path.relpath(target, folder), repo["allow"]):
         return None  # 1
@@ -374,7 +394,7 @@ def checkout_reason(target, repo, folder, common):
         if tree is None or tree == "fail":
             return None  # 2
         common = tree[1]
-    if inside(target, common):
+    if inside(target, common) or below_by_inode(target, common):
         return ("factory guard [checkout]: %s is inside the git directory of %s (%s). Change the repo through git "
                 "commands, not by editing its git directory. To lift the rule, the user starts the session with %s."
                 % (os.path.relpath(target, os.path.dirname(common)), repo["id"], common, lift_text(repo)))
