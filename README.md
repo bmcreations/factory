@@ -58,7 +58,7 @@ It names two ways to start the orchestrator:
 ## Extend it for a project
 
 The skill holds the generic rules. A project supplies its own stages, asks, triggers, skip rules,
-gates, review checks, roles and limits in a `factory.yml` at the repo root (or in `docs/`). Copy
+gates, review checks, roles and limits in a `factory.yml` at the repo root (or in `docs/` or `factory/`). Copy
 [`skills/factory/references/factory.default.yml`](skills/factory/references/factory.default.yml)
 and edit it; [`schema/factory.v2.schema.json`](schema/factory.v2.schema.json) describes every key.
 
@@ -96,11 +96,12 @@ bin/factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|fal
 bin/factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
                  | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ...)
 bin/factory next --run FILE [--config PATH] scorecard-args [--aborted]
+bin/factory guard [--config PATH] [--json]
 ```
 
 | Command | Does |
 |---|---|
-| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, and a skip rule that never applies warns. |
+| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, a skip rule that never applies warns, `repos[].guard` sits on a `kind: orchestrator` repo (`[guard-kind]`), and each `guard.allow` entry is repo-relative (`[guard-allow]`). |
 | `render` | Rewrites the blocks between `<!-- factory:ID -->` markers in a doc (`gates` and `loops` among them), or prints a diff of what differs. Without DOC it uses `render.doc`, resolved against the current directory. |
 | `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. Without DOC it uses `render.doc`, resolved against the current directory. |
 | `plan` | Prints the stage lines, `loop:` lines, gates and per-platform tasks an ask would take, and can write a board task file. |
@@ -109,6 +110,7 @@ bin/factory next --run FILE [--config PATH] scorecard-args [--aborted]
 | `garden` | Reads the run records for the project in `factory.yml` and prints, per stage, role, gate and skip rule, each metric as k/n, and per review category the runs it came up in. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. `propose` registers an edit to `factory.yml` with the metric it should move, `mark` records it applied, kept, reverted or withdrawn, and `verify` compares the runs before and after it and prints a verdict and a proposal. Only `propose` and `mark` write, and only to the ramp log; nothing edits `factory.yml`. See [`garden.md`](skills/factory/references/garden.md). |
 | `preflight` | Run before the reviewer is dispatched. Lints the spec header (`GOAL`, `DONE MEANS`, `NEVER`, `OWNER`, in order, each with content) and, for each check of the stage (`review` by default) whose `when` holds, confirms the input its `decided_by` names exists: a non-empty `--input` file for `evidence`, the `--files` list for `diff`, a passing header for `reviewer`. A check without `decided_by` is reported `undeclared` and warns. It never decides whether a check passed. `--header-only` runs only the lint and reads no `factory.yml`. See [`preflight.md`](skills/factory/references/preflight.md). |
 | `next` | Replays a run log (JSONL, `schema/run-log.v1.schema.json`) against the `factory.yml` it started with and prints the one next step: `run`, `loop`, `rescope`, `wait`, `stop` or `done`. `start` pins the file's SHA-256 and a changed file is refused; `record` appends one stage result, gate answer, rescope or fact only when the transition rules allow it, and counts strikes per `on_fail` target; `scorecard-args` prints the flags `scorecard record` takes for the run. Only `start` and `record` write, and only to the run log. See [`next.md`](skills/factory/references/next.md). |
+| `guard` | Validates the file as `validate` does, then prints `guard: N rules from <file>` and one line per rule the [guard hook](#guard-hook) enforces: `never-edit` and `never-read` per repo that declares `never`, `checkout` per `kind: orchestrator` repo. `--json` prints the object the hook caches. It resolves no path and runs no git. Exits 1 when the file does not validate. |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
@@ -125,7 +127,8 @@ not validate or is not the file the run started with; 3 for a version 1 file or 
 skills/factory/SKILL.md           the skill
 skills/factory/references/        default factory.yml, templates, scorecard, garden, preflight and next notes
 schema/                           factory.yml, roles, ramp-policy, ramp-log, garden-policy and run-log schemas
-bin/factory                       the validate, render, check-doc, plan, migrate, scorecard, garden, preflight and next tool
+bin/factory                       the validate, render, check-doc, plan, migrate, scorecard, garden, preflight, next and guard tool
+hooks/                            the guard hook: hooks.json, guard.sh, guard.py (standard library only)
 tests/                            unittest suite with generic fixtures
 requirements.txt                  hashed pins for PyYAML and jsonschema
 .github/workflows/check.yml       CI: unit tests and a validate run

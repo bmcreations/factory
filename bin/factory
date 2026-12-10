@@ -13,6 +13,7 @@
     factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms A,B]
     factory next --run FILE [--config PATH] record (--stage ID --result R | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ...)
     factory next --run FILE [--config PATH] scorecard-args [--aborted]
+    factory guard [--config PATH] [--json]
 
 Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
 Depends on PyYAML and jsonschema only.
@@ -46,7 +47,7 @@ OK, FINDINGS, USAGE, VERSION = 0, 1, 2, 3
 SUPPORTED_VERSIONS = (1, 2)
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_DIR = ROOT / "schema"
-CONFIG_NAMES = ("factory.yml", "docs/factory.yml")
+CONFIG_NAMES = ("factory.yml", "docs/factory.yml", "factory/factory.yml")
 
 
 class FactoryError(Exception):
@@ -526,6 +527,22 @@ def v2_checks(data: dict, report: Report) -> None:
                 f"skip[{i}]",
                 f"never applies: {r.get('stage')!r} is reached only as an ask's entry, and plan never skips that",
             )
+
+    # 16. repos[].guard sits on an orchestrator repo and lists repo-relative paths
+    for i, r in enumerate(data.get("repos", []) or []):
+        if not isinstance(r, dict) or "guard" not in r:
+            continue
+        if r.get("kind") != "orchestrator":
+            report.error(
+                f"repos[{i}].guard",
+                f"[guard-kind] guard applies only to a kind: orchestrator repo; {r.get('id')!r} is kind {r.get('kind')!r}",
+            )
+        for j, entry in enumerate((r.get("guard") or {}).get("allow") or []):
+            if not entry or entry.startswith("/") or ".." in entry:
+                report.error(
+                    f"repos[{i}].guard.allow[{j}]",
+                    f"[guard-allow] {entry!r} must be a repo-relative path: not empty, not absolute, no '..'",
+                )
 
 
 GATES_MOVED = "[gates-moved] gates is not a v2 key; declare each gate under its stage (factory migrate does this)"
@@ -3562,6 +3579,64 @@ def cmd_next(args) -> int:
 
 
 # --------------------------------------------------------------------------
+# guard: the rules hooks/guard.py enforces
+# --------------------------------------------------------------------------
+
+GUARD_FORMAT = 1  # hooks/guard.py refuses a --json object of any other format
+
+
+def guard_rules(data: dict) -> dict:
+    """The object hooks/guard.py caches: every repo, with the keys the hook reads."""
+    repos = []
+    for r in data.get("repos") or []:
+        guard = r.get("guard") or {}
+        repos.append({
+            "id": r["id"], "path": r["path"], "kind": r["kind"], "never": r.get("never"),
+            "allow": list(guard.get("allow") or []), "allow_env": guard.get("allow_env"),
+        })
+    return {"format": GUARD_FORMAT, "repos": repos}
+
+
+def guard_lines(rules: dict) -> list[str]:
+    lines = []
+    for r in rules["repos"]:
+        if r["never"]:
+            lines.append(f"{'never-' + r['never']:<10}  {r['id']} {r['path']}")
+        if r["kind"] == "orchestrator":
+            line = f"{'checkout':<10}  {r['id']} {r['path']}"
+            if r["allow"]:
+                line += f"  allow: {', '.join(r['allow'])}"
+            if r["allow_env"]:
+                line += f"  allow_env: {r['allow_env']}"
+            lines.append(line)
+    return lines
+
+
+def cmd_guard(args) -> int:
+    path = resolve_config(args.config)
+    data = load_config(path)  # exits 2 on parse, 3 on version
+    if data.get("version") == 1:
+        sys.stderr.write(f"{path}: {V1_NOTE}\n")
+    report = check_config(data, None)
+    for w in report.warnings:
+        sys.stderr.write(f"{path}: warning: {w}\n")
+    if report.errors:
+        for e in report.errors:
+            sys.stderr.write(f"{path}: error: {e}\n")
+        sys.stderr.write(f"{path}: {len(report.errors)} finding(s)\n")
+        return FINDINGS
+    rules = guard_rules(data)
+    if args.json:
+        sys.stdout.write(json.dumps(rules) + "\n")
+        return OK
+    lines = guard_lines(rules)
+    sys.stdout.write(f"guard: {_count(len(lines), 'rule')} from {path}\n")
+    for line in lines:
+        sys.stdout.write(line + "\n")
+    return OK
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -3578,20 +3653,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=Parser)
 
     v = sub.add_parser("validate", help="check a factory.yml against the schema and the semantic rules")
-    v.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml)")
+    v.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     v.add_argument("--root", help="repo root; checks that hotspot vector files exist under it")
     v.add_argument("--strict", action="store_true", help="treat warnings as findings")
 
     r = sub.add_parser("render", help="rewrite or check the blocks between <!-- factory:ID --> markers")
     r.add_argument("doc", nargs="?", help="the markdown doc holding the markers (default: render.doc, relative to the current directory)")
-    r.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    r.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     mode = r.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="rewrite blocks that differ")
     mode.add_argument("--check", action="store_true", help="print a diff and exit 1 when a block differs")
 
     c = sub.add_parser("check-doc", help="check a doc against factory.yml")
     c.add_argument("doc", nargs="?", help="the markdown doc (default: render.doc, relative to the current directory)")
-    c.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    c.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     c.add_argument("--unmarked", action="store_true", help="compare a doc that has no markers yet: stage, ask, trigger and skip names, gate count, hotspot names")
 
     m = sub.add_parser(
@@ -3604,13 +3679,13 @@ def build_parser() -> argparse.ArgumentParser:
         "or whose first two keys are both dropped, a key from a merge key) is refused with a message naming it, "
         "and the file is left alone.",
     )
-    m.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml)")
+    m.add_argument("path", nargs="?", help="a factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     mmode = m.add_mutually_exclusive_group()
     mmode.add_argument("--write", action="store_true", help="replace the file")
     mmode.add_argument("--check", action="store_true", help="print nothing on stdout; exit 1 when the file would change or does not validate")
 
     pl = sub.add_parser("plan", help="print the stage lines a task would take, without writing to a board")
-    pl.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    pl.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     pl.add_argument("--ask", required=True, help="an ask id from factory.yml")
     pl.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="decide a fact; repeatable")
     pl.add_argument("--platforms", help="comma-separated platforms the task touches")
@@ -3659,7 +3734,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "verify an edit to factory.yml against them. Only propose and mark write, and only to the ramp log")
     ga.add_argument("--policy", help="a garden policy file (schema/garden-policy.v1.schema.json); without one only counts are shown")
     ga.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
-    ga.add_argument("--config", help="factory.yml the rows are keyed to (default: ./factory.yml, ./docs/factory.yml)")
+    ga.add_argument("--config", help="factory.yml the rows are keyed to (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     ga.add_argument("--json", action="store_true")
     gsub = ga.add_subparsers(dest="garden_cmd", parser_class=Parser)
     gp = gsub.add_parser("propose", help="register an edit to factory.yml and the metric it should move; changes no file but the log")
@@ -3687,7 +3762,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pf.add_argument("spec", metavar="SPEC", help="the spec, one markdown file")
     pf.add_argument("--header-only", action="store_true", help="run the header lint and stop; reads no config")
-    pf.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
+    pf.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     pf.add_argument("--stage", metavar="ID", help="the stage whose checks form the gate (default: review)")
     pf.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="decide a fact; repeatable")
     pf.add_argument("--input", action="append", default=[], metavar="CHECK=PATH",
@@ -3698,7 +3773,7 @@ def build_parser() -> argparse.ArgumentParser:
     nx = sub.add_parser("next", help="replay a run log against the pinned factory.yml and print the one next step",
                         description=NEXT_USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
     nx.add_argument("--run", required=True, metavar="FILE", help="the run log, one JSON event per line")
-    nx.add_argument("--config", help="the pinned factory.yml the run started with (default: ./factory.yml, ./docs/factory.yml)")
+    nx.add_argument("--config", help="the pinned factory.yml the run started with (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     nx.add_argument("--json", action="store_true", help="print the step as one JSON object")
     nsub = nx.add_subparsers(dest="next_cmd", parser_class=Parser)
     ns = nsub.add_parser("start", help="write line 1 of a new run log, pinning the config's SHA-256")
@@ -3713,6 +3788,12 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="a fact decided mid-run; repeatable")
     nc = nsub.add_parser("scorecard-args", help="print the flags `factory scorecard record` takes for this run")
     nc.add_argument("--aborted", action="store_true", help="the run is open and was abandoned")
+
+    gd = sub.add_parser("guard", help="print the rules the guard hook enforces from a factory.yml",
+                        description="Load and validate the config as validate does, then print one line per rule the "
+                        "guard hook enforces: never-edit, never-read, checkout. Resolves no path and runs no git.")
+    gd.add_argument("--config", help="factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
+    gd.add_argument("--json", action="store_true", help="print the object the hook caches: format, and per repo id, path, kind, never, allow, allow_env")
     return p
 
 
@@ -3741,6 +3822,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_preflight(args)
         if args.cmd == "next":
             return cmd_next(args)
+        if args.cmd == "guard":
+            return cmd_guard(args)
     except FactoryError as exc:
         sys.stderr.write(f"factory: {exc}\n")
         return exc.code
