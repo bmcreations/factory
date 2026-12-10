@@ -327,3 +327,35 @@ From the owner's review (2026-12-10): project-specific numbers and migration mov
 spec. The defaults of decisions 1–10 stand as written.
 Decision 11 asked whether this spec should name the first adopting project. Settled: it names
 none, and each project's migration lives in its own repo.
+
+### From the review of the implementation (rounds 1 and 2)
+
+Where the code now differs from the text above:
+
+- Cache key: sha256 of the format, the plugin version, R and the config bytes. The interpreter
+  path stays out, so the 3.9 hook reads the entries the venv wrote.
+- `common` may be null in an entry; the hook then asks git at decision time.
+- Cached errors: exit 1 with a validate error line, exit 3, and exit 2 for a YAML parse error. Not
+  cached: a missing dependency, an unreadable file, any other exit 2, a crash (exit 1 with a
+  traceback), a timeout, and a compile where rev-parse fails although a `.git` exists at or above R.
+  An entry with missing keys is a miss.
+- Owner lookup: after the longest prefix, the hook walks the target's existing parents and matches
+  them to repo folders by (st_dev, st_ino), so case variants, the `/System/Volumes/Data` firmlink
+  and a symlink swapped in after caching resolve to the declared repo.
+- The `checkout` rule also denies anything under an orchestrator repo's git directory, matched the
+  same way: "factory guard [checkout]: <path> is inside the git directory of <repo> (<dir>). Change
+  the repo through git commands, not by editing its git directory. To lift the rule, the user starts
+  the session with <lift>."
+- `guard.sh` no longer execs Python and always exits 0.
+- A `guard.allow` entry ending in `/` matches only paths below that folder.
+- `validate` adds `[guard-allow-env]` (allow_env names `FACTORY_GUARD_ALLOW`), a warning when
+  allow_env is a generic shell variable (SHLVL, PATH, HOME, PWD, USER, SHELL, TERM, LANG), and
+  `[guard-same-folder]` for two repos whose paths are one existing folder.
+- `--prepare` says a build is running only while one holds the lock, names `venv.failed` when the
+  last build failed, and, when git fails in R, says the rules recompile on every call with git's
+  first stderr line. The build removes stale `venv.tmp-*` and `venv.old-*` folders.
+- Limits add hard links, case-sensitive `guard.allow` entries on a case-insensitive volume, and a
+  main checkout that is itself a linked worktree (of a bare repo). A `never: read` repo's folder
+  named alone in a Bash command (`ls vault`) passes, as Limits records.
+- New test groups: aliases (case, firmlink, symlinks, `~`), cache recovery (git failing at compile,
+  missing dependency, crash, malformed entry, plugin version), and the venv build.
