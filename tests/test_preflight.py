@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, run
+from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, default_minus_hand_edits, run
 
 SPECS = FIXTURES / "specs"
 V044 = FIXTURES / "v044"
@@ -635,8 +635,7 @@ class Unchanged(Tmp):
         self.assertEqual(err, f"{V1_DEFAULT}: {NOTE}\n")
         code, out, _ = run("migrate", V1_DEFAULT)
         self.assertEqual(code, 0)
-        hand = "".join(l for l in DEFAULT.read_text().splitlines(True)
-                       if l.strip() != "on_fail: implement" and not l.strip().startswith("decided_by: "))
+        hand = default_minus_hand_edits()
         self.assertEqual(out, hand)
         code, out, err = run("migrate", SHAPES_V1)
         self.assertEqual(code, 0, err)

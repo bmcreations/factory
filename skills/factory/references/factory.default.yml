@@ -10,6 +10,15 @@ repos:
     path: .
     base_branch: main
     kind: app
+# The guard hook denies edits to tracked files in the main checkout of a kind: orchestrator
+# repo. On such a repo, `guard` lists what stays editable there and a project's own escape
+# variable (set to 1 at session start). It is valid on kind: orchestrator only:
+#   - id: hub
+#     path: .
+#     base_branch: main
+#     kind: orchestrator
+#     guard: {allow: [notes/, local.json], allow_env: HUB_ALLOW_EDITS}
+# A repo with never: edit or never: read is guarded too; see the README's Guard hook section.
 
 # Booleans the orchestrator decides per task. Triggers, skip rules, gates and checks
 # refer to them by name.

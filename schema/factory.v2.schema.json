@@ -35,7 +35,24 @@
         "base_branch": { "type": "string", "minLength": 1 },
         "kind": { "enum": ["app", "client", "orchestrator", "stale", "secret"] },
         "platform": { "$ref": "#/$defs/slug" },
-        "never": { "enum": ["edit", "read"] }
+        "never": { "enum": ["edit", "read"] },
+        "guard": {
+          "type": "object",
+          "description": "Kind orchestrator only. What the factory guard hook lets an edit tool change in the main checkout of this repo.",
+          "properties": {
+            "allow": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Repo-relative paths an edit may change in the main checkout; a trailing / means the folder and everything below it."
+            },
+            "allow_env": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$",
+              "description": "An environment variable that, set to 1 when the session starts, skips this repo's checkout rule."
+            }
+          },
+          "additionalProperties": false
+        }
       },
       "required": ["id", "path", "kind"],
       "patternProperties": { "^x-": {} },
