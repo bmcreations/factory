@@ -12,14 +12,16 @@ GUARD_EXAMPLE = ("# The guard hook denies", "# A repo with never: edit or never:
 
 def default_minus_hand_edits():
     """The shipped default without what was added to it by hand after migrate produced it: the
-    on_fail and decided_by lines and the commented guard example."""
+    on_fail and decided_by lines and the commented guard example. Only comment lines of the example
+    are dropped, so a line in it that is not a comment still fails the comparison."""
     out, in_example = [], False
     for line in DEFAULT.read_text().splitlines(True):
         if line.startswith(GUARD_EXAMPLE[0]):
             in_example = True
-        if in_example:
+        if in_example and line.startswith("#"):
             in_example = not line.startswith(GUARD_EXAMPLE[1])
             continue
+        in_example = False
         if line.strip() != "on_fail: implement" and not line.strip().startswith("decided_by: "):
             out.append(line)
     return "".join(out)

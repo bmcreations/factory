@@ -5,6 +5,9 @@ factory.yml, the folders app/, old-copy/ and vault/, a nested repo nested/, and 
 alpha-wt beside it. The hook runs as a subprocess under sys.executable with its own plugin data dir.
 """
 import ast
+import fcntl
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -16,6 +19,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, run
 
@@ -26,6 +30,15 @@ ALPHA = FIXTURES / "guard" / "alpha.yml"
 SYSTEM_PYTHON = "/usr/bin/python3"
 DROP_ENV = ("FACTORY_GUARD_ALLOW", "ALPHA_ALLOW_EDITS", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA",
             "CLAUDE_PLUGIN_ROOT", "XDG_CACHE_HOME", "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+REQUIREMENTS_SHA = hashlib.sha256((REPO / "requirements.txt").read_bytes()).hexdigest()
+
+
+def load_hook():
+    """hooks/guard.py as a module, for the functions a subprocess cannot reach."""
+    spec = importlib.util.spec_from_file_location("factory_guard_hook", GUARD)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def git(cwd, *args):
@@ -76,7 +89,9 @@ class Project(unittest.TestCase):
         payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
                    "cwd": str(cwd or project or self.root)}
         code, out, err = self.hook(payload, project=project, flags=flags, python=python, **(extra or {}))
-        self.assertEqual(code, 0, err)
+        # The hook swallows its own exceptions, so an allow can hide a crash: tests that expect an
+        # allow pair it with a deny from the same setup. Exit code and stderr catch the rest.
+        self.assertEqual((code, err), (0, ""))
         return out
 
     def assertDenied(self, out, rule):
@@ -165,6 +180,29 @@ class Checkout(Project):
     def test_a_tool_outside_the_matcher_passes(self):
         self.assertAllowed(self.call("WebFetch", url="https://example.invalid"))
 
+    def test_the_git_directory(self):
+        for rel in (".git/hooks/pre-commit", ".git/config"):
+            reason = self.assertDenied(self.call("Write", file_path=str(self.root / rel)), "checkout")
+            self.assertEqual(
+                reason,
+                f"factory guard [checkout]: {rel} is inside the git directory of alpha ({self.root / '.git'}). "
+                "Change the repo through git commands, not by editing its git directory. To lift the rule, the user "
+                "starts the session with FACTORY_GUARD_ALLOW=checkout or ALPHA_ALLOW_EDITS=1.",
+            )
+        self.assertDenied(self.call("Write", file_path=str(self.root / ".git" / "config"), project=self.wt),
+                          "checkout")
+        self.assertAllowed(self.call("Write", file_path=str(self.root / "nested" / ".git" / "config")))
+
+    def test_a_folder_entry_does_not_match_a_file_of_that_name(self):
+        self.assertAllowed(self.call("Write", file_path=str(self.root / "notes" / "a.md")))
+        self.assertDenied(self.call("Write", file_path=str(self.root / "notes")), "checkout")
+
+    def test_git_variables_in_the_environment_are_dropped(self):
+        nested = self.root / "nested"
+        for name, value in (("GIT_DIR", nested / ".git"), ("GIT_WORK_TREE", nested), ("GIT_COMMON_DIR", nested / ".git")):
+            self.assertDenied(self.call("Write", file_path=str(self.root / "README.md"), extra={name: value}),
+                              "checkout")
+
 
 class Never(Project):
     def test_never_edit(self):
@@ -192,6 +230,10 @@ class Never(Project):
         self.assertDenied(self.call("Write", file_path=str(self.root / "vault" / "new")), "never-read")
         self.assertDenied(self.call("NotebookEdit", notebook_path=str(self.root / "vault" / "n.ipynb")), "never-read")
         self.assertDenied(self.call("Bash", command="cat vault/key"), "never-read")
+
+    def test_a_sibling_that_shares_the_name_prefix(self):
+        self.assertAllowed(self.call("Read", file_path=str(self.root / "vault-notes.md")))
+        self.assertDenied(self.call("Read", file_path=str(self.root / "vault" / "notes.md")), "never-read")
 
     def test_glob_pattern_prefix(self):
         self.assertDenied(self.call("Glob", pattern="vault/**/*"), "never-read")
@@ -229,6 +271,54 @@ class Never(Project):
                           "never-edit")
 
 
+class Aliases(Project):
+    """Other names for a repo directory: the rules follow the directory, not the spelling."""
+
+    def test_case_variants(self):
+        if not (self.root / "VAULT").exists():
+            self.skipTest("case-sensitive volume")
+        git(self.root / "old-copy", "init", "-q", "-b", "main")  # its own repo: the checkout rule passes it
+        for path in ("VAULT/key", "Vault/KEY"):
+            reason = self.assertDenied(self.call("Read", file_path=str(self.root / path)), "never-read")
+            self.assertIn(" is in repo vault, ", reason)
+        self.assertDenied(self.call("Grep", pattern="x", path=str(self.root / "Vault")), "never-read")
+        self.assertDenied(self.call("Glob", pattern="VAULT/*"), "never-read")
+        self.assertDenied(self.call("Bash", command="cat VAULT/key"), "never-read")
+        self.assertDenied(self.call("Edit", file_path=str(self.root / "OLD-COPY" / "a.txt")), "never-edit")
+        reason = self.assertDenied(self.call("Write", file_path=str(self.tmp / "ALPHA" / "README.md")), "checkout")
+        self.assertIn("factory guard [checkout]: README.md is a file git tracks", reason)
+
+    def test_firmlink(self):
+        data_volume = Path("/System/Volumes/Data" + str(self.root))
+        if sys.platform != "darwin" or not data_volume.exists() or not os.path.samefile(data_volume, self.root):
+            self.skipTest("no /System/Volumes/Data firmlink")
+        self.assertDenied(self.call("Read", file_path=str(data_volume / "vault" / "key")), "never-read")
+        self.assertDenied(self.call("Write", file_path=str(data_volume / "README.md")), "checkout")
+
+    def test_symlinks_resolve(self):
+        (self.tmp / "to-vault").symlink_to(self.root / "vault")
+        (self.tmp / "to-key").symlink_to(self.root / "vault" / "key")
+        (self.root / "notes").mkdir()
+        (self.root / "notes" / "to-readme").symlink_to(self.root / "README.md")
+        self.assertDenied(self.call("Read", file_path=str(self.tmp / "to-vault" / "key")), "never-read")
+        self.assertDenied(self.call("Read", file_path=str(self.tmp / "to-key")), "never-read")
+        self.assertDenied(self.call("Write", file_path=str(self.root / "notes" / "to-readme")), "checkout")
+
+    def test_a_symlink_that_replaces_the_repo_after_the_cache(self):
+        key = str(self.root / "vault" / "key")
+        self.assertDenied(self.call("Read", file_path=key), "never-read")
+        (self.root / "vault").rename(self.tmp / "secrets")
+        (self.root / "vault").symlink_to(self.tmp / "secrets")
+        self.assertEqual(len(self.entries()), 1)
+        self.assertDenied(self.call("Read", file_path=key), "never-read")
+        self.assertDenied(self.call("Read", file_path=str(self.tmp / "secrets" / "key")), "never-read")
+        self.assertDenied(self.call("Bash", command="cat vault/key"), "never-read")
+
+    def test_home(self):
+        self.assertDenied(self.call("Read", file_path="~/alpha/vault/key", extra={"HOME": self.tmp}), "never-read")
+        self.assertAllowed(self.call("Read", file_path="~/alpha/app/main.txt", extra={"HOME": self.tmp}))
+
+
 class Bash(Project):
     def test_denials(self):
         for command in ("cat vault/key", 'cat "vault/key"', "tool --file=vault/key", f"cat {self.root}/vault/key",
@@ -237,6 +327,10 @@ class Bash(Project):
 
     def test_cwd_inside_the_repo(self):
         self.assertDenied(self.call("Bash", command="cat key", cwd=self.root / "vault"), "never-read")
+        self.assertDenied(self.call("Bash", command="ls", cwd=self.root / "vault"), "never-read")
+        # Every word here resolves outside the repo, so only the cwd itself puts the call inside it.
+        self.assertDenied(self.call("Bash", command="/bin/ls /", cwd=self.root / "vault"), "never-read")
+        self.assertAllowed(self.call("Bash", command="/bin/ls /", cwd=self.root))
 
     def test_stated_misses(self):
         for command in ("cd vault && cat key", "grep -r token .", "ls vault", "cat $DIR/key", "cat va*/key"):
@@ -319,15 +413,64 @@ class FailOpen(Project):
         self.assertAllowed(self.call("Write", file_path=str(self.root / "README.md"), extra=extra))
         self.assertEqual(self.entries(), [])  # a git that did not run is not cached as an answer
 
-    def shim(self, check_ignore: str) -> dict:
-        """PATH with a git that passes everything through except check-ignore."""
+    def shim(self, action: str, command: str = "check-ignore") -> dict:
+        """PATH with a git that passes everything through except one subcommand."""
         real = shutil.which("git")
-        folder = self.tmp / "shim-bin"
-        folder.mkdir()
+        folder = self.tmp / f"shim-{command}"
+        folder.mkdir(exist_ok=True)
         script = folder / "git"
-        script.write_text(f'#!/bin/sh\ncase " $* " in *" check-ignore "*) {check_ignore};; esac\nexec "{real}" "$@"\n')
+        script.write_text(f'#!/bin/sh\ncase " $* " in *" {command} "*) {action};; esac\nexec "{real}" "$@"\n')
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         return {"PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    def test_rev_parse_failing_at_compile_is_not_kept(self):
+        readme = str(self.root / "README.md")
+        self.assertAllowed(self.call("Write", file_path=readme, extra=self.shim("exit 128", "rev-parse")))
+        self.assertEqual(self.entries(), [])
+        self.assertDenied(self.call("Write", file_path=readme), "checkout")
+
+    def test_rev_parse_failing_at_compile_in_a_worktree_session(self):
+        key = str(self.root / "vault" / "key")
+        # Without git, R' is unknown, so the main checkout's vault is out of reach for that call.
+        self.assertAllowed(self.call("Read", file_path=key, project=self.wt, extra=self.shim("exit 128", "rev-parse")))
+        self.assertDenied(self.call("Read", file_path=key, project=self.wt), "never-read")
+
+    def test_a_checkout_that_was_not_a_repo_at_compile(self):
+        readme = str(self.root / "README.md")
+        (self.root / ".git").rename(self.tmp / "git-away")
+        self.assertAllowed(self.call("Write", file_path=readme))
+        (self.tmp / "git-away").rename(self.root / ".git")
+        (entry,) = self.entries()
+        self.assertEqual(json.loads(entry.read_text())["common"][0], None)
+        self.assertDenied(self.call("Write", file_path=readme), "checkout")
+
+    def test_a_missing_dependency_is_not_cached(self):
+        fake = self.tmp / "fake-site" / "jsonschema"
+        fake.mkdir(parents=True)
+        (fake / "__init__.py").write_text("")
+        key = str(self.root / "vault" / "key")
+        self.assertAllowed(self.call("Read", file_path=key, extra={"PYTHONPATH": fake.parent}))
+        self.assertEqual(self.entries(), [])
+        self.assertDenied(self.call("Read", file_path=key), "never-read")
+
+    def test_a_yaml_error_is_cached_once(self):
+        (self.root / "factory.yml").write_text("version: 2\nrepos: [\n")
+        key = str(self.root / "vault" / "key")
+        self.assertAllowed(self.call("Read", file_path=key))
+        (entry,) = self.entries()
+        self.assertIn("not valid YAML", json.loads(entry.read_text())["error"])
+        before = entry.stat().st_mtime_ns
+        self.assertAllowed(self.call("Read", file_path=key, flags=("-S",)))
+        self.assertEqual(entry.stat().st_mtime_ns, before)
+
+    def test_a_malformed_entry_recompiles(self):
+        key = str(self.root / "vault" / "key")
+        self.assertDenied(self.call("Read", file_path=key), "never-read")
+        (entry,) = self.entries()
+        for text in ("{}", '{"format": 1}', '{"format": 1, "guard": {"repos": []}}', "[]", ""):
+            entry.write_text(text)
+            self.assertDenied(self.call("Read", file_path=key), "never-read")
+            self.assertIn('"guard"', entry.read_text())
 
     def test_git_call_that_exits_non_zero(self):
         extra = self.shim("exit 128")
@@ -403,6 +546,14 @@ class Cache(Project):
         self.assertDenied(proc.stdout, "never-read")
         self.assertEqual(len(list((self.tmp / "xdg" / "factory-guard").glob("*.json"))), 1)
 
+    def test_the_key_carries_the_plugin_version(self):
+        hook = load_hook()
+        version = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
+        self.assertEqual(hook.plugin_version(), version)
+        key = hook.cache_key(str(self.root), b"x")
+        with mock.patch.object(hook, "plugin_version", return_value="0.0.0"):
+            self.assertNotEqual(hook.cache_key(str(self.root), b"x"), key)
+
     @unittest.skipUnless(os.path.exists(SYSTEM_PYTHON), "no system python3")
     def test_a_cache_hit_on_the_system_python(self):
         key = str(self.root / "vault" / "key")
@@ -446,14 +597,104 @@ class SessionStart(Project):
             self.assertEqual((code, out), (0, ""))
         self.assertFalse(self.data.exists())
 
+    def prepare_message(self):
+        code, out, err = self.hook("", args=("--prepare",), flags=("-S",))
+        self.assertEqual((code, err), (0, ""))
+        return json.loads(out)["systemMessage"]
+
+    def test_prepare_says_running_only_while_the_build_holds_the_lock(self):
+        self.data.mkdir()
+        self.assertIn("it builds in the background at session start", self.prepare_message())
+        with open(self.data / "venv.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("the build is running in the background", self.prepare_message())
+        (self.data / "venv.failed").write_text("x\n")
+        self.assertIn("the last build of its Python environment failed", self.prepare_message())
+
+    def fake_venv(self, marker: str):
+        """A venv whose python is a wrapper around this test's interpreter, which has both parsers."""
+        python = self.data / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        (self.data / "venv" / "factory-requirements.sha256").write_text(marker + "\n")
+
+    def test_the_venv_compiles_for_a_hook_python_with_no_parser(self):
+        key = str(self.root / "vault" / "key")
+        self.fake_venv("0" * 64)  # a marker for other requirements: not used
+        self.assertAllowed(self.call("Read", file_path=key, flags=("-S",)))
+        self.assertEqual(self.entries(), [])
+        (self.data / "venv" / "factory-requirements.sha256").write_text(REQUIREMENTS_SHA + "\n")
+        self.assertDenied(self.call("Read", file_path=key, flags=("-S",)), "never-read")
+
+
+class Inside(unittest.TestCase):
+    """inside() alone: in a project the inode walk hands a sibling back to its parent repo, which
+    hides a prefix test that ignores the separator."""
+
+    def test_a_separator_boundary(self):
+        inside = load_hook().inside
+        self.assertTrue(inside("/p/vault/key", "/p/vault"))
+        self.assertTrue(inside("/p/vault", "/p/vault"))
+        self.assertFalse(inside("/p/vault", "/p/vault", strict=True))
+        self.assertFalse(inside("/p/vault-notes.md", "/p/vault"))
+        self.assertTrue(inside("/p/x", "/"))
+
+
+class Build(unittest.TestCase):
+    """build() in-process, with subprocess.run faked: no network."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(os.path.realpath(tmp.name)) / "plugin-data"
+        self.data.mkdir()
+        self.hook = load_hook()
+        env = mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": str(self.data)})
+        env.start()
+        self.addCleanup(env.stop)
+        no_parser = mock.patch.object(self.hook, "interpreter", return_value=None)
+        no_parser.start()
+        self.addCleanup(no_parser.stop)
+        (self.data / "venv.tmp-stale").mkdir()
+        (self.data / "venv.old-1").mkdir()
+        self.calls = []
+
+    def run_build(self, pip_fails):
+        def fake_run(cmd, **kwargs):
+            self.calls.append(cmd)
+            if cmd[1:3] == ["-m", "venv"]:
+                (Path(cmd[3]) / "bin").mkdir(parents=True)
+                (Path(cmd[3]) / "bin" / "python").write_text("")
+            elif pip_fails:
+                raise subprocess.CalledProcessError(1, cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with mock.patch("subprocess.run", fake_run):
+            self.hook.build()
+        return sorted(p.name for p in self.data.iterdir())
+
+    def test_a_build(self):
+        (self.data / "venv.failed").write_text("x\n")
+        self.assertEqual(self.run_build(pip_fails=False), ["venv", "venv-build.log", "venv.lock"])
+        self.assertEqual((self.data / "venv" / "factory-requirements.sha256").read_text(), REQUIREMENTS_SHA + "\n")
+        self.assertTrue((self.data / "venv" / "bin" / "python").is_file())
+        pip = self.calls[1]
+        self.assertEqual(pip[1:], ["-m", "pip", "install", "--disable-pip-version-check", "--require-hashes", "-r",
+                                   str(REPO / "requirements.txt")])
+
+    def test_a_failed_build(self):
+        self.assertEqual(self.run_build(pip_fails=True), ["venv-build.log", "venv.failed", "venv.lock"])
+        self.assertEqual((self.data / "venv.failed").read_text(), REQUIREMENTS_SHA + "\n")
+
 
 class Launcher(Project):
-    def run_sh(self, project):
+    def run_sh(self, project, exit_code=0):
         bin_dir = self.tmp / "fake-bin"
         bin_dir.mkdir(exist_ok=True)
         marker = self.tmp / "python-started"
         fake = bin_dir / "python3"
-        fake.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        fake.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit {exit_code}\n')
         fake.chmod(0o755)
         env = self.env(project, PATH=f"{bin_dir}{os.pathsep}/usr/bin:/bin", CLAUDE_PLUGIN_ROOT=REPO)
         proc = subprocess.run(["sh", str(GUARD_SH)], input="{}", capture_output=True, text=True, env=env,
@@ -475,6 +716,10 @@ class Launcher(Project):
             (project / name).parent.mkdir(parents=True)
             (project / name).write_text("version: 2\n")
             self.assertTrue(self.run_sh(project), name)
+
+    def test_a_python_exit_never_reaches_claude_code(self):
+        for code in (1, 2):
+            self.assertTrue(self.run_sh(self.root, exit_code=code))  # run_sh asserts the launcher exited 0
 
     def test_the_real_launcher_denies(self):
         env = self.env(CLAUDE_PLUGIN_ROOT=REPO)
@@ -581,6 +826,18 @@ class GuardCommand(unittest.TestCase):
             self.assertEqual(code, 1, bad)
             self.assertIn("repos[0].guard.allow[1]: [guard-allow]", err)
 
+    def test_guard_allow_env(self):
+        path = self.config("allow_env: ALPHA_ALLOW_EDITS", "allow_env: FACTORY_GUARD_ALLOW")
+        code, _, err = run("validate", path)
+        self.assertEqual(code, 1)
+        self.assertIn("repos[0].guard.allow_env: [guard-allow-env]", err)
+        for name in ("SHLVL", "PATH", "HOME", "PWD", "USER", "SHELL", "TERM", "LANG"):
+            path = self.config("allow_env: ALPHA_ALLOW_EDITS", f"allow_env: {name}")
+            code, _, err = run("validate", path)
+            self.assertEqual(code, 0, err)
+            self.assertIn(f"repos[0].guard.allow_env: {name} is a shell variable", err)
+            self.assertEqual(run("validate", path, "--strict")[0], 1)
+
     def test_guard_schema(self):
         path = self.config("allow_env: ALPHA_ALLOW_EDITS", "allow_env: alpha")
         self.assertEqual(run("validate", path)[0], 1)
@@ -642,6 +899,19 @@ class Shape(unittest.TestCase):
         factory = ast.parse((REPO / "bin" / "factory").read_text())
         imported = {alias.name for node in ast.walk(factory) if isinstance(node, ast.Import) for alias in node.names}
         self.assertNotIn("subprocess", imported)
+
+    def test_the_default_comparison_drops_only_the_example_comments(self):
+        from tests import helpers
+
+        text = DEFAULT.read_text()
+        self.assertIn(helpers.GUARD_EXAMPLE[0], text)
+        with tempfile.TemporaryDirectory() as tmp:
+            edited = Path(tmp) / "default.yml"
+            edited.write_text(text.replace("#     kind: orchestrator\n", "      kind: orchestrator\n"))
+            with mock.patch.object(helpers, "DEFAULT", edited):
+                self.assertIn("      kind: orchestrator\n", helpers.default_minus_hand_edits())
+        self.assertNotIn(helpers.GUARD_EXAMPLE[0], helpers.default_minus_hand_edits())
+        self.assertNotIn(helpers.GUARD_EXAMPLE[1], helpers.default_minus_hand_edits())
 
     def test_bench_targets_match_the_spec(self):
         bench = (REPO / "tests" / "bench_guard.py").read_text()
