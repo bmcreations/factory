@@ -87,7 +87,11 @@
           "patternProperties": { "^x-": {} },
           "additionalProperties": false
         },
-        "uses": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "uses": {
+          "type": "array",
+          "description": "Stage plugins: skills, commands or tools run during this stage, in order. Each stage keeps its own output contract, checks and gates.",
+          "items": { "type": "string", "minLength": 1 }
+        },
         "pre_pr": { "type": "boolean", "default": false },
         "needs": { "type": "array", "items": { "$ref": "#/$defs/stageRef" } },
         "next": {

@@ -47,6 +47,7 @@ Three layers keep the thread the user talks to quiet while the work runs.
 - **Stage lines** [`stages`, `triggers`, `skip`]. Each agent reports `stage: <from> → <to>`, and when a stage is skipped, ends the line with `(<stage> skipped: <reason>)`, the reason being the skip rule; square brackets work too. The orchestrator copies them into its final report.
 - **Guard denials.** A tool call denied with a reason that starts `factory guard` is answered by doing the work in a linked worktree, or by asking the user; never by making the change another way.
 - **Cheapest worker that can do it** [`stages`]. Each stage names a role; pick the model for that role from the device's roster, if it has one (see `references/roster-template.md`).
+- **Stage plugins** [`stages.uses`]. When a stage declares `uses`, include those entries, in order, in the brief for that stage (or run them in order when the orchestrator owns the stage). Each stage keeps its own output contract, checks and gates; `preflight` and review run on the result as before (see `references/plugins.md`).
 - **Ramp log.** When a project moves build work to a new worker step by step, `bin/factory scorecard` keeps the log and the streaks (see `references/scorecard.md`). The thresholds come from the project's policy file. Beside the task records workers write, the orchestrator writes one run record per run, under the run's own id and with `--config` set to the pinned copy. Run records never move the ramp; `bin/factory garden` reads them (see `references/garden.md`).
 
 ## Final report

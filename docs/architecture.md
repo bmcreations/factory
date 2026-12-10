@@ -17,7 +17,8 @@ change. Evals for judgment rules are scoped separately.
 .claude-plugin/plugin.json        plugin manifest
 .claude-plugin/marketplace.json   makes this repo installable as a marketplace
 skills/factory/SKILL.md           the skill
-skills/factory/references/        default factory.yml, templates, scorecard, garden, preflight, next and derive notes
+skills/factory/references/        default factory.yml, templates, scorecard, garden, preflight, next, derive and plugins notes
+docs/examples/                    runnable example configs (e.g. Spec Kit stage plugin)
 schema/                           factory.yml, roles, ramp-policy, ramp-log, garden-policy and run-log schemas
 bin/factory                       the validate, render, check-doc, plan, migrate, scorecard, garden, preflight, derive, next and guard tool
 hooks/                            the guard hook: hooks.json, guard.sh, guard.py (standard library only)

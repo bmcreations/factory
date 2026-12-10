@@ -45,7 +45,10 @@ and limits in a `factory.yml` at the repo root (or in `docs/` or `factory/`). Co
 [`factory.default.yml`](skills/factory/references/factory.default.yml) and edit it;
 [`schema/factory.v2.schema.json`](schema/factory.v2.schema.json) describes every key. A project that
 prefers prose can keep a `docs/pipeline.md` from
-[`stages-template.md`](skills/factory/references/stages-template.md) instead. Model choice is per
+[`stages-template.md`](skills/factory/references/stages-template.md) instead. Any stage may also
+declare plugins (skills, commands or tools) under `uses` without changing the stage's checks or
+gates; see [`plugins.md`](skills/factory/references/plugins.md) and the runnable Spec Kit example
+in [`docs/examples/speckit/`](docs/examples/speckit/). Model choice is per
 device, so the plugin ships only a shape for it:
 [`roster-template.md`](skills/factory/references/roster-template.md).
 
@@ -82,7 +85,8 @@ boundary; see [`docs/guard.md`](docs/guard.md).
 | [`docs/cli.md`](docs/cli.md) | Every `bin/factory` command, flag and exit code |
 | [`docs/guard.md`](docs/guard.md) | The guard hook: rules, caching, escape hatch, limits |
 | [`docs/architecture.md`](docs/architecture.md) | The north star and the repo layout |
-| [`skills/factory/references/`](skills/factory/references) | Notes per command: scorecard, garden, preflight, derive, next |
+| [`skills/factory/references/`](skills/factory/references) | Notes per command and recipes: scorecard, garden, preflight, derive, next, plugins |
+| [`docs/examples/speckit/`](docs/examples/speckit) | Runnable stage-plugin example wiring Spec Kit into `spec` |
 | [`docs/specs/`](docs/specs) | Design specs |
 
 ## Status
