@@ -18,7 +18,7 @@ repos:
 #     base_branch: main
 #     kind: orchestrator
 #     guard: {allow: [notes/, local.json], allow_env: HUB_ALLOW_EDITS}
-# A repo with never: edit or never: read is guarded too; see the README's Guard hook section.
+# A repo with never: edit or never: read is guarded too; see docs/guard.md.
 
 # Booleans the orchestrator decides per task. Triggers, skip rules, gates and checks
 # refer to them by name.
