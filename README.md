@@ -101,7 +101,7 @@ bin/factory guard [--config PATH] [--json]
 
 | Command | Does |
 |---|---|
-| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, a skip rule that never applies warns, `repos[].guard` sits on a `kind: orchestrator` repo (`[guard-kind]`), each `guard.allow` entry is repo-relative (`[guard-allow]`), and `guard.allow_env` does not name `FACTORY_GUARD_ALLOW` (`[guard-allow-env]`); a generic shell variable there (`PATH`, `HOME`, `SHLVL`...) warns. |
+| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, a skip rule that never applies warns, `repos[].guard` sits on a `kind: orchestrator` repo (`[guard-kind]`), each `guard.allow` entry is repo-relative (`[guard-allow]`), and `guard.allow_env` does not name `FACTORY_GUARD_ALLOW` (`[guard-allow-env]`); a generic shell variable there (`PATH`, `HOME`, `SHLVL`...) warns. `validate` and `guard` also reject two repos whose paths are the same existing folder, resolved against the folder that holds `factory.yml`, `docs/factory.yml` or `factory/factory.yml` (`[guard-same-folder]`). |
 | `render` | Rewrites the blocks between `<!-- factory:ID -->` markers in a doc (`gates` and `loops` among them), or prints a diff of what differs. Without DOC it uses `render.doc`, resolved against the current directory. |
 | `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. Without DOC it uses `render.doc`, resolved against the current directory. |
 | `plan` | Prints the stage lines, `loop:` lines, gates and per-platform tasks an ask would take, and can write a board task file. |
@@ -110,7 +110,7 @@ bin/factory guard [--config PATH] [--json]
 | `garden` | Reads the run records for the project in `factory.yml` and prints, per stage, role, gate and skip rule, each metric as k/n, and per review category the runs it came up in. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. `propose` registers an edit to `factory.yml` with the metric it should move, `mark` records it applied, kept, reverted or withdrawn, and `verify` compares the runs before and after it and prints a verdict and a proposal. Only `propose` and `mark` write, and only to the ramp log; nothing edits `factory.yml`. See [`garden.md`](skills/factory/references/garden.md). |
 | `preflight` | Run before the reviewer is dispatched. Lints the spec header (`GOAL`, `DONE MEANS`, `NEVER`, `OWNER`, in order, each with content) and, for each check of the stage (`review` by default) whose `when` holds, confirms the input its `decided_by` names exists: a non-empty `--input` file for `evidence`, the `--files` list for `diff`, a passing header for `reviewer`. A check without `decided_by` is reported `undeclared` and warns. It never decides whether a check passed. `--header-only` runs only the lint and reads no `factory.yml`. See [`preflight.md`](skills/factory/references/preflight.md). |
 | `next` | Replays a run log (JSONL, `schema/run-log.v1.schema.json`) against the `factory.yml` it started with and prints the one next step: `run`, `loop`, `rescope`, `wait`, `stop` or `done`. `start` pins the file's SHA-256 and a changed file is refused; `record` appends one stage result, gate answer, rescope or fact only when the transition rules allow it, and counts strikes per `on_fail` target; `scorecard-args` prints the flags `scorecard record` takes for the run. Only `start` and `record` write, and only to the run log. See [`next.md`](skills/factory/references/next.md). |
-| `guard` | Validates the file as `validate` does, then prints `guard: N rules from <file>` and one line per rule the [guard hook](#guard-hook) enforces: `never-edit` and `never-read` per repo that declares `never`, `checkout` per `kind: orchestrator` repo. `--json` prints the object the hook caches. It resolves no path and runs no git. Exits 1 when the file does not validate. |
+| `guard` | Validates the file as `validate` does, then prints `guard: N rules from <file>` and one line per rule the [guard hook](#guard-hook) enforces: `never-edit` and `never-read` per repo that declares `never`, `checkout` per `kind: orchestrator` repo. `--json` prints the object the hook caches. It runs no git; the only paths it resolves are the repo folders for `[guard-same-folder]`. Exits 1 when the file does not validate. |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
@@ -144,11 +144,14 @@ how to lift it; an allow is no output. Every error (bad input, no parser yet, a 
 
 The hook parses no YAML on a tool call. It compiles the rules with `factory guard --json` once per
 config content, project folder and plugin version, and caches the result under the plugin's data
-folder. A config that fails `validate` stays off until it changes; a missing dependency or a git
-that fails while compiling is not cached, so the guard turns on once it is fixed. Compiling
+folder. A config that fails `validate` stays off until it changes; a missing dependency, a crash of
+`bin/factory` or a git that fails while compiling is not cached, so the guard turns on once it is
+fixed. Compiling
 needs Python 3.10+ with PyYAML and jsonschema: the hook uses its own `python3` when it has both,
 and otherwise a `SessionStart` hook builds a venv there in the background from `requirements.txt`.
-When the guard is off, the session starts with one message saying why.
+When the guard is off, the session starts with one message saying why. When git fails in the project
+folder (a `safe.directory` refusal, say), the message says the rules recompile on every tool call and
+quotes git's first line.
 
 **Escape hatch.** Start the session with `FACTORY_GUARD_ALLOW` set to a comma-separated list of
 `checkout`, `never-edit`, `never-read`, or `all`; each rule named is skipped for that session. A

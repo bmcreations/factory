@@ -577,11 +577,44 @@ def check_config(data: Doc, root: Path | None) -> Report:
     return report
 
 
+def project_folder(path: Path) -> Path:
+    """The folder a config's repo paths resolve against: the one holding factory.yml, docs/factory.yml or
+    factory/factory.yml, as the guard hook finds it."""
+    folder = path.resolve().parent
+    if path.name == "factory.yml" and folder.name in ("docs", "factory"):
+        return folder.parent
+    return folder
+
+
+def same_folder_check(data: Doc, path: Path, report: Report) -> None:
+    """Two repos whose paths are one existing folder (a case variant on a case-insensitive volume, a
+    symlink): the guard hook could not tell which one owns a path in it."""
+    base = project_folder(path)
+    seen: dict = {}
+    for i, r in enumerate(data.get("repos", []) or []):
+        if not isinstance(r, dict) or not isinstance(r.get("path"), str):
+            continue
+        try:
+            st = os.stat(base / r["path"])
+        except (OSError, ValueError):
+            continue
+        key = (st.st_dev, st.st_ino)
+        if key in seen:
+            report.error(
+                f"repos[{i}].path",
+                f"[guard-same-folder] repos {seen[key]!r} and {r.get('id')!r} are the same folder "
+                f"({base / r['path']}); the guard hook cannot tell which one owns a path in it",
+            )
+        else:
+            seen[key] = r.get("id")
+
+
 def validate_file(path: Path, root: Path | None, strict: bool, out=sys.stdout, err=sys.stderr) -> int:
     data = load_config(path)  # exits 2 on parse, 3 on version
     if data.get("version") == 1:
         err.write(f"{path}: {V1_NOTE}\n")
     report = check_config(data, root)
+    same_folder_check(data, path, report)
     for w in report.warnings:
         err.write(f"{path}: warning: {w}\n")
     for e in report.errors:
@@ -3630,6 +3663,7 @@ def cmd_guard(args) -> int:
     if data.get("version") == 1:
         sys.stderr.write(f"{path}: {V1_NOTE}\n")
     report = check_config(data, None)
+    same_folder_check(data, path, report)
     for w in report.warnings:
         sys.stderr.write(f"{path}: warning: {w}\n")
     if report.errors:

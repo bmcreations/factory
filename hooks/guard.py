@@ -48,9 +48,10 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FACTORY_BIN = os.path.join(PLUGIN_ROOT, "bin", "factory")
 REQUIREMENTS = os.path.join(PLUGIN_ROOT, "requirements.txt")
 PLUGIN_JSON = os.path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")
-# Entries kept for a config that does not compile: findings (1), an unsupported version (3), and a
-# YAML parse error (2 with this text). Other failures, a missing dependency among them, recompile.
-CACHED_ERRORS = (1, 3)
+# Entries kept for a config that does not compile: validate findings (exit 1 with an error line), an
+# unsupported version (3), and a YAML parse error (2 with that text). Other failures recompile: a
+# missing dependency, an unreadable file, and a crash, which also exits 1 but prints a traceback.
+CACHED_FINDING = ": error: "
 CACHED_USAGE_ERROR = "not valid YAML"
 
 
@@ -128,6 +129,22 @@ def git(folder, *args):
     return proc.returncode, proc.stdout
 
 
+def git_complaint(folder):
+    """git's first stderr line when rev-parse fails in folder; None when it works or does not run."""
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}
+    try:
+        proc = subprocess.run(["git", "-C", folder, "rev-parse", "--git-dir"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, env=env, timeout=GIT_TIMEOUT)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if proc.returncode == 0:
+        return None
+    lines = [line.strip() for line in proc.stderr.splitlines() if line.strip()]
+    return lines[0] if lines else "exit %d" % proc.returncode
+
+
 def rev_parse(folder):
     """(git dir, common dir, toplevel) for the tree holding folder; "fail" when git says it is none;
     None when git did not answer (missing, timed out)."""
@@ -197,7 +214,8 @@ def compile_rules(found):
     if proc.returncode != 0:
         if proc.returncode not in (1, 2, 3):
             return None, False
-        cacheable = proc.returncode in CACHED_ERRORS or CACHED_USAGE_ERROR in proc.stderr
+        cacheable = (proc.returncode == 3 or (proc.returncode == 1 and CACHED_FINDING in proc.stderr)
+                     or (proc.returncode == 2 and CACHED_USAGE_ERROR in proc.stderr))
         return {"format": FORMAT, "config": name, "error": first_error(proc.stderr)}, cacheable
     guard = json.loads(proc.stdout)
     if not isinstance(guard, dict) or guard.get("format") != FORMAT:
@@ -260,13 +278,17 @@ def well_formed(entry):
             and len(entry["dirs"]) == len(entry["common"]) == len(entry["guard"]["repos"]))
 
 
-def load_rules(found):
-    """The cache entry for this config and root, compiling it on a miss. None when the guard is off."""
+def entry_file(found):
     root, _, path = found
     with open(path, "rb") as fh:
         raw = fh.read()
     _, cache = data_dirs()
-    entry_path = os.path.join(cache, cache_key(root, raw) + ".json")
+    return cache, os.path.join(cache, cache_key(root, raw) + ".json")
+
+
+def load_rules(found):
+    """The cache entry for this config and root, compiling it on a miss. None when the guard is off."""
+    cache, entry_path = entry_file(found)
     try:
         with open(entry_path) as fh:
             entry = json.load(fh)
@@ -529,6 +551,11 @@ def prepare(found):
         entry = load_rules(found)
         if entry is not None and "error" in entry:
             message = "factory guard is off: %s does not pass validate (%s)." % (found[1], entry["error"])
+        elif entry is not None and not os.path.isfile(entry_file(found)[1]) and in_git_tree(found[0]):
+            complaint = git_complaint(found[0])  # only here: the compile was not kept, so git may be failing
+            if complaint:
+                message = ("factory guard recompiles its rules on every tool call because git fails in %s: %s"
+                           % (found[0], complaint))
     if message:
         sys.stdout.write(json.dumps({"systemMessage": message}) + "\n")
 
