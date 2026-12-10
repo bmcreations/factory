@@ -21,8 +21,8 @@ uses a `factory.yml`. The tool depends on PyYAML and jsonschema only.
   compiled rules is added to `factory guard --json` in the same change.
 - Fixtures under `tests/fixtures/` stay generic: invented platforms, stages and hotspots only.
 - `schema/factory.v2.schema.json` is the contract for `factory.yml`. A key added there is
-  reflected in `factory.default.yml`, `bin/factory validate` and the README tool table in the
-  same change. `schema/factory.v1.schema.json` is read until v0.5.0 and takes no new keys; a new
+  reflected in `factory.default.yml`, `bin/factory validate` and the tool table in `docs/cli.md`
+  in the same change. `schema/factory.v1.schema.json` is read until v0.5.0 and takes no new keys; a new
   check runs on version 2 files only, so a v1 file validates as it did.
 - Version bumps: edit `version` in `.claude-plugin/plugin.json` and the `Version X.Y.Z.` line
   under Status in `README.md`, in the same commit.
