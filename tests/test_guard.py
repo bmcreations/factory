@@ -291,6 +291,15 @@ class Aliases(Project):
             reason = self.assertDenied(self.call("Write", file_path=str(self.root / path)), "checkout")
             self.assertIn(" is inside the git directory of alpha ", reason)
 
+    def test_two_repos_on_one_folder_fail_validate(self):
+        (self.root / "vault-link").symlink_to(self.root / "vault")
+        text = (self.root / "factory.yml").read_text()
+        (self.root / "factory.yml").write_text(text.replace(
+            "  - {id: vault,", "  - {id: open, path: vault-link, kind: app, base_branch: main}\n  - {id: vault,"))
+        self.assertAllowed(self.call("Read", file_path=str(self.root / "vault-link" / "key")))
+        (entry,) = self.entries()
+        self.assertIn("[guard-same-folder] repos 'open' and 'vault' are the same folder", json.loads(entry.read_text())["error"])
+
     def test_firmlink(self):
         data_volume = Path("/System/Volumes/Data" + str(self.root))
         if sys.platform != "darwin" or not data_volume.exists() or not os.path.samefile(data_volume, self.root):
@@ -432,6 +441,16 @@ class FailOpen(Project):
         self.assertEqual(self.entries(), [])
         self.assertDenied(self.call("Write", file_path=readme), "checkout")
 
+    def test_prepare_names_a_git_that_keeps_failing(self):
+        refusal = 'echo "fatal: detected dubious ownership in repository" >&2; exit 128'
+        code, out, err = self.hook("", args=("--prepare",), **self.shim(refusal, "rev-parse"))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["systemMessage"],
+                         f"factory guard recompiles its rules on every tool call because git fails in {self.root}: "
+                         "fatal: detected dubious ownership in repository")
+        self.assertEqual(self.hook("", args=("--prepare",)), (0, "", ""))  # git works: compiled and kept
+        self.assertEqual(len(self.entries()), 1)
+
     def test_rev_parse_failing_at_compile_in_a_worktree_session(self):
         key = str(self.root / "vault" / "key")
         # Without git, R' is unknown, so the main checkout's vault is out of reach for that call.
@@ -451,6 +470,15 @@ class FailOpen(Project):
         fake = self.tmp / "fake-site" / "jsonschema"
         fake.mkdir(parents=True)
         (fake / "__init__.py").write_text("")
+        key = str(self.root / "vault" / "key")
+        self.assertAllowed(self.call("Read", file_path=key, extra={"PYTHONPATH": fake.parent}))
+        self.assertEqual(self.entries(), [])
+        self.assertDenied(self.call("Read", file_path=key), "never-read")
+
+    def test_a_crash_is_not_cached(self):
+        fake = self.tmp / "fake-site" / "jsonschema"
+        fake.mkdir(parents=True)
+        (fake / "__init__.py").write_text("raise RuntimeError('boom')\n")  # bin/factory exits 1 with a traceback
         key = str(self.root / "vault" / "key")
         self.assertAllowed(self.call("Read", file_path=key, extra={"PYTHONPATH": fake.parent}))
         self.assertEqual(self.entries(), [])
@@ -747,6 +775,31 @@ class GuardCommand(unittest.TestCase):
         self.assertIn(old, text)
         path.write_text(text.replace(old, new))
         return path
+
+    def test_two_repos_on_one_folder(self):
+        (self.dir / "vault").mkdir()
+        (self.dir / "vault-link").symlink_to(self.dir / "vault")
+        variants = ["vault-link", "vault"]
+        if (self.dir / "VAULT").exists():  # a case-insensitive volume
+            variants.append("Vault")
+        for path in variants:
+            line = "  - {id: open, path: %s, kind: app, base_branch: main}\n" % path
+            config = self.config("  - {id: vault,", line + "  - {id: vault,")
+            for command in ("guard", "validate"):
+                args = (command, "--config", config) if command == "guard" else (command, config)
+                code, _, err = run(*args)
+                self.assertEqual(code, 1, err)
+                self.assertIn(
+                    f"error: repos[4].path: [guard-same-folder] repos 'open' and 'vault' are the same folder "
+                    f"({Path(os.path.realpath(self.dir)) / 'vault'}); the guard hook cannot tell which one owns a path "
+                    "in it", err)
+        docs = self.dir / "docs"
+        docs.mkdir()
+        (docs / "factory.yml").write_text(config.read_text())
+        code, _, err = run("guard", "--config", docs / "factory.yml")
+        self.assertEqual(code, 1, err)  # docs/factory.yml resolves repo paths against the folder above docs
+        config = self.config("  - {id: vault,", "  - {id: vault,")
+        self.assertEqual(run("guard", "--config", config)[0], 0)
 
     def test_rules(self):
         code, out, err = run("guard", "--config", ALPHA)
