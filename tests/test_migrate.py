@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.helpers import DEFAULT, FACTORY, FIXTURES, V1_DEFAULT, run
+from tests.helpers import DEFAULT, FACTORY, FIXTURES, V1_DEFAULT, default_minus_hand_edits, run
 
 SHAPES_V1 = FIXTURES / "v1" / "gates-shapes.yml"
 SHAPES_V2 = FIXTURES / "v2" / "gates-shapes.yml"
@@ -42,8 +42,7 @@ class Converts(Tmp):
     def test_the_shipped_default_is_the_v1_default_migrated_plus_on_fail(self):
         code, out, _ = run("migrate", V1_DEFAULT)
         self.assertEqual(code, 0)
-        hand = "".join(l for l in DEFAULT.read_text().splitlines(True)
-                       if l.strip() != "on_fail: implement" and not l.strip().startswith("decided_by: "))
+        hand = default_minus_hand_edits()
         self.assertEqual(out, hand)
 
     def test_each_gate_shape(self):
