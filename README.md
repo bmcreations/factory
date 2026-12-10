@@ -162,7 +162,9 @@ Limits:
   The Bash read check splits the command on whitespace and shell punctuation and misses at least a
   path built from a variable, a glob or a command substitution; `cd` into the repo followed by a
   relative path; a recursive command run on a parent folder (`grep -r`, `find .`, `tar`, `rg`); a
-  script or interpreter that opens the file itself; and a path with spaces.
+  script or interpreter that opens the file itself; a path with spaces; and an argument that is the
+  repo's folder itself (`ls vault`, `grep -r x vault`, `cp -r vault /tmp`), since only a path below
+  it counts, so that `cd vault` passes.
 - Not checked: `Grep` or `Glob` rooted above a `never: read` repo, file tools from MCP servers, a
   linked worktree of a `never` repo outside its declared path, and any folder `factory.yml` omits.
 - A session started in a nested clone finds no config and runs unguarded. One in a worktree reads
