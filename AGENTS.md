@@ -16,6 +16,9 @@ uses a `factory.yml`. The tool depends on PyYAML and jsonschema only.
 - `bin/factory` stays one file, Python 3.10+, with no dependency beyond `requirements.txt`. Exit
   codes: 0 clean, 1 findings, 2 usage/IO/parse, 3 unsupported version. A new command gets tests
   for each exit code it can return.
+- `hooks/guard.py` runs on every matched tool call under whatever `python3` is on PATH: it stays
+  standard library only and Python 3.9 compatible, and parses no YAML. A key it reads from the
+  compiled rules is added to `factory guard --json` in the same change.
 - Fixtures under `tests/fixtures/` stay generic: invented platforms, stages and hotspots only.
 - `schema/factory.v2.schema.json` is the contract for `factory.yml`. A key added there is
   reflected in `factory.default.yml`, `bin/factory validate` and the README tool table in the
