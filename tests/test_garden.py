@@ -522,5 +522,81 @@ class PolicySchema(unittest.TestCase):  # 24
             self.assertTrue(list(validator.iter_errors(data)), data)
 
 
+class GardenHtml(Garden):
+    def _extract_payload(self, html: str) -> dict:
+        m = re.search(r"const DATA = (\{.*?\});\n", html, re.S)
+        self.assertIsNotNone(m, "DATA payload not found in HTML")
+        return json.loads(m.group(1).replace("<\\/", "</"))
+
+    def test_html_clean_runs_exits_0_and_creates_parents(self):
+        self.rec("r1", "--note", "PR #12 done")
+        self.rec("r2", "--skipped", "review")
+        out_path = self.root / "nested" / "report.html"
+        code, out, err = self.garden("--html", str(out_path))
+        self.assertEqual(code, 0, err)
+        self.assertIn("garden: wrote", out)
+        self.assertTrue(out_path.is_file())
+        html = out_path.read_text(encoding="utf-8")
+        self.assertIn("<!DOCTYPE html>", html)
+        payload = self._extract_payload(html)
+        self.assertEqual(payload["project"], "example")
+        self.assertEqual(payload["total_runs"], 2)
+        self.assertEqual(payload["findings"], [])
+        self.assertEqual(payload["runs"][1]["prs"], ["#12"])
+
+    def test_html_empty_state_when_no_log(self):
+        out_path = self.root / "empty.html"
+        code, out, err = self.garden("--html", str(out_path))
+        self.assertEqual(code, 0, err)
+        self.assertIn("(0 runs, 0 findings)", out)
+        payload = self._extract_payload(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["total_runs"], 0)
+        self.assertEqual(payload["runs"], [])
+
+    def test_html_stdout_dash(self):
+        self.rec("r1")
+        code, out, err = self.garden("--html", "-")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("<!DOCTYPE html>"))
+        payload = self._extract_payload(out)
+        self.assertEqual(payload["total_runs"], 1)
+
+    def test_html_with_findings_exits_1(self):
+        pol = self.policy(min_runs=2, stage_fail_rate=0.5)
+        self.rec("r1", "--loop", "implement=1")
+        self.rec("r2", "--loop", "implement=1")
+        out_path = self.root / "findings.html"
+        code, out, err = self.garden("--html", str(out_path), policy=pol)
+        self.assertEqual(code, 1, err)
+        self.assertIn("2 findings", out)
+        payload = self._extract_payload(out_path.read_text(encoding="utf-8"))
+        self.assertIn("stage/implement", {f["key"] for f in payload["findings"]})
+
+    def test_html_escapes_script_closing_tag_in_note(self):
+        self.rec("r1", "--note", "bad </script><script>alert(1)</script>")
+        code, out, err = self.garden("--html", "-")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("bad </script>", out)
+        self.assertIn(r"bad <\/script>", out)
+
+    def test_html_rejects_json_subcommand_and_directory(self):
+        self.rec("r1")
+        code, _, err = self.garden("--json", "--html", str(self.root / "a.html"))
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be combined", err)
+
+        code, _, err = self.garden("--html", str(self.root))
+        self.assertEqual(code, 2)
+        self.assertIn("is a directory", err)
+
+        edit = self.write("edit.txt", "x\n")
+        code, _, err = self.garden("--html", str(self.root / "a.html"), "propose",
+                                   "--stage", "verify", "--finding", "stage/verify:fail_rate",
+                                   "--metric", "stage/verify:fail_rate", "--direction", "down",
+                                   "--target", "0.2", "--min-runs", "4", "--edit-file", edit, "--by", "tester")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be combined", err)
+
+
 if __name__ == "__main__":
     unittest.main()
