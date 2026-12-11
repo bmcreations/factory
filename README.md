@@ -76,6 +76,13 @@ The plugin also ships a `PreToolUse` guard hook that enforces a project's `never
 `never-read` and `checkout` rules. It is a backstop against an agent's slip, not a security
 boundary; see [`docs/guard.md`](docs/guard.md).
 
+For zero-poll waiting, `.mcp.json` registers the `factory-events` stdio MCP server
+([`mcp/events.py`](mcp/events.py), standard library only). It watches `<run>.jsonl` with
+`kqueue`/`inotify` and pushes cursor-indexed SEP-3415 (`io.modelcontextprotocol/events`)
+occurrences, Claude Code Channel frames (`--channel`), webhooks and resource updates whenever a
+stage becomes ready, a gate waits or resolves, or `--external` signals complete a barrier; see
+[`docs/specs/factory-events.md`](docs/specs/factory-events.md).
+
 ## Docs
 
 | | |
@@ -91,7 +98,7 @@ boundary; see [`docs/guard.md`](docs/guard.md).
 
 ## Status
 
-Version 0.4.9. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions,
+Version 0.4.10. A small role-play check, run on 0.1.0 (Sonnet, no tools, no user-level instructions,
 5 runs per arm, 3 scenarios, with and without the skill text) found the skill changes behaviour:
 under "skip the ceremony" pressure the main session started one orchestrator and kept review in 5 of
 5 runs against 0 of 5 without the skill, and after two failed attempts it re-scoped without a third

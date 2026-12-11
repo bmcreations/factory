@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "factory-events": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "for d in \"$1\" .; do [ -f \"$d/mcp/events.sh\" ] && exec sh \"$d/mcp/events.sh\" serve --channel; done; echo 'factory-events: mcp/events.sh not found' >&2; exit 1",
+        "--",
+        "${CLAUDE_PLUGIN_ROOT:-.}"
+      ]
+    }
+  }
+}

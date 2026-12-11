@@ -7,10 +7,11 @@ rebuilt from the log on every call and never stored anywhere else. Only `start` 
 write, and only to the log, one line per call.
 
 ```sh
-factory next --run FILE [--config PATH] [--json]
+factory next --run FILE [--config PATH] [--json [--since SEQ]]
 factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms A,B]
 factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
-    | --gate ID=raised|approved|rejected|overridden | --rescope STAGE | --fact NAME=true|false ...)
+    | --gate ID=raised|approved|rejected|overridden | --rescope STAGE | --fact NAME=true|false ...
+    | --external TOPIC [--key KEY] [--status ok|passed|failed|info] [--data JSON])
 factory next --run FILE [--config PATH] scorecard-args [--aborted]
 ```
 
@@ -32,6 +33,7 @@ and `event`.
 | `gate` | `gate`, `outcome` | `record --gate ID=OUTCOME` |
 | `rescope` | `stage` | `record --rescope STAGE` |
 | `fact` | `facts` | `record --fact ...` |
+| `external` | `topic`, `key` (optional), `status`, `payload` | `record --external TOPIC [--key KEY] [--status S] [--data JSON]` |
 
 **The pin.** `start` stores the SHA-256 of the config's bytes, and every later call compares the
 file it is given. A difference exits 2 with `factory: <config> is not the file this run started
@@ -85,6 +87,7 @@ What `record` accepts, and what each event does:
 | `--gate G=approved`, `G=overridden` | the action is `wait G` | `G` is cleared |
 | `--gate G=rejected` | the action is `wait G` | `before`: rule 2. `after`, `on-finding`: work is sent back, and `fails` does not change |
 | `--fact ...` | no stage is running, the action is not `stop` or `done`, and no stage with a failed result would get another target | the plan is recomputed |
+| `--external TOPIC ...` | the run is open (not `stop` or `done`) | recorded on the run's timeline; stage, gate and strike state do not change |
 
 **Sent back.** From stage `S` with target `T`, every planned stage from `T` to `S` becomes not
 passed and not running, and its gates lose `cleared`, so a gate is asked again when its stage runs
@@ -101,7 +104,12 @@ before recording one as the user's.
 ## Output and exit codes
 
 `factory next` prints one line. `--json` prints the same fields as one object, `action` first; `of`
-is keyed `attempts` on `run` and `loop`, `rescopes` on `rescope`.
+is keyed `attempts` on `run` and `loop`, `rescopes` on `rescope`. With `--json --since SEQ`,
+`factory next` replays the log in one pass and prints `{"tip": N, "entries": [{"seq", "event",
+"next"}, ...]}` for every `seq > SEQ`. Unlike plain `factory next` (which exits 1 on a human wait
+or `stop`), `--json --since SEQ` always exits 0 on a valid replay (used by `mcp/events.py` for
+cursor catch-up). External event `topic` and `key` match `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`
+and `--data` is capped at 64 KiB.
 
 ```text
 next: run stage=<id> attempt=<n> of=<m> state=ready|running
