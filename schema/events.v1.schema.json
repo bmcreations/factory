@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bmcreations/factory/schema/events.v1.schema.json",
+  "title": "factory MCP event occurrence, version 1",
+  "description": "SEP-3415 (io.modelcontextprotocol/events) occurrence envelope pushed by mcp/events.py from a factory run log (<run>.jsonl).",
+  "type": "object",
+  "required": ["eventId", "name", "timestamp", "cursor", "data"],
+  "properties": {
+    "eventId": {"type": "string", "minLength": 1},
+    "name": {
+      "enum": [
+        "factory.run.event",
+        "factory.action.ready",
+        "factory.gate.waiting",
+        "factory.gate.resolved",
+        "factory.external.event",
+        "factory.barrier.ready"
+      ]
+    },
+    "timestamp": {
+      "description": "UTC ISO-8601 timestamp, to the second.",
+      "type": "string",
+      "minLength": 1
+    },
+    "cursor": {
+      "description": "Monotonic run-log sequence number as a decimal string.",
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "data": {"type": "object"}
+  },
+  "additionalProperties": false
+}

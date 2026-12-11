@@ -8,7 +8,8 @@
     {"$ref": "#/$defs/stage"},
     {"$ref": "#/$defs/gate"},
     {"$ref": "#/$defs/rescope"},
-    {"$ref": "#/$defs/fact"}
+    {"$ref": "#/$defs/fact"},
+    {"$ref": "#/$defs/external"}
   ],
   "$defs": {
     "seq": {"description": "The line number: 1..N in order.", "type": "integer", "minimum": 1},
@@ -79,6 +80,21 @@
         "ts": {"$ref": "#/$defs/ts"},
         "event": {"const": "fact"},
         "facts": {"$ref": "#/$defs/facts", "minProperties": 1}
+      },
+      "additionalProperties": false
+    },
+    "external": {
+      "description": "An asynchronous signal from an external producer (CI check, PR review, slice worker) recorded on the run's timeline without changing stage or strike state.",
+      "type": "object",
+      "required": ["seq", "ts", "event", "topic", "status", "payload"],
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "event": {"const": "external"},
+        "topic": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"},
+        "key": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"},
+        "status": {"enum": ["ok", "passed", "failed", "info"]},
+        "payload": {"type": "object"}
       },
       "additionalProperties": false
     }

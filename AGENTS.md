@@ -19,6 +19,9 @@ uses a `factory.yml`. The tool depends on PyYAML and jsonschema only.
 - `hooks/guard.py` runs on every matched tool call under whatever `python3` is on PATH: it stays
   standard library only and Python 3.9 compatible, and parses no YAML. A key it reads from the
   compiled rules is added to `factory guard --json` in the same change.
+- `mcp/events.py` stays standard library only (Python 3.10+) and never writes `<run>.jsonl`
+  directly; run-state evaluation uses `bin/factory` (requiring PyYAML and jsonschema in the
+  selected interpreter: `RunState` in-process when importable, else `factory next --json --since SEQ`).
 - Fixtures under `tests/fixtures/` stay generic: invented platforms, stages and hotspots only.
 - `schema/factory.v2.schema.json` is the contract for `factory.yml`. A key added there is
   reflected in `factory.default.yml`, `bin/factory validate` and the tool table in `docs/cli.md`

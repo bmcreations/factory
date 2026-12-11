@@ -10,9 +10,9 @@
     factory migrate [PATH] [--write | --check]
     factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] [--config PATH] [--fact NAME=true|false ...] [--json]
     factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...] [--input CHECK=PATH ...] [--files FILE] [--strict] [--json]
-    factory next --run FILE [--config PATH] [--json]
+    factory next --run FILE [--config PATH] [--json [--since SEQ]]
     factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms A,B]
-    factory next --run FILE [--config PATH] record (--stage ID --result R | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ...)
+    factory next --run FILE [--config PATH] record (--stage ID --result R | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ... | --external TOPIC [--key KEY] [--status S] [--data JSON])
     factory next --run FILE [--config PATH] scorecard-args [--aborted]
     factory guard [--config PATH] [--json]
 
@@ -4774,17 +4774,21 @@ def cmd_garden_verify(args) -> int:
 
 RUN_LOG_SCHEMA = "run-log.v1.schema.json"
 RUN_LOG_VERSION = 1
-RUN_EVENTS = ("start", "stage", "gate", "rescope", "fact")
+RUN_EVENTS = ("start", "stage", "gate", "rescope", "fact", "external")
 STAGE_RESULTS = ("started", "passed", "failed")
 GATE_ANSWERS = ("raised", "approved", "rejected", "overridden")
+EXTERNAL_STATUSES = ("ok", "passed", "failed", "info")
+EXTERNAL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+EXTERNAL_PAYLOAD_MAX_BYTES = 65536
 NEXT_USAGE = """\
 Read a run log and the pinned factory.yml it started with, and print the one next step:
 run, loop, rescope, wait, stop or done.
 
-  factory next --run FILE [--config PATH] [--json]
+  factory next --run FILE [--config PATH] [--json [--since N]]
   factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms A,B]
   factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
-      | --gate ID=raised|approved|rejected|overridden | --rescope STAGE | --fact NAME=true|false ...)
+      | --gate ID=raised|approved|rejected|overridden | --rescope STAGE | --fact NAME=true|false ...
+      | --external TOPIC [--key KEY] [--status ok|passed|failed|info] [--data JSON])
   factory next --run FILE [--config PATH] scorecard-args [--aborted]
 
 Only start and record write, and only to the run log, one line per call. Exit codes: 0 go on;
@@ -5083,6 +5087,9 @@ class RunState:
                 raise Refused(f"it would move the on_fail target of {', '.join(moved)}, which already failed, "
                               "and split its strike count")
             self.set_facts(ev["facts"])
+        elif kind == "external":
+            # Recorded on the run's timeline while open; changes no stage, gate or strike state.
+            pass
 
     def _stage(self, sid: str, result: str, act: dict) -> None:
         if result == "started":
@@ -5158,11 +5165,13 @@ class RunState:
         return out
 
 
-def replay_run(path: Path, events: list[dict], data: dict) -> RunState:
+def replay_run(path: Path, events: list[dict], data: dict, trace: list[dict] | None = None) -> RunState:
     try:
         run = RunState(data, events[0])
     except FactoryError as exc:
         raise FactoryError(f"{path}:1: {exc}", exc.code) from exc
+    if trace is not None:
+        trace.append({"seq": events[0]["seq"], "event": events[0], "next": run.action()})
     for n, ev in enumerate(events[1:], 2):
         try:
             run.apply(ev)
@@ -5170,17 +5179,22 @@ def replay_run(path: Path, events: list[dict], data: dict) -> RunState:
             raise FactoryError(f"{path}:{n}: {exc}") from exc
         except FactoryError as exc:
             raise FactoryError(f"{path}:{n}: {exc}", exc.code) from exc
+        if trace is not None:
+            trace.append({"seq": ev["seq"], "event": ev, "next": run.action()})
     return run
 
 
 def record_event(args, data: dict) -> tuple[dict, str]:
     """The one event a `record` call gives, and how the refusal line names it."""
+    ext_given = (args.external is not None or args.key is not None
+                 or args.status is not None or args.data is not None)
     forms = [flag for flag, given in (("--stage", args.stage is not None or args.result is not None),
                                       ("--gate", args.gate is not None), ("--rescope", args.rescope is not None),
-                                      ("--fact", bool(args.fact))) if given]
+                                      ("--fact", bool(args.fact)), ("--external", ext_given)) if given]
     if len(forms) != 1:
         raise FactoryError("record takes one event: --stage ID --result R, --gate ID=OUTCOME, --rescope STAGE, "
-                           "or --fact NAME=true|false ..." + (f"; got {' and '.join(forms)}" if forms else ""))
+                           "--fact NAME=true|false ..., or --external TOPIC"
+                           + (f"; got {' and '.join(forms)}" if forms else ""))
     if forms[0] == "--stage":
         if args.stage is None or args.result is None:
             raise FactoryError("--stage and --result go together")
@@ -5192,6 +5206,29 @@ def record_event(args, data: dict) -> tuple[dict, str]:
         return {"event": "gate", "gate": gid, "outcome": outcome}, f"--gate {args.gate}"
     if forms[0] == "--rescope":
         return {"event": "rescope", "stage": args.rescope}, f"--rescope {args.rescope}"
+    if forms[0] == "--external":
+        if not args.external or not EXTERNAL_ID_RE.match(args.external):
+            raise FactoryError("--external TOPIC must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+        status = args.status or "info"
+        if args.data is None:
+            payload = {}
+        else:
+            try:
+                payload = json.loads(args.data)
+            except ValueError as exc:
+                raise FactoryError(f"--data is not valid JSON: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise FactoryError("--data must be a JSON object")
+            if len(json.dumps(payload, separators=(",", ":")).encode("utf-8")) > EXTERNAL_PAYLOAD_MAX_BYTES:
+                raise FactoryError(f"--data exceeds {EXTERNAL_PAYLOAD_MAX_BYTES} bytes")
+        ev: dict = {"event": "external", "topic": args.external, "status": status, "payload": payload}
+        shown = f"--external {args.external}"
+        if args.key is not None:
+            if not EXTERNAL_ID_RE.match(args.key):
+                raise FactoryError("--key must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+            ev["key"] = args.key
+            shown += f" --key {args.key}"
+        return ev, shown
     facts = fact_pairs(data, args.fact)
     return {"event": "fact", "facts": facts}, " ".join(f"--fact {k}={str(v).lower()}" for k, v in facts.items())
 
@@ -5253,6 +5290,8 @@ def next_start(args) -> int:
 def cmd_next(args) -> int:
     if args.json and args.next_cmd:
         raise FactoryError(f"--json goes with `factory next` alone, not with {args.next_cmd}")
+    if args.since is not None and (args.next_cmd or not args.json):
+        raise FactoryError("--since goes with `factory next --json` alone")
     if args.next_cmd == "start":
         return next_start(args)
     path = Path(args.run)
@@ -5265,9 +5304,14 @@ def cmd_next(args) -> int:
         version_warning(path, events[0])
         if write:
             ev, shown = record_event(args, data)
-        run = replay_run(path, events, data)
+        trace: list[dict] | None = [] if args.since is not None else None
+        run = replay_run(path, events, data, trace=trace)
         act = run.action()
         if args.next_cmd is None:
+            if trace is not None:
+                entries = [entry for entry in trace if entry["seq"] > args.since]
+                sys.stdout.write(json.dumps({"tip": len(events), "entries": entries}) + "\n")
+                return OK
             sys.stdout.write((json.dumps(act) if args.json else f"next: {action_text(act)}") + "\n")
             human = act["action"] == "wait" and act["approver"] == "human"
             return FINDINGS if human or act["action"] == "stop" else OK
@@ -5504,6 +5548,8 @@ def build_parser() -> argparse.ArgumentParser:
     nx.add_argument("--run", required=True, metavar="FILE", help="the run log, one JSON event per line")
     nx.add_argument("--config", help="the pinned factory.yml the run started with (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     nx.add_argument("--json", action="store_true", help="print the step as one JSON object")
+    nx.add_argument("--since", type=int_arg, metavar="SEQ",
+                    help="with --json: replay once and print {tip, entries} for every seq > SEQ")
     nsub = nx.add_subparsers(dest="next_cmd", parser_class=Parser)
     ns = nsub.add_parser("start", help="write line 1 of a new run log, pinning the config's SHA-256")
     ns.add_argument("--ask", required=True, help="an ask id from factory.yml")
@@ -5515,6 +5561,10 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("--gate", metavar="ID=OUTCOME", help=f"a gate answer: {', '.join(GATE_ANSWERS)}")
     nr.add_argument("--rescope", metavar="STAGE", help="the target's task was re-scoped; its fails start again")
     nr.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="a fact decided mid-run; repeatable")
+    nr.add_argument("--external", metavar="TOPIC", help="an async external signal (e.g. slice.done, ci.check, pr.review)")
+    nr.add_argument("--key", metavar="KEY", help="with --external: item key within the topic (e.g. slice-1)")
+    nr.add_argument("--status", choices=EXTERNAL_STATUSES, help="with --external: ok, passed, failed, or info (default: info)")
+    nr.add_argument("--data", metavar="JSON", help="with --external: JSON object payload (default: {})")
     nc = nsub.add_parser("scorecard-args", help="print the flags `factory scorecard record` takes for this run")
     nc.add_argument("--aborted", action="store_true", help="the run is open and was abandoned")
 
