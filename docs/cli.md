@@ -22,6 +22,8 @@ bin/factory next --run FILE [--config PATH] record (--stage ID --result started|
                  | --external TOPIC [--key KEY] [--status S] [--data JSON])
 bin/factory next --run FILE [--config PATH] scorecard-args [--aborted]
 bin/factory guard [--config PATH] [--json]
+bin/factory doctor [--manifest PATH] [--root DIR] [--platform NAME] [--json]
+bin/factory sync-tools --target claude|codex|cursor|t3 [--manifest PATH] [--root DIR] [--scope project|user] [--platform NAME] [--write]
 ```
 ```
 
@@ -38,6 +40,8 @@ bin/factory guard [--config PATH] [--json]
 | `derive` | Run once the diff exists, before verify. Reads the changed files (`git diff REF...HEAD` for `--base` or per `--repo`, or a `--files` list) and matches them against each fact's `derive` rule: its own globs, the hotspot globs, or the globs of more than one platform under `platforms.paths`. Prints one `--fact` line per fact that has a value, for `plan` and `preflight`. A hit only raises a fact to true, an explicit `false` that a hit raises is marked `raised`, and stderr says which file and glob did it. See [`derive.md`](../skills/factory/references/derive.md). |
 | `next` | Replays a run log (JSONL, `../schema/run-log.v1.schema.json`) against the `factory.yml` it started with and prints the one next step: `run`, `loop`, `rescope`, `wait`, `stop` or `done`. `--json --since SEQ` replays once and prints `{tip, entries}` for every `seq > SEQ`. `start` pins the file's SHA-256 and a changed file is refused; `record` appends one stage result, gate answer, rescope, fact or `--external` signal only when the transition rules allow it, and counts strikes per `on_fail` target; `scorecard-args` prints the flags `scorecard record` takes for the run. Only `start` and `record` write, and only to the run log. See [`next.md`](../skills/factory/references/next.md). |
 | `guard` | Validates the file as `validate` does, then prints `guard: N rules from <file>` and one line per rule the [guard hook](guard.md) enforces: `never-edit` and `never-read` per repo that declares `never`, `checkout` per `kind: orchestrator` repo. `--json` prints the object the hook caches. It runs no git; the only paths it resolves are the repo folders for `[guard-same-folder]`. Exits 1 when the file does not validate. |
+| `doctor` | Reads a portable, secret-free MCP & skill manifest (`factory/mcps.{yml,json}` against `../schema/mcps.v1.schema.json`) and reports skill symlink status, stdio binary availability, and MCP registration across Claude Code, Codex CLI, and Cursor. Exits 1 when any `required: true` MCP or declared skill symlink is missing, 2 on IO/schema/secret errors, 3 on unsupported `version`. |
+| `sync-tools` | Non-destructively merges declared MCPs from `factory/mcps.{yml,json}` (filtered by `platforms`) into project-local (default) or `--scope user` configs for `claude`, `codex` (TOML-aware), `cursor`, or prints `t3_mcp_server_update` JSON payloads for `t3`. Dry-run by default; pass `--write` to modify files. |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
