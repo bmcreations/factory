@@ -15,6 +15,7 @@
     factory next --run FILE [--config PATH] record (--stage ID --result R | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ...)
     factory next --run FILE [--config PATH] scorecard-args [--aborted]
     factory guard [--config PATH] [--json]
+    factory bench validate|prepare|audit|probe|package|score|record|status ...
 
 Exit codes: 0 ok, 1 findings, 2 usage / IO / parse error, 3 unsupported version.
 Depends on PyYAML and jsonschema only.
@@ -25,11 +26,15 @@ import argparse
 import difflib
 import fcntl
 import hashlib
+import io
 import json
 import os
+import random
 import re
 import subprocess
 import sys
+import tarfile
+import time
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -2421,15 +2426,56 @@ def start_step(policy: dict | None) -> int:
     return policy.get("start_step", policy.get("min_step", 0))
 
 
-def derive(ramp: Ramp, policy: dict | None) -> dict:
-    st = ramp.step() or {"step": start_step(policy), "since_seq": 0}
-    recs = counted(effective_records(ramp.events(), st["since_seq"]))
-    out = {"step": st["step"], "since_seq": st["since_seq"], "records": len(recs),
-           "clean_streak": None, "bad_streak": None, "promote_eligible": False, "demote_eligible": False}
+def candidate_key(args) -> tuple[str, str] | None:
+    model = getattr(args, "model", None)
+    role = getattr(args, "role", None)
+    if bool(model) != bool(role):
+        raise FactoryError("--model and --role must be given together to address a candidate ramp")
+    return (model, role) if model and role else None
+
+
+def candidate_step(events: list[dict], model: str, role: str) -> dict | None:
+    """Latest {step, since_seq} for a candidate (model, role) ramp from step events."""
+    found = None
+    for e in events:
+        if e.get("kind") == "step" and e.get("model") == model and e.get("role") == role:
+            found = {"step": e["to"], "since_seq": e["seq"]}
+    return found
+
+
+def all_candidate_keys(events: list[dict]) -> list[tuple[str, str]]:
+    keys = {(e["model"], e["role"]) for e in events if e.get("kind") == "step" and e.get("model") and e.get("role")}
+    return sorted(keys)
+
+
+def derive(ramp: Ramp, policy: dict | None, model: str | None = None, role: str | None = None) -> dict:
+    events = ramp.events()
+    if model is not None and role is not None:
+        cst = candidate_step(events, model, role)
+        st = cst or {"step": start_step(policy), "since_seq": 0}
+        recs = [r for r in counted(effective_records(events, st["since_seq"]))
+                if r.get("model") == model and r.get("role") == role]
+        lb = latest_bench(events, model, role)
+        out: dict = {
+            "model": model, "role": role, "initialized": cst is not None,
+            "step": st["step"], "since_seq": st["since_seq"], "records": len(recs),
+            "clean_streak": None, "bad_streak": None, "promote_eligible": False, "demote_eligible": False,
+            "latest_bench": ({
+                "seq": lb["seq"], "project": lb["project"], "suite": lb["suite"],
+                "incumbent": lb["incumbent"], "verdict": lb["verdict"],
+                "wins": lb["wins"], "losses": lb["losses"], "ties": lb["ties"],
+            } if lb else None),
+        }
+    else:
+        st = ramp.step() or {"step": start_step(policy), "since_seq": 0}
+        recs = counted(effective_records(events, st["since_seq"]))
+        out = {"step": st["step"], "since_seq": st["since_seq"], "records": len(recs),
+               "clean_streak": None, "bad_streak": None, "promote_eligible": False, "demote_eligible": False}
     if policy:
         steps = policy["steps"]
         if st["step"] >= len(steps):
-            raise FactoryError(f"{ramp.step_path}: step {st['step']} is not in the policy ({len(steps)} steps)")
+            where = f"candidate ramp {model}/{role}" if model else str(ramp.step_path)
+            raise FactoryError(f"{where}: step {st['step']} is not in the policy ({len(steps)} steps)")
         out["step_name"] = steps[st["step"]]
         pro, dem = policy.get("promote"), policy.get("demote")
         if pro:
@@ -2441,7 +2487,14 @@ def derive(ramp: Ramp, policy: dict | None) -> dict:
     return out
 
 
-def change_step(ramp: Ramp, policy: dict, to: int, reason: str, by: str) -> None:
+def change_step(ramp: Ramp, policy: dict, to: int, reason: str, by: str,
+                model: str | None = None, role: str | None = None) -> None:
+    if model is not None and role is not None:
+        cur = candidate_step(ramp.events(), model, role) or {"step": start_step(policy), "since_seq": 0}
+        ramp.append({"kind": "step", "from": cur["step"], "to": to, "reason": reason, "by": by,
+                     "model": model, "role": role})
+        sys.stdout.write(f"step ({model} / {role}): {cur['step']} -> {to} ({policy['steps'][to]}), by {by}: {reason}\n")
+        return
     cur = ramp.step() or {"step": 0, "since_seq": 0}
     ev = ramp.append({"kind": "step", "from": cur["step"], "to": to, "reason": reason, "by": by})
     ramp.set_step(to, ev["seq"])
@@ -2855,23 +2908,91 @@ def amend_changes(current: dict, items: list[str]) -> dict:
     return changes
 
 
+def _format_status(state: dict, policy: dict | None) -> list[str]:
+    lines = []
+    if "model" in state and "role" in state:
+        init_tag = "" if state.get("initialized") else " (not initialised)"
+        lines.append(f"ramp: {state['model']} / {state['role']}{init_tag}")
+    name = f" ({state['step_name']})" if "step_name" in state else ""
+    lines += [f"step: {state['step']}{name}", f"records since last step change: {state['records']}"]
+    if state.get("latest_bench"):
+        lb = state["latest_bench"]
+        lines.append(f"latest bench: {lb['verdict']} (seq {lb['seq']}, {lb['wins']}-{lb['losses']}-{lb['ties']} vs {lb['incumbent']})")
+    if policy:
+        if policy.get("promote"):
+            lines.append(f"clean streak: {state['clean_streak']}/{policy['promote']['streak']}"
+                         f"  promote eligible: {'yes' if state['promote_eligible'] else 'no'}")
+        if policy.get("demote"):
+            lines.append(f"bad streak: {state['bad_streak']}/{policy['demote']['streak']}"
+                         f"  demote eligible: {'yes' if state['demote_eligible'] else 'no'}")
+    else:
+        lines.append("no --policy: counters only, no thresholds applied")
+    return lines
+
+
+def _maybe_auto_demote_candidate(ramp: Ramp, policy: dict | None, rec: dict) -> None:
+    if not policy or not policy.get("demote") or policy["demote"]["needs_human"]:
+        return
+    if "stages" in rec:
+        return
+    m, r = rec.get("model"), rec.get("role")
+    if not m or not r:
+        return
+    if candidate_step(ramp.events(), m, r) is None:
+        return
+    cstate = derive(ramp, policy, model=m, role=r)
+    if cstate["demote_eligible"]:
+        change_step(ramp, policy, cstate["step"] - 1, "demote (policy)", "factory", model=m, role=r)
+
+
 def cmd_scorecard(args) -> int:
     policy = load_policy(args.policy)
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     sub = args.sc_cmd
-    if sub in ("status",) and not ramp.log_path.exists() and not ramp.step_path.exists():
-        return report_and_apply(ramp, policy, apply=False, as_json=args.json)
+    if sub == "status":
+        if args.all and (args.model or args.role):
+            raise FactoryError("--all cannot be combined with --model or --role")
+        ckey = candidate_key(args)
+        if not ramp.log_path.exists() and not ramp.step_path.exists():
+            if args.all:
+                g = derive(ramp, policy)
+                if args.json:
+                    sys.stdout.write(json.dumps({"global": g, "candidates": []}) + "\n")
+                else:
+                    sys.stdout.write("\n".join(_format_status(g, policy)) + "\n")
+                return OK
+            return report_and_apply(ramp, policy, apply=False, as_json=args.json, ckey=ckey)
     built = build_record(args) if sub == "record" else None  # every check before the lock, so a refusal writes nothing
     with ramp:
         if sub == "init":
+            ckey = candidate_key(args)
+            if args.require_bench and not ckey:
+                raise FactoryError("--require-bench requires --model and --role")
             if args.step is None:
                 args.step = start_step(policy)
-            if ramp.step() is not None:
-                raise FactoryError(f"{ramp.dir} is already initialised; use promote/demote to move the step")
             if policy and args.step < policy.get("min_step", 0):
                 raise FactoryError(f"--step {args.step}: below the policy's min_step {policy['min_step']}")
             if policy and args.step >= len(policy["steps"]):
                 raise FactoryError(f"--step {args.step}: the policy has {len(policy['steps'])} steps")
+            if ckey:
+                model, role = ckey
+                events = ramp.events()
+                if candidate_step(events, model, role) is not None:
+                    raise FactoryError(f"candidate ramp {model}/{role} is already initialised; use promote/demote to move the step")
+                if args.require_bench or (policy and policy.get("require_bench")):
+                    lb = latest_bench(events, model, role)
+                    if not lb or lb.get("verdict") != "pass":
+                        why = f"latest verdict is {lb['verdict']!r} (seq {lb['seq']})" if lb else "no bench verdict recorded"
+                        raise FactoryError(
+                            f"candidate {model} for role {role} requires a passing bench verdict before entering a ramp ({why})",
+                            FINDINGS,
+                        )
+                ramp.append({"kind": "step", "from": None, "to": args.step, "reason": "init", "by": "factory",
+                             "model": model, "role": role})
+                sys.stdout.write(f"initialised candidate ramp {model} / {role} at step {args.step}\n")
+                return OK
+            if ramp.step() is not None:
+                raise FactoryError(f"{ramp.dir} is already initialised; use promote/demote to move the step")
             ensure_started(ramp, args.step)
             sys.stdout.write(f"initialised at step {args.step}\n")
             return OK
@@ -2890,6 +3011,7 @@ def cmd_scorecard(args) -> int:
             for name, digest in (rec.get("stamps") or {}).items():
                 sys.stdout.write(f"stamp: {name} {digest[:12]}\n")
             sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
+            _maybe_auto_demote_candidate(ramp, policy, ev)
             return report_and_apply(ramp, policy, apply=True)
         if sub == "amend":
             events = ramp.events()
@@ -2899,15 +3021,24 @@ def cmd_scorecard(args) -> int:
             merged = effective_records(events)  # all records, amendments applied
             current = next(r for r in merged if r["seq"] == args.seq)
             changes = amend_changes(current, args.set)
-            check_record({**current, **changes})
+            updated = {**current, **changes}
+            check_record(updated)
             ev = ramp.append({"kind": "amend", "target": args.seq, "set": changes, "reason": args.reason})
             sys.stdout.write(f"amended seq {args.seq} (log seq {ev['seq']})\n")
+            _maybe_auto_demote_candidate(ramp, policy, updated)
             return report_and_apply(ramp, policy, apply=True)
         if sub in ("promote", "demote"):
             if not policy:
                 raise FactoryError(f"{sub} needs --policy")
-            ensure_started(ramp, start_step(policy))
-            state = derive(ramp, policy)
+            ckey = candidate_key(args)
+            if ckey:
+                model, role = ckey
+                if candidate_step(ramp.events(), model, role) is None:
+                    raise FactoryError(f"candidate ramp {model}/{role} is not initialised; run `scorecard init --model {model} --role {role}`", FINDINGS)
+                state = derive(ramp, policy, model=model, role=role)
+            else:
+                ensure_started(ramp, start_step(policy))
+                state = derive(ramp, policy)
             rule = policy.get("promote" if sub == "promote" else "demote")
             if not rule:
                 raise FactoryError(f"the policy has no {sub} rule")
@@ -2916,35 +3047,44 @@ def cmd_scorecard(args) -> int:
             needs = rule["needs_human"]
             if needs and not args.approved_by:
                 raise FactoryError(f"the policy says {sub} needs a human: pass --approved-by NAME", FINDINGS)
-            change_step(ramp, policy, state["step"] + (1 if sub == "promote" else -1), f"{sub} (policy)", args.approved_by or "factory")
+            change_step(
+                ramp, policy, state["step"] + (1 if sub == "promote" else -1),
+                f"{sub} (policy)", args.approved_by or "factory",
+                model=ckey[0] if ckey else None, role=ckey[1] if ckey else None,
+            )
             return OK
         if sub == "status":
-            code = report_and_apply(ramp, policy, apply=False, as_json=args.json)
+            if args.all:
+                events = ramp.events()
+                g = derive(ramp, policy)
+                cands = [derive(ramp, policy, model=m, role=r) for m, r in all_candidate_keys(events)]
+                warn(ramp.read_warnings)
+                if args.json:
+                    sys.stdout.write(json.dumps({"global": g, "candidates": cands}) + "\n")
+                else:
+                    blocks = ["\n".join(_format_status(g, policy))]
+                    for c in cands:
+                        blocks.append("\n".join(_format_status(c, policy)))
+                    sys.stdout.write("\n\n".join(blocks) + "\n")
+                return OK
+            ckey = candidate_key(args)
+            code = report_and_apply(ramp, policy, apply=False, as_json=args.json, ckey=ckey)
             warn(ramp.read_warnings)
             return code
     return USAGE  # pragma: no cover
 
 
-def report_and_apply(ramp: Ramp, policy: dict | None, apply: bool, as_json: bool = False) -> int:
-    state = derive(ramp, policy)
+def report_and_apply(ramp: Ramp, policy: dict | None, apply: bool, as_json: bool = False,
+                     ckey: tuple[str, str] | None = None) -> int:
+    model, role = ckey if ckey else (None, None)
+    state = derive(ramp, policy, model=model, role=role)
     if apply and policy and state["demote_eligible"] and not policy["demote"]["needs_human"]:
-        change_step(ramp, policy, state["step"] - 1, "demote (policy)", "factory")
-        state = derive(ramp, policy)
+        change_step(ramp, policy, state["step"] - 1, "demote (policy)", "factory", model=model, role=role)
+        state = derive(ramp, policy, model=model, role=role)
     if as_json:
         sys.stdout.write(json.dumps(state) + "\n")
         return OK
-    name = f" ({state['step_name']})" if "step_name" in state else ""
-    lines = [f"step: {state['step']}{name}", f"records since last step change: {state['records']}"]
-    if policy:
-        if policy.get("promote"):
-            lines.append(f"clean streak: {state['clean_streak']}/{policy['promote']['streak']}"
-                         f"  promote eligible: {'yes' if state['promote_eligible'] else 'no'}")
-        if policy.get("demote"):
-            lines.append(f"bad streak: {state['bad_streak']}/{policy['demote']['streak']}"
-                         f"  demote eligible: {'yes' if state['demote_eligible'] else 'no'}")
-    else:
-        lines.append("no --policy: counters only, no thresholds applied")
-    sys.stdout.write("\n".join(lines) + "\n")
+    sys.stdout.write("\n".join(_format_status(state, policy)) + "\n")
     return OK
 
 
@@ -3371,7 +3511,8 @@ def confounders(events: list[dict], entries: dict[int, dict], iid: int, base: li
             if not lo < ev["seq"] < hi:
                 continue
             if ev.get("kind") == "step":
-                out.append(f"ramp: step {ev.get('from')} -> {ev.get('to')} at seq {ev['seq']}")
+                who = f" ({ev['model']}/{ev['role']})" if ev.get("model") and ev.get("role") else ""
+                out.append(f"ramp: step {ev.get('from')} -> {ev.get('to')}{who} at seq {ev['seq']}")
             elif (ev.get("kind") == "improvement-mark" and ev.get("target") != iid and ev.get("state") in ("applied", "reverted")
                   and entries.get(ev.get("target"), {}).get("entry", {}).get("project") == e["project"]):
                 out.append(f"other entries: #{ev['target']} {ev['state']} at seq {ev['seq']}")
@@ -4482,17 +4623,148 @@ def _write_garden_html(dest: str, payload: dict) -> None:
         raise FactoryError(f"--html {dest}: cannot write file: {exc}") from exc
 
 
+def _filter_runs_by_model(runs: list[dict], model: str, role: str | None = None) -> list[dict]:
+    """Keep run records where `model` participated (in `role` when given, else in any role)."""
+    out = []
+    for r in runs:
+        models = r.get("models") or {}
+        if role is not None:
+            if models.get(role) == model:
+                out.append(r)
+        elif model in models.values():
+            out.append(r)
+    return out
+
+
+def _model_metric(mruns: list[dict], key: str, name: str, stages: dict[str, dict]) -> dict:
+    pts = [p for p in (metric_point(r, key, name, stages) for r in mruns) if p is not None]
+    n = len(pts)
+    k = sum(pts)
+    return {"k": k, "n": n, "value": (k / n) if n else None}
+
+
+def cmd_garden_models(args) -> int:
+    """Slice and compare live-run metrics by model (optionally scoped to a role). Read-only."""
+    if args.html:
+        raise FactoryError("--html cannot be combined with garden models")
+    policy = read_policy(args.policy, GARDEN_POLICY_SCHEMA, "garden policy") if args.policy else None
+    _path, digest, data = record_config(args.config, run=True, who="garden models")
+    project = data["project"]
+    stages = stage_map(data)
+    role = args.models_role or args.role
+    if role is not None:
+        known_roles = (set(load_roles()) | {r.get("id") for r in data.get("roles_extra") or [] if isinstance(r, dict)}) - {"human"}
+        if role not in known_roles:
+            raise FactoryError(f"--role {role}: not a role a model can fill (human is not one)")
+    selected_models = list(dict.fromkeys([*(args.models_list or []), *([args.model] if args.model else [])]))
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    if not ramp.log_path.exists():
+        if args.json:
+            sys.stdout.write(json.dumps({"project": project, "factory_sha256": digest, "role": role,
+                                         "models": [], "delta": None}) + "\n")
+        else:
+            sys.stdout.write("no records\n")
+        return OK
+    events = ramp.events()
+    warn(ramp.read_warnings)
+    every = effective_records(events)
+    runs = [r for r in every if "stages" in r and r.get("project") == project]
+    if selected_models:
+        model_names = selected_models
+    else:
+        seen: set[str] = set()
+        for r in runs:
+            mm = r.get("models") or {}
+            if role is not None:
+                if role in mm:
+                    seen.add(mm[role])
+            else:
+                seen.update(mm.values())
+        model_names = sorted(seen)
+    if not model_names:
+        if args.json:
+            sys.stdout.write(json.dumps({"project": project, "factory_sha256": digest, "role": role,
+                                         "models": [], "delta": None}) + "\n")
+        else:
+            scope = f" for role {role}" if role else ""
+            sys.stdout.write(f"no model-attributed run records for {project}{scope}\n")
+        return OK
+    role_in_config = role is not None and any(resolve_role(stages, s) == role for s in stages)
+    fix_key = f"role/{role}" if role_in_config else "run"
+    summaries = []
+    any_finding = False
+    for m in model_names:
+        mruns = _filter_runs_by_model(runs, m, role)
+        rows = garden_rows(mruns, data, policy) if mruns else []
+        n_findings = sum(1 for row in rows if row["state"] == "finding")
+        if n_findings > 0:
+            any_finding = True
+        summaries.append({
+            "model": m,
+            "runs": len(mruns),
+            "stop_rate": _model_metric(mruns, "run", "stop_rate", stages),
+            "fix_rounds": _model_metric(mruns, fix_key, "fix_rounds", stages),
+            "override_rate": _model_metric(mruns, "run", "override_rate", stages),
+            "wake_ups": _model_metric(mruns, "run", "wake_ups", stages),
+            "findings": n_findings,
+            "rows": rows,
+        })
+    delta = None
+    if len(selected_models) == 2:
+        a, b = summaries[0], summaries[1]
+        delta = {"incumbent": a["model"], "candidate": b["model"]}
+        for metric in ("stop_rate", "fix_rounds", "override_rate", "wake_ups"):
+            av, bv = a[metric]["value"], b[metric]["value"]
+            delta[metric] = round(bv - av, 4) if (av is not None and bv is not None) else None
+    code = FINDINGS if (policy and any_finding) else OK
+    if args.json:
+        sys.stdout.write(json.dumps({
+            "project": project, "factory_sha256": digest, "role": role,
+            "models": summaries, "delta": delta,
+        }) + "\n")
+        return code
+    scope = f"  role {role}" if role else ""
+    lines = [f"garden models: {project}{scope}  factory.yml {digest[:12]}"]
+    table = [("model", "runs", "stop_rate", "fix_rounds", "override_rate", "wake_ups", "findings")]
+    for s in summaries:
+        def _fmt(mstat):
+            return "-" if mstat["value"] is None else f"{mstat['value']:.2f} ({mstat['k']}/{mstat['n']})"
+        table.append((
+            s["model"], str(s["runs"]), _fmt(s["stop_rate"]), _fmt(s["fix_rounds"]),
+            _fmt(s["override_rate"]), _fmt(s["wake_ups"]),
+            str(s["findings"]) if policy else "-",
+        ))
+    widths = [max(len(row[i]) for row in table) for i in range(6)]
+    lines += ["  ".join([*(c.ljust(w) for c, w in zip(row, widths)), row[6]]) for row in table]
+    if delta is not None:
+        parts = []
+        for metric in ("stop_rate", "fix_rounds", "override_rate", "wake_ups"):
+            val = delta[metric]
+            parts.append(f"{metric} {'-' if val is None else f'{val:+.2f}'}")
+        lines.append(f"delta ({delta['candidate']} - {delta['incumbent']}): " + ", ".join(parts))
+    if not policy:
+        lines.append("no --policy: counts only, no thresholds applied")
+    sys.stdout.write("\n".join(lines) + "\n")
+    return code
+
+
 def cmd_garden(args) -> int:
     """The table is read-only: no lock, no state dir created, nothing written. propose and mark append
     to the ramp log under its lock; verify reads like the table does."""
+    if args.garden_cmd == "models":
+        return cmd_garden_models(args)
     if args.garden_cmd in ("propose", "mark", "verify"):
         if args.html:
             raise FactoryError(f"--html cannot be combined with garden {args.garden_cmd}")
+        if args.model or args.role:
+            raise FactoryError(f"--model/--role cannot be combined with garden {args.garden_cmd}")
         if args.garden_cmd == "propose":
             return cmd_garden_propose(args)
         if args.garden_cmd == "mark":
             return cmd_garden_mark(args)
         return cmd_garden_verify(args)
+    if args.role and not args.model:
+        raise FactoryError("--role requires --model (or use `factory garden models --role ROLE`)")
     if args.html and args.json:
         raise FactoryError("--html and --json cannot be combined")
     policy = read_policy(args.policy, GARDEN_POLICY_SCHEMA, "garden policy") if args.policy else None
@@ -4500,6 +4772,7 @@ def cmd_garden(args) -> int:
     if policy:
         warn(window_warnings(data, policy))
     project = data["project"]
+    filter_obj = {"model": args.model, "role": args.role} if args.model else None
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     if not ramp.log_path.exists():
         if args.html:
@@ -4508,20 +4781,24 @@ def cmd_garden(args) -> int:
             if args.html != "-":
                 sys.stdout.write(f"garden: wrote {args.html} (0 runs, 0 findings)\n")
         elif args.json:
-            sys.stdout.write(json.dumps({"project": project, "records": {"run": 0, "task": 0, "other": 0},
-                                         "factory_sha256": digest, "rows": [], "open": [], "unknown_ids": {}}) + "\n")
+            out = {"project": project, "records": {"run": 0, "task": 0, "other": 0},
+                   "factory_sha256": digest, "rows": [], "open": [], "unknown_ids": {}}
+            if filter_obj:
+                out["filter"] = filter_obj
+            sys.stdout.write(json.dumps(out) + "\n")
         else:
             sys.stdout.write("no records\n")
         return OK
     events = ramp.events()
     warn(ramp.read_warnings)
     every = effective_records(events)
-    runs = [r for r in every if "stages" in r and r.get("project") == project]
+    all_runs = [r for r in every if "stages" in r and r.get("project") == project]
+    runs = _filter_runs_by_model(all_runs, args.model, args.role) if args.model else all_runs
     entries = improvements(events)
     open_ids = sorted(seq for seq, x in entries.items()
                       if x["entry"]["project"] == project and x["state"] in OPEN_STATES)
     task = sum(1 for r in every if "stages" not in r)
-    other = len(every) - len(runs) - task
+    other = len(every) - len(all_runs) - task
     if not runs:
         if args.html:
             payload = _garden_html_payload(project, digest, data, [], [], policy, open_ids)
@@ -4529,8 +4806,14 @@ def cmd_garden(args) -> int:
             if args.html != "-":
                 sys.stdout.write(f"garden: wrote {args.html} (0 runs, 0 findings)\n")
         elif args.json:
-            sys.stdout.write(json.dumps({"project": project, "records": {"run": 0, "task": task, "other": other},
-                                         "factory_sha256": digest, "rows": [], "open": open_ids, "unknown_ids": {}}) + "\n")
+            out = {"project": project, "records": {"run": 0, "task": task, "other": other},
+                   "factory_sha256": digest, "rows": [], "open": open_ids, "unknown_ids": {}}
+            if filter_obj:
+                out["filter"] = filter_obj
+            sys.stdout.write(json.dumps(out) + "\n")
+        elif args.model:
+            scope = f" (role {args.role})" if args.role else ""
+            sys.stdout.write(f"no run records for {project} matching model {args.model}{scope}\n")
         else:
             sys.stdout.write(f"no run records for {project} ({task} task, {other} other projects)\n")
         return OK
@@ -4545,8 +4828,11 @@ def cmd_garden(args) -> int:
             sys.stdout.write(f"garden: wrote {args.html} ({len(runs)} runs, {len(payload['findings'])} findings)\n")
         return code
     if args.json:
-        sys.stdout.write(json.dumps({"project": project, "records": {"run": len(runs), "task": task, "other": other},
-                                     "factory_sha256": digest, "rows": rows, "open": open_ids, "unknown_ids": unknown}) + "\n")
+        out = {"project": project, "records": {"run": len(runs), "task": task, "other": other},
+               "factory_sha256": digest, "rows": rows, "open": open_ids, "unknown_ids": unknown}
+        if filter_obj:
+            out["filter"] = filter_obj
+        sys.stdout.write(json.dumps(out) + "\n")
         return code
     table = [("key", "kind", "k/n", "value", "threshold", "state")]
     for r in rows:
@@ -4554,8 +4840,11 @@ def cmd_garden(args) -> int:
         state = f"{r['state']}; worst {r['worst']}" if r["kind"] == REVIEW_KIND else r["state"]
         table.append((r["key"], r["kind"], f"{r['k']}/{r['n']}", value, _threshold_text(r), state))
     widths = [max(len(line[i]) for line in table) for i in range(5)]
+    model_tag = ""
+    if args.model:
+        model_tag = f"  model: {args.model}" + (f" (role {args.role})" if args.role else "")
     lines = [f"garden: {project}  {len(every)} records ({len(runs)} run, {task} task; {other} other projects)  "
-             f"factory.yml {digest[:12]}"]
+             f"factory.yml {digest[:12]}{model_tag}"]
     lines += ["  ".join([*(c.ljust(w) for c, w in zip(line, widths)), line[5]]) for line in table]
     if policy:
         lines.append(f"findings: {sum(r['state'] == 'finding' for r in rows)}   "
@@ -5365,6 +5654,787 @@ def cmd_guard(args) -> int:
 
 
 # --------------------------------------------------------------------------
+# bench: manifest-driven historical replay bake-offs
+# --------------------------------------------------------------------------
+
+BENCH_MANIFEST_SCHEMA = "bench-manifest.v1.schema.json"
+BENCH_VERDICTS = ("pass", "fail", "inconclusive")
+BENCH_BASE_MSG = "bench-base"
+DEFAULT_PROBE_TIMEOUT = 300
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def load_bench_manifest(path: Path) -> tuple[dict, str]:
+    """Load and validate a bench manifest against bench-manifest.v1.schema.json.
+    Exits 3 on an unsupported version, 2 on IO/parse/schema error."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise FactoryError(f"cannot read {path}: {exc.strerror}") from exc
+    digest = hashlib.sha256(raw).hexdigest()
+    data = read_yaml(path)
+    if not isinstance(data, dict):
+        raise FactoryError(f"{path}: the top level must be a mapping")
+    if data.get("version") not in (1, None):
+        raise FactoryError(f"{path}: unsupported bench manifest version {data.get('version')!r}", VERSION)
+    schema = json.loads((SCHEMA_DIR / BENCH_MANIFEST_SCHEMA).read_text(encoding="utf-8"))
+    errs = sorted(StrictValidator(schema).iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
+    if errs:
+        for e in errs:
+            sys.stderr.write(f"{path}: error: {json_path(e.absolute_path)}: {e.message}\n")
+        raise FactoryError(f"{path} is not a valid bench manifest")
+    return data, digest
+
+
+def bench_task(manifest: dict, task_id: str) -> dict:
+    """Return a task dict from the manifest with `defaults` merged in."""
+    defaults = manifest.get("defaults") or {}
+    for raw in manifest.get("tasks") or []:
+        if raw.get("id") == task_id:
+            task = dict(raw)
+            merged_limits = {**(defaults.get("limits") or {}), **(task.get("limits") or {})}
+            if merged_limits:
+                task["limits"] = merged_limits
+            if "rubric" not in task and "rubric" in defaults:
+                task["rubric"] = list(defaults["rubric"])
+            merged_forbidden = list(dict.fromkeys([
+                *(defaults.get("forbidden_patterns") or []),
+                *(task.get("forbidden_patterns") or []),
+            ]))
+            if merged_forbidden:
+                task["forbidden_patterns"] = merged_forbidden
+            return task
+    known = ", ".join(t["id"] for t in manifest.get("tasks") or [])
+    raise FactoryError(f"--task {task_id}: not in manifest ({known})")
+
+
+def bench_prompt(manifest_path: Path, task: dict) -> str:
+    """Resolve a task's prompt text from `prompt` and/or `prompt_file`."""
+    parts: list[str] = []
+    if task.get("prompt"):
+        parts.append(task["prompt"])
+    if task.get("prompt_file"):
+        pf = Path(task["prompt_file"])
+        if not pf.is_absolute():
+            pf = manifest_path.parent / pf
+        try:
+            text = pf.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"task {task['id']}: cannot read prompt_file {pf}: {exc.strerror}") from exc
+        except UnicodeDecodeError as exc:
+            raise FactoryError(f"task {task['id']}: prompt_file {pf} is not UTF-8 text") from exc
+        if not text.strip():
+            raise FactoryError(f"task {task['id']}: prompt_file {pf} is empty")
+        parts.append(text)
+    return "\n\n".join(parts)
+
+
+def bench_repo_path(task: dict, root: Path | None, overrides: dict[str, str]) -> Path:
+    repo = task["repo"]
+    if repo in overrides:
+        return Path(overrides[repo])
+    return (root / repo) if root else Path(repo)
+
+
+def _git_run(repo: Path, *argv: str, binary: bool = False) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *argv],
+            capture_output=True,
+            text=not binary,
+            check=False,
+        )
+    except OSError as exc:
+        raise FactoryError(f"git failed in {repo}: {exc.strerror}") from exc
+
+
+def _git_verify_commit(repo: Path, sha: str) -> str | None:
+    if not repo.is_dir():
+        return None
+    proc = _git_run(repo, "rev-parse", "--verify", f"{sha}^{{commit}}")
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip()
+
+
+def _bench_base_commit(workdir: Path) -> str | None:
+    proc = _git_run(workdir, "rev-list", "--max-parents=0", "HEAD")
+    if proc.returncode != 0:
+        return None
+    roots = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if len(roots) != 1:
+        return None
+    msg = _git_run(workdir, "log", "-1", "--format=%s", roots[0])
+    if msg.returncode != 0 or msg.stdout.strip() != BENCH_BASE_MSG:
+        return None
+    return roots[0]
+
+
+def _bench_workdir_diff(workdir: Path) -> tuple[str, list[str]]:
+    """Return (unified_diff, changed_files) relative to the bench-base root commit,
+    capturing committed, staged, unstaged and untracked files without mutating the repo."""
+    base = _bench_base_commit(workdir)
+    if not base:
+        raise FactoryError(f"{workdir}: not a bench checkout (missing {BENCH_BASE_MSG!r} root commit)")
+    diff_proc = _git_run(workdir, "diff", "--no-ext-diff", base)
+    if diff_proc.returncode != 0:
+        raise FactoryError(f"{workdir}: git diff failed: {diff_proc.stderr.strip()}")
+    names_proc = _git_run(workdir, "diff", "--name-only", base)
+    tracked = [line.strip() for line in names_proc.stdout.splitlines() if line.strip()]
+    untracked_proc = _git_run(workdir, "ls-files", "--others", "--exclude-standard")
+    untracked = [line.strip() for line in untracked_proc.stdout.splitlines() if line.strip()]
+    changed = list(dict.fromkeys([*tracked, *untracked]))
+    parts = [diff_proc.stdout] if diff_proc.stdout else []
+    for rel in untracked:
+        fpath = workdir / rel
+        if not fpath.is_file():
+            continue
+        try:
+            content = fpath.read_text(encoding="utf-8")
+            lines = content.splitlines(keepends=True)
+            diff_lines = list(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{rel}"))
+            if diff_lines:
+                parts.append(f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n" + "".join(diff_lines))
+                if not parts[-1].endswith("\n"):
+                    parts[-1] += "\n"
+        except UnicodeDecodeError:
+            parts.append(f"diff --git a/{rel} b/{rel}\nnew file mode 100644\nBinary files /dev/null and b/{rel} differ\n")
+    return "".join(parts), changed
+
+
+def _bench_audit_checkout(workdir: Path, task: dict | None = None, prompt_text: str | None = None) -> dict:
+    """Audit a bench checkout for git isolation, contamination, limits, and allowed_paths."""
+    if not workdir.is_dir():
+        raise FactoryError(f"{workdir}: not a directory")
+    findings: list[str] = []
+    # 1. Git isolation checks
+    inside = _git_run(workdir, "rev-parse", "--is-inside-work-tree")
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        findings.append("[isolation-git] directory is not a git work tree")
+        return {"workdir": str(workdir), "clean": False, "changed_files": [], "diff_bytes": 0, "findings": findings, "diff": ""}
+    remotes = _git_run(workdir, "remote").stdout.strip()
+    if remotes:
+        findings.append(f"[isolation-remote] git remotes present: {', '.join(remotes.splitlines())}")
+    for ref_name in ("FETCH_HEAD", "ORIG_HEAD"):
+        if (workdir / ".git" / ref_name).exists():
+            findings.append(f"[isolation-git-ref] .git/{ref_name} exists in isolated checkout")
+    base = _bench_base_commit(workdir)
+    if not base:
+        findings.append(f"[isolation-history] root commit is not {BENCH_BASE_MSG!r}")
+    # Check git log for leaked upstream SHAs
+    if task:
+        log_out = _git_run(workdir, "log", "--all", "--format=%H%n%B").stdout
+        for sha_field in ("parent_sha", "target_sha"):
+            sha_val = task.get(sha_field)
+            if sha_val and (sha_val in log_out or sha_val[:7] in log_out):
+                findings.append(f"[isolation-sha-leak] {sha_field} ({sha_val[:7]}) found in checkout git log")
+    # 2. Prompt leak check (if prompt_text given)
+    if task and prompt_text is not None:
+        tsha = task.get("target_sha")
+        if tsha and (tsha in prompt_text or tsha[:7] in prompt_text):
+            findings.append(f"[contamination-prompt] target_sha ({tsha[:7]}) appears in task prompt")
+        for pat in task.get("forbidden_patterns") or []:
+            if pat in prompt_text:
+                findings.append(f"[contamination-prompt] forbidden pattern {pat!r} appears in task prompt")
+    # 3. Diff, limits, scope and contamination checks
+    diff_text, changed_files = ("", [])
+    if base:
+        diff_text, changed_files = _bench_workdir_diff(workdir)
+    diff_bytes = len(diff_text.encode("utf-8"))
+    if task:
+        limits = task.get("limits") or {}
+        if "max_diff_bytes" in limits and diff_bytes > limits["max_diff_bytes"]:
+            findings.append(f"[limit-diff-bytes] diff is {diff_bytes} bytes, limit is {limits['max_diff_bytes']}")
+        if "max_files_changed" in limits and len(changed_files) > limits["max_files_changed"]:
+            findings.append(f"[limit-files] {len(changed_files)} files changed, limit is {limits['max_files_changed']}")
+        allowed = task.get("allowed_paths")
+        if allowed:
+            globs = [g for g in (glob_compile(pat) for pat in allowed) if g is not None]
+            outside = [f for f in changed_files if not any(g.match(f) for g in globs)]
+            if outside:
+                findings.append(f"[scope-violation] changed files outside allowed_paths: {', '.join(outside)}")
+        tsha = task.get("target_sha")
+        if tsha and (tsha in diff_text or tsha[:7] in diff_text):
+            findings.append(f"[contamination-diff] target_sha ({tsha[:7]}) appears in diff")
+        for pat in task.get("forbidden_patterns") or []:
+            if pat in diff_text:
+                findings.append(f"[contamination-diff] forbidden pattern {pat!r} appears in diff")
+    return {
+        "workdir": str(workdir),
+        "clean": not findings,
+        "changed_files": changed_files,
+        "diff_bytes": diff_bytes,
+        "findings": findings,
+        "diff": diff_text,
+    }
+
+
+def _safe_extract_tar(raw: bytes, dest: Path) -> None:
+    """Extract a git archive tar stream into dest without allowing path traversal."""
+    dest_resolved = dest.resolve()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+        members = tf.getmembers()
+        for m in members:
+            target = (dest_resolved / m.name).resolve()
+            if target != dest_resolved and dest_resolved not in target.parents:
+                raise FactoryError(f"archive member {m.name!r} escapes {dest}")
+            if m.issym() or m.islnk():
+                link_target = (target.parent / m.linkname).resolve() if not os.path.isabs(m.linkname) else Path(m.linkname).resolve()
+                if link_target != dest_resolved and dest_resolved not in link_target.parents:
+                    raise FactoryError(f"archive link {m.name!r} -> {m.linkname!r} escapes {dest}")
+        tf.extractall(path=dest_resolved, members=members)
+
+
+def _scrub_text(text: str, arm_name: str, workdir: Path) -> str:
+    """Remove arm name and workdir paths from diffs/probe output before blinded packaging."""
+    out = text
+    for raw in (str(workdir.resolve()), str(workdir)):
+        if raw:
+            out = out.replace(raw, "<workdir>")
+    if len(arm_name) >= 3:
+        out = re.sub(re.escape(arm_name), "<arm>", out, flags=re.IGNORECASE)
+    return out
+
+
+def cmd_bench_validate(args) -> int:
+    mpath = Path(args.manifest)
+    data, digest = load_bench_manifest(mpath)
+    root = Path(args.root) if args.root else None
+    errors: list[str] = []
+    warnings: list[str] = []
+    seen_ids: set[str] = set()
+    for raw in data["tasks"]:
+        tid = raw["id"]
+        if tid in seen_ids:
+            errors.append(f"[duplicate-task] task id {tid!r} appears more than once")
+        seen_ids.add(tid)
+        task = bench_task(data, tid)
+        rubric = task.get("rubric") or []
+        if not rubric:
+            warnings.append(f"[no-rubric] task {tid!r} has no rubric criteria")
+        else:
+            rdupes = _dupes([r["id"] for r in rubric])
+            if rdupes:
+                errors.append(f"[duplicate-rubric] task {tid!r} repeats rubric id(s): {', '.join(rdupes)}")
+        if len(task["parent_sha"]) < 40:
+            warnings.append(f"[short-sha] task {tid!r} parent_sha {task['parent_sha']!r} is shorter than 40 hex chars")
+        if "timeout_seconds" not in (task.get("limits") or {}):
+            warnings.append(f"[no-timeout] task {tid!r} has no limits.timeout_seconds")
+        try:
+            prompt_text = bench_prompt(mpath, task)
+        except FactoryError as exc:
+            errors.append(f"[prompt-file] {exc}")
+            prompt_text = ""
+        if prompt_text:
+            tsha = task.get("target_sha")
+            if tsha and (tsha in prompt_text or tsha[:7] in prompt_text):
+                errors.append(f"[bench-leak] task {tid!r} prompt contains target_sha ({tsha[:7]})")
+            for pat in task.get("forbidden_patterns") or []:
+                if pat in prompt_text:
+                    errors.append(f"[bench-leak] task {tid!r} prompt contains forbidden pattern {pat!r}")
+        if root is not None:
+            rpath = bench_repo_path(task, root, {})
+            if not rpath.is_dir():
+                errors.append(f"[repo-missing] task {tid!r}: repo {rpath} does not exist")
+            elif _git_verify_commit(rpath, task["parent_sha"]) is None:
+                errors.append(f"[sha-missing] task {tid!r}: parent_sha {task['parent_sha']} not found in {rpath}")
+    failed = bool(errors) or (args.strict and bool(warnings))
+    if args.json:
+        sys.stdout.write(json.dumps({
+            "manifest": str(mpath), "sha256": digest, "project": data["project"],
+            "suite": data["suite"], "tasks": len(data["tasks"]),
+            "errors": errors, "warnings": warnings,
+        }) + "\n")
+        return FINDINGS if failed else OK
+    for w in warnings:
+        sys.stderr.write(f"{mpath}: warning: {w}\n")
+    for e in errors:
+        sys.stderr.write(f"{mpath}: error: {e}\n")
+    if failed:
+        sys.stdout.write(f"bench validate: {len(errors)} error(s), {len(warnings)} warning(s)\n")
+        return FINDINGS
+    sys.stdout.write(f"bench validate: ok ({data['project']}/{data['suite']}, {len(data['tasks'])} tasks, {digest[:12]})\n")
+    return OK
+
+
+def cmd_bench_prepare(args) -> int:
+    mpath = Path(args.manifest)
+    data, digest = load_bench_manifest(mpath)
+    task = bench_task(data, args.task)
+    overrides = unique_map(args.repo, "--repo", lambda v, _w: v)
+    root = Path(args.root) if args.root else None
+    repo = bench_repo_path(task, root, overrides)
+    resolved_sha = _git_verify_commit(repo, task["parent_sha"])
+    if not resolved_sha:
+        raise FactoryError(f"cannot resolve parent_sha {task['parent_sha']!r} in repo {repo}")
+    out = Path(args.out)
+    if out.exists():
+        if not out.is_dir() or any(out.iterdir()):
+            raise FactoryError(f"--out {out}: already exists and is not empty")
+    else:
+        out.mkdir(parents=True, exist_ok=True)
+    archive = _git_run(repo, "archive", "--format=tar", resolved_sha, binary=True)
+    if archive.returncode != 0:
+        raise FactoryError(f"git archive failed in {repo}: {archive.stderr.decode('utf-8', 'replace').strip()}")
+    _safe_extract_tar(archive.stdout, out)
+    for git_args in (
+        ("init", "-q"),
+        ("config", "user.name", "bench"),
+        ("config", "user.email", "bench@local"),
+        ("config", "commit.gpgsign", "false"),
+        ("add", "-A"),
+        ("commit", "-q", "--no-verify", "--allow-empty", "-m", BENCH_BASE_MSG),
+    ):
+        proc = _git_run(out, *git_args)
+        if proc.returncode != 0:
+            raise FactoryError(f"git {' '.join(git_args)} failed in {out}: {proc.stderr.strip()}")
+    base_commit = _git_run(out, "rev-parse", "HEAD").stdout.strip()
+    prompt_text = bench_prompt(mpath, task)
+    audit = _bench_audit_checkout(out, task=task, prompt_text=prompt_text)
+    payload = {
+        "project": data["project"], "suite": data["suite"], "task": task["id"],
+        "manifest_sha256": digest, "parent_sha": resolved_sha, "base_commit": base_commit,
+        "workdir": str(out), "clean": audit["clean"], "findings": audit["findings"],
+    }
+    if args.json:
+        sys.stdout.write(json.dumps(payload) + "\n")
+    else:
+        sys.stdout.write(f"prepared {task['id']} at {out} (parent {resolved_sha[:12]}, base {base_commit[:12]})\n")
+        for f in audit["findings"]:
+            sys.stderr.write(f"bench audit: finding: {f}\n")
+    return OK if audit["clean"] else FINDINGS
+
+
+def cmd_bench_audit(args) -> int:
+    workdir = Path(args.workdir)
+    task = None
+    prompt_text = None
+    if bool(args.manifest) != bool(args.task):
+        raise FactoryError("--manifest and --task must be given together")
+    if args.manifest:
+        mpath = Path(args.manifest)
+        data, _digest = load_bench_manifest(mpath)
+        task = bench_task(data, args.task)
+        prompt_text = bench_prompt(mpath, task)
+    res = _bench_audit_checkout(workdir, task=task, prompt_text=prompt_text)
+    if args.out_diff:
+        try:
+            Path(args.out_diff).write_text(res["diff"], encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {args.out_diff}: {exc.strerror}") from exc
+    out_obj = {k: v for k, v in res.items() if k != "diff"}
+    if args.json:
+        sys.stdout.write(json.dumps(out_obj) + "\n")
+    else:
+        status = "clean" if res["clean"] else f"{len(res['findings'])} finding(s)"
+        sys.stdout.write(f"bench audit: {status} ({len(res['changed_files'])} files, {res['diff_bytes']} diff bytes)\n")
+        for f in res["findings"]:
+            sys.stdout.write(f"  finding: {f}\n")
+    return OK if res["clean"] else FINDINGS
+
+
+def cmd_bench_probe(args) -> int:
+    mpath = Path(args.manifest)
+    data, _digest = load_bench_manifest(mpath)
+    task = bench_task(data, args.task)
+    workdir = Path(args.workdir)
+    if not workdir.is_dir():
+        raise FactoryError(f"--workdir {workdir}: not a directory")
+    probe_cmd = task["probe_cmd"]
+    timeout = args.timeout or (task.get("limits") or {}).get("probe_timeout_seconds") or DEFAULT_PROBE_TIMEOUT
+    start = time.monotonic()
+    timed_out = False
+    try:
+        proc = subprocess.run(
+            probe_cmd,
+            shell=isinstance(probe_cmd, str),
+            cwd=workdir,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        returncode = proc.returncode
+        stdout, stderr = proc.stdout, proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        returncode = -1
+        stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+    except OSError as exc:
+        raise FactoryError(f"cannot run probe_cmd for {task['id']}: {exc.strerror}") from exc
+    duration = round(time.monotonic() - start, 3)
+    passed = (returncode == 0) and not timed_out
+    result = {
+        "project": data["project"], "suite": data["suite"], "task": task["id"],
+        "passed": passed, "returncode": returncode, "timed_out": timed_out,
+        "duration_seconds": duration, "stdout": stdout, "stderr": stderr,
+    }
+    if args.out:
+        try:
+            Path(args.out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {args.out}: {exc.strerror}") from exc
+    if args.json:
+        sys.stdout.write(json.dumps(result) + "\n")
+    else:
+        verdict = "pass" if passed else ("timeout" if timed_out else f"fail (exit {returncode})")
+        sys.stdout.write(f"bench probe {task['id']}: {verdict} ({duration:.2f}s)\n")
+    return OK if passed else FINDINGS
+
+
+def cmd_bench_package(args) -> int:
+    mpath = Path(args.manifest)
+    data, manifest_sha = load_bench_manifest(mpath)
+    task = bench_task(data, args.task)
+    arm_dirs = unique_map(args.arm, "--arm", lambda v, _w: Path(v))
+    if len(arm_dirs) < 2:
+        raise FactoryError("bench package requires at least two --arm NAME=DIR arguments")
+    probe_files = unique_map(args.probe_file, "--probe-file", lambda v, _w: Path(v))
+    unknown_probes = [k for k in probe_files if k not in arm_dirs]
+    if unknown_probes:
+        raise FactoryError(f"--probe-file: {', '.join(unknown_probes)} not in --arm names ({', '.join(arm_dirs)})")
+    out = Path(args.out)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise FactoryError(f"--out {out}: already exists and is not empty")
+    arm_names = list(arm_dirs.keys())
+    rng = random.Random(args.seed) if args.seed is not None else random.SystemRandom()
+    rng.shuffle(arm_names)
+    labels = [f"arm_{chr(ord('a') + i)}" if i < 26 else f"arm_{i + 1}" for i in range(len(arm_names))]
+    mapping = dict(zip(labels, arm_names))
+    prompt_text = bench_prompt(mpath, task)
+    rubric = task.get("rubric") or []
+    packet_arms = []
+    for label, real_name in mapping.items():
+        wdir = arm_dirs[real_name]
+        if not wdir.is_dir():
+            raise FactoryError(f"--arm {real_name}: {wdir} is not a directory")
+        diff_text, changed_files = _bench_workdir_diff(wdir)
+        scrubbed_diff = _scrub_text(diff_text, real_name, wdir)
+        probe_data = None
+        if real_name in probe_files:
+            pfile = probe_files[real_name]
+            try:
+                raw_probe = json.loads(pfile.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise FactoryError(f"--probe-file {real_name}: cannot read JSON {pfile}: {exc}") from exc
+            probe_data = {
+                "passed": bool(raw_probe.get("passed")),
+                "returncode": raw_probe.get("returncode"),
+                "timed_out": bool(raw_probe.get("timed_out", False)),
+                "duration_seconds": raw_probe.get("duration_seconds"),
+                "stdout": _scrub_text(str(raw_probe.get("stdout", "")), real_name, wdir),
+                "stderr": _scrub_text(str(raw_probe.get("stderr", "")), real_name, wdir),
+            }
+        packet_arms.append({
+            "label": label,
+            "changed_files": changed_files,
+            "diff_bytes": len(scrubbed_diff.encode("utf-8")),
+            "diff": scrubbed_diff,
+            "probe": probe_data,
+        })
+    packet = {
+        "version": 1,
+        "project": data["project"],
+        "suite": data["suite"],
+        "task_id": task["id"],
+        "role": task["role"],
+        "prompt": prompt_text,
+        "rubric": rubric,
+        "arms": packet_arms,
+    }
+    packet_json_bytes = (json.dumps(packet, indent=2) + "\n").encode("utf-8")
+    package_sha = hashlib.sha256(packet_json_bytes).hexdigest()
+    # Render blinded markdown packet for cross-lab judge
+    md_lines = [
+        f"# Blinded Benchmark Evaluation: {task['id']}",
+        "",
+        f"- **Project:** `{data['project']}`",
+        f"- **Suite:** `{data['suite']}`",
+        f"- **Role:** `{task['role']}`",
+        f"- **Package SHA-256:** `{package_sha[:12]}`",
+        "",
+        "## Task Prompt",
+        "",
+        prompt_text,
+        "",
+    ]
+    if rubric:
+        md_lines += ["## Rubric", ""]
+        for item in rubric:
+            w = item.get("weight", 1)
+            md_lines.append(f"- **`{item['id']}`** (weight {w}): {item['description']}")
+        md_lines.append("")
+    for arm in packet_arms:
+        md_lines += [f"## {arm['label']}", ""]
+        md_lines.append(f"- **Changed files ({len(arm['changed_files'])}):** "
+                        + (", ".join(f"`{f}`" for f in arm["changed_files"]) or "none"))
+        if arm["probe"] is not None:
+            p = arm["probe"]
+            st = "PASS" if p["passed"] else ("TIMEOUT" if p["timed_out"] else f"FAIL (exit {p['returncode']})")
+            md_lines.append(f"- **Probe:** {st} ({p['duration_seconds']}s)")
+        md_lines += ["", "### Diff", "", "```diff", arm["diff"].rstrip("\n"), "```", ""]
+        if arm["probe"] is not None and (arm["probe"]["stdout"] or arm["probe"]["stderr"]):
+            md_lines += ["### Probe Output", "", "```text"]
+            if arm["probe"]["stdout"]:
+                md_lines.append(arm["probe"]["stdout"].rstrip("\n"))
+            if arm["probe"]["stderr"]:
+                md_lines.append("--- stderr ---")
+                md_lines.append(arm["probe"]["stderr"].rstrip("\n"))
+            md_lines += ["```", ""]
+    arm_choices = " | ".join(f'"{l}"' for l in labels) + ' | "tie"'
+    md_lines += [
+        "## Required Verdict JSON",
+        "",
+        "Reply with a JSON object matching:",
+        "```json",
+        "{",
+        f'  "winner": {arm_choices},',
+        '  "judge_model": "<your-model-id>",',
+        '  "scores": { ' + ", ".join(f'"{l}": {{}}' for l in labels) + " },",
+        '  "rationale": "<concise justification>"',
+        "}",
+        "```",
+        "",
+    ]
+    out.mkdir(parents=True, exist_ok=True)
+    packet_json_path = out / "judge-packet.json"
+    packet_md_path = out / "judge-packet.md"
+    key_path = out / "blinding-key.json"
+    packet_json_path.write_bytes(packet_json_bytes)
+    packet_md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    key_obj = {
+        "version": 1,
+        "project": data["project"],
+        "suite": data["suite"],
+        "task_id": task["id"],
+        "manifest_sha256": manifest_sha,
+        "package_sha256": package_sha,
+        "seed": args.seed,
+        "mapping": mapping,
+    }
+    key_path.write_text(json.dumps(key_obj, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    summary = {
+        "package_dir": str(out), "package_sha256": package_sha, "manifest_sha256": manifest_sha,
+        "arms": len(labels), "packet_md": str(packet_md_path), "packet_json": str(packet_json_path),
+        "blinding_key": str(key_path),
+    }
+    if args.json:
+        sys.stdout.write(json.dumps(summary) + "\n")
+    else:
+        sys.stdout.write(f"packaged {task['id']} ({len(labels)} blinded arms) -> {out} ({package_sha[:12]})\n")
+    return OK
+
+
+def cmd_bench_score(args) -> int:
+    pkg = Path(args.package)
+    key_path = pkg / "blinding-key.json"
+    pkt_path = pkg / "judge-packet.json"
+    if not key_path.is_file() or not pkt_path.is_file():
+        raise FactoryError(f"--package {pkg}: missing blinding-key.json or judge-packet.json")
+    try:
+        key = json.loads(key_path.read_text(encoding="utf-8"))
+        pkt_bytes = pkt_path.read_bytes()
+        pkt = json.loads(pkt_bytes.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FactoryError(f"--package {pkg}: cannot read package files: {exc}") from exc
+    actual_sha = hashlib.sha256(pkt_bytes).hexdigest()
+    if actual_sha != key.get("package_sha256"):
+        raise FactoryError(f"--package {pkg}: judge-packet.json sha256 mismatch (expected {key.get('package_sha256')}, got {actual_sha})")
+    verdict_data = read_yaml(Path(args.verdict))
+    if not isinstance(verdict_data, dict):
+        raise FactoryError(f"--verdict {args.verdict}: expected a JSON or YAML object")
+    mapping: dict[str, str] = key.get("mapping") or {}
+    winner_blinded = verdict_data.get("winner")
+    if winner_blinded != "tie" and winner_blinded not in mapping:
+        allowed = ", ".join([*mapping.keys(), "tie"])
+        raise FactoryError(f"--verdict {args.verdict}: winner {winner_blinded!r} must be one of {allowed}")
+    winner_real = "tie" if winner_blinded == "tie" else mapping[winner_blinded]
+    raw_scores = verdict_data.get("scores")
+    unblinded_scores: dict[str, dict[str, float]] = {}
+    weighted_totals: dict[str, float] = {}
+    rubric_weights = {item["id"]: float(item.get("weight", 1.0)) for item in pkt.get("rubric") or []}
+    if isinstance(raw_scores, dict):
+        for label, crit_map in raw_scores.items():
+            if label not in mapping:
+                raise FactoryError(f"--verdict {args.verdict}: unknown arm {label!r} in scores")
+            real = mapping[label]
+            if not isinstance(crit_map, dict):
+                raise FactoryError(f"--verdict {args.verdict}: scores[{label!r}] must be a mapping")
+            cleaned: dict[str, float] = {}
+            total = 0.0
+            for cid, val in crit_map.items():
+                if not isinstance(val, (int, float)) or isinstance(val, bool):
+                    raise FactoryError(f"--verdict {args.verdict}: score for {label}.{cid} must be a number")
+                cleaned[cid] = float(val)
+                total += float(val) * rubric_weights.get(cid, 1.0)
+            unblinded_scores[real] = cleaned
+            weighted_totals[real] = round(total, 4)
+    judge_model = verdict_data.get("judge_model")
+    warnings: list[str] = []
+    if isinstance(judge_model, str) and judge_model:
+        jlab = _model_lab(judge_model)
+        if jlab != "other":
+            for real in mapping.values():
+                if _model_lab(real) == jlab:
+                    warnings.append(f"cross-lab warning: judge_model {judge_model!r} shares lab {jlab!r} with arm {real!r}")
+    result = {
+        "project": key["project"], "suite": key["suite"], "task_id": key["task_id"],
+        "package_sha256": actual_sha, "manifest_sha256": key.get("manifest_sha256"),
+        "winner": winner_real, "winner_blinded": winner_blinded,
+        "judge_model": judge_model, "scores": unblinded_scores,
+        "weighted_totals": weighted_totals, "rationale": verdict_data.get("rationale"),
+        "warnings": warnings,
+    }
+    if args.out:
+        try:
+            Path(args.out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise FactoryError(f"cannot write {args.out}: {exc.strerror}") from exc
+    warn(warnings)
+    if args.json:
+        sys.stdout.write(json.dumps(result) + "\n")
+    else:
+        sys.stdout.write(f"bench score {key['task_id']}: winner={winner_real} (blinded {winner_blinded})\n")
+        for real, tot in sorted(weighted_totals.items()):
+            sys.stdout.write(f"  {real}: {tot}\n")
+    return OK
+
+
+def cmd_bench_record(args) -> int:
+    if args.manifest and args.manifest_sha256:
+        raise FactoryError("pass --manifest or --manifest-sha256, not both")
+    manifest_sha = args.manifest_sha256
+    if args.manifest:
+        _mdata, manifest_sha = load_bench_manifest(Path(args.manifest))
+    if manifest_sha and not SHA256_RE.fullmatch(manifest_sha):
+        raise FactoryError(f"--manifest-sha256: expected 64 lowercase hex chars, got {manifest_sha!r}")
+    if args.package_sha256 and not SHA256_RE.fullmatch(args.package_sha256):
+        raise FactoryError(f"--package-sha256: expected 64 lowercase hex chars, got {args.package_sha256!r}")
+    tasks_total = args.tasks if args.tasks is not None else (args.wins + args.losses + args.ties)
+    if tasks_total < 1:
+        raise FactoryError("wins + losses + ties must be at least 1 (or pass --tasks N)")
+    ev: dict = {
+        "kind": "bench",
+        "project": args.project,
+        "suite": args.suite,
+        "candidate": args.candidate,
+        "incumbent": args.incumbent,
+        "role": args.role,
+        "verdict": args.verdict,
+        "wins": args.wins,
+        "losses": args.losses,
+        "ties": args.ties,
+        "tasks": tasks_total,
+    }
+    if args.probe_pass_candidate is not None:
+        ev["probe_pass_candidate"] = args.probe_pass_candidate
+    if args.probe_pass_incumbent is not None:
+        ev["probe_pass_incumbent"] = args.probe_pass_incumbent
+    if args.judge_model:
+        ev["judge_model"] = args.judge_model
+    if manifest_sha:
+        ev["manifest_sha256"] = manifest_sha
+    if args.package_sha256:
+        ev["package_sha256"] = args.package_sha256
+    version = plugin_version()
+    if version:
+        ev["factory_version"] = version
+    if args.note:
+        ev["note"] = args.note
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    with ramp:
+        events = ramp.events()
+        check_event({"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **ev})
+        written = ramp.append(ev)
+    if args.json:
+        sys.stdout.write(json.dumps(written) + "\n")
+    else:
+        sys.stdout.write(
+            f"recorded bench seq {written['seq']}: {args.candidate} vs {args.incumbent} "
+            f"({args.role}): {args.verdict} ({args.wins}-{args.losses}-{args.ties})\n"
+        )
+    return OK
+
+
+def bench_events(events: list[dict], project: str | None = None, candidate: str | None = None,
+                 role: str | None = None) -> list[dict]:
+    out = []
+    for e in events:
+        if e.get("kind") != "bench":
+            continue
+        if project and e.get("project") != project:
+            continue
+        if candidate and e.get("candidate") != candidate:
+            continue
+        if role and e.get("role") != role:
+            continue
+        out.append(e)
+    return out
+
+
+def latest_bench(events: list[dict], candidate: str, role: str, project: str | None = None) -> dict | None:
+    hits = bench_events(events, project=project, candidate=candidate, role=role)
+    return hits[-1] if hits else None
+
+
+def cmd_bench_status(args) -> int:
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    if not ramp.log_path.exists():
+        if args.json:
+            sys.stdout.write(json.dumps({"records": [], "latest": []}) + "\n")
+        else:
+            sys.stdout.write("no bench records\n")
+        return OK
+    events = ramp.events()
+    warn(ramp.read_warnings)
+    recs = bench_events(events, project=args.project, candidate=args.candidate, role=args.role)
+    latest_map: dict[tuple[str, str, str], dict] = {}
+    for r in recs:
+        latest_map[(r["project"], r["candidate"], r["role"])] = r
+    latest = [latest_map[k] for k in sorted(latest_map)]
+    if args.json:
+        sys.stdout.write(json.dumps({"records": recs, "latest": latest}) + "\n")
+        return OK
+    if not latest:
+        sys.stdout.write("no matching bench records\n")
+        return OK
+    lines = ["seq  project  suite  candidate  incumbent  role  verdict  W-L-T"]
+    for r in latest:
+        lines.append(
+            f"{r['seq']}  {r['project']}  {r['suite']}  {r['candidate']}  {r['incumbent']}  "
+            f"{r['role']}  {r['verdict']}  {r['wins']}-{r['losses']}-{r['ties']}"
+        )
+    sys.stdout.write("\n".join(lines) + "\n")
+    return OK
+
+
+def cmd_bench(args) -> int:
+    sub = args.bench_cmd
+    if sub == "validate":
+        return cmd_bench_validate(args)
+    if sub == "prepare":
+        return cmd_bench_prepare(args)
+    if sub == "audit":
+        return cmd_bench_audit(args)
+    if sub == "probe":
+        return cmd_bench_probe(args)
+    if sub == "package":
+        return cmd_bench_package(args)
+    if sub == "score":
+        return cmd_bench_score(args)
+    if sub == "record":
+        return cmd_bench_record(args)
+    if sub == "status":
+        return cmd_bench_status(args)
+    return USAGE  # pragma: no cover
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -5422,8 +6492,11 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--policy", help="a ramp policy file (schema/ramp-policy.v1.schema.json); without one only counters are shown")
     sc.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
     ssub = sc.add_subparsers(dest="sc_cmd", required=True, parser_class=Parser)
-    si = ssub.add_parser("init", help="start the log at a step")
+    si = ssub.add_parser("init", help="start the log (or a candidate model/role ramp) at a step")
     si.add_argument("--step", type=int_arg, default=None, help="default: the policy's start_step, else min_step, else 0")
+    si.add_argument("--model", metavar="MODEL", help="candidate model (with --role) to initialise a per-model ramp")
+    si.add_argument("--role", metavar="ROLE", help="role id (with --model) to initialise a per-model ramp")
+    si.add_argument("--require-bench", action="store_true", help="require a passing `bench` verdict for (model, role) before init")
     sr = ssub.add_parser("record", help="append one finished task, or one finished run (--stages or --stage-lines)")
     sr.add_argument("--task", required=True, help="task id, or the run's own id for a run record")
     sr.add_argument("--config", help="factory.yml the record is stamped from (default: discovered from the working directory)")
@@ -5456,7 +6529,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("promote", "demote"):
         sp = ssub.add_parser(name, help=f"{name} one step when the policy says the record allows it")
         sp.add_argument("--approved-by", metavar="NAME", help="who approved; required when the policy sets needs_human")
+        sp.add_argument("--model", metavar="MODEL", help="candidate model (with --role) for a per-model ramp")
+        sp.add_argument("--role", metavar="ROLE", help="role id (with --model) for a per-model ramp")
     st = ssub.add_parser("status", help="show the step, streaks and eligibility")
+    st.add_argument("--model", metavar="MODEL", help="candidate model (with --role) for a per-model ramp")
+    st.add_argument("--role", metavar="ROLE", help="role id (with --model) for a per-model ramp")
+    st.add_argument("--all", action="store_true", help="show the global ramp and every initialised candidate ramp")
     st.add_argument("--json", action="store_true")
     ga = sub.add_parser("garden", help="print findings from run records, keyed to factory.yml ids; propose, mark and "
                         "verify an edit to factory.yml against them. Only propose and mark write, and only to the ramp log")
@@ -5465,7 +6543,13 @@ def build_parser() -> argparse.ArgumentParser:
     ga.add_argument("--config", help="factory.yml the rows are keyed to (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     ga.add_argument("--json", action="store_true")
     ga.add_argument("--html", metavar="PATH", help="write a self-contained HTML Run Matrix & Replay report to PATH (or - for stdout)")
+    ga.add_argument("--model", metavar="MODEL", help="filter run records to runs where MODEL participated")
+    ga.add_argument("--role", metavar="ROLE", help="with --model, restrict match to runs where MODEL filled ROLE")
     gsub = ga.add_subparsers(dest="garden_cmd", parser_class=Parser)
+    gmod = gsub.add_parser("models", help="slice and compare live-run metrics by model (optionally scoped to a role)")
+    gmod.add_argument("--role", dest="models_role", metavar="ROLE", help="compare models that filled this role")
+    gmod.add_argument("--model", dest="models_list", action="append", metavar="MODEL",
+                      help="model to compare; repeatable (pass two for incumbent vs candidate delta)")
     gp = gsub.add_parser("propose", help="register an edit to factory.yml and the metric it should move; changes no file but the log")
     gp.add_argument("--stage", required=True, help="the stage the edit changes")
     gp.add_argument("--finding", required=True, metavar="KEY:KIND", help="the garden row that prompted it, e.g. stage/verify:fail_rate")
@@ -5540,6 +6624,81 @@ def build_parser() -> argparse.ArgumentParser:
     dv.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml)")
     dv.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="a fact the caller decided; repeatable, the last one wins")
     dv.add_argument("--json", action="store_true")
+
+    bn = sub.add_parser("bench", help="manifest-driven historical replay bake-offs for pre-integration model evaluation")
+    bsub = bn.add_subparsers(dest="bench_cmd", required=True, parser_class=Parser)
+
+    bv = bsub.add_parser("validate", help="validate a bench task manifest against the schema and semantic rules")
+    bv.add_argument("manifest", metavar="MANIFEST", help="bench manifest YAML/JSON file")
+    bv.add_argument("--root", metavar="DIR", help="workspace root; checks that task repos and parent_sha commits exist")
+    bv.add_argument("--strict", action="store_true", help="treat warnings as findings")
+    bv.add_argument("--json", action="store_true")
+
+    bp = bsub.add_parser("prepare", help="materialize a clean isolated checkout at parent_sha via git archive")
+    bp.add_argument("manifest", metavar="MANIFEST")
+    bp.add_argument("--task", required=True, metavar="ID", help="task id from the manifest")
+    bp.add_argument("--out", required=True, metavar="DIR", help="empty or new directory for the isolated checkout")
+    bp.add_argument("--root", metavar="DIR", help="workspace root for resolving relative repo paths")
+    bp.add_argument("--repo", action="append", metavar="ID=PATH", help="override a repo path; repeatable")
+    bp.add_argument("--json", action="store_true")
+
+    ba = bsub.add_parser("audit", help="audit an isolated checkout for git isolation, contamination, limits and scope")
+    ba.add_argument("workdir", metavar="DIR", help="isolated checkout directory to audit")
+    ba.add_argument("--manifest", metavar="MANIFEST", help="bench manifest (with --task) to check limits, scope and leaks")
+    ba.add_argument("--task", metavar="ID", help="task id in --manifest")
+    ba.add_argument("--out-diff", metavar="FILE", help="write the unified diff against bench-base to FILE")
+    ba.add_argument("--json", action="store_true")
+
+    bpr = bsub.add_parser("probe", help="run a task's deterministic probe_cmd inside an isolated checkout")
+    bpr.add_argument("manifest", metavar="MANIFEST")
+    bpr.add_argument("--task", required=True, metavar="ID")
+    bpr.add_argument("--workdir", required=True, metavar="DIR")
+    bpr.add_argument("--timeout", type=positive_int_arg, help="override probe timeout in seconds")
+    bpr.add_argument("--out", metavar="FILE", help="write structured probe result JSON to FILE")
+    bpr.add_argument("--json", action="store_true")
+
+    bpk = bsub.add_parser("package", help="create a blinded cross-lab judge packet from two or more arm checkouts")
+    bpk.add_argument("manifest", metavar="MANIFEST")
+    bpk.add_argument("--task", required=True, metavar="ID")
+    bpk.add_argument("--arm", action="append", required=True, metavar="NAME=DIR", help="named arm checkout; pass at least two")
+    bpk.add_argument("--out", required=True, metavar="DIR", help="output directory for judge-packet.{md,json} and blinding-key.json")
+    bpk.add_argument("--probe-file", action="append", metavar="NAME=PATH", help="probe JSON output for an arm; repeatable")
+    bpk.add_argument("--seed", type=int, help="optional RNG seed for deterministic blinding permutation")
+    bpk.add_argument("--json", action="store_true")
+
+    bsc = bsub.add_parser("score", help="unblind a judge verdict JSON against a package's blinding-key.json")
+    bsc.add_argument("--package", required=True, metavar="DIR", help="package directory created by `factory bench package`")
+    bsc.add_argument("--verdict", required=True, metavar="FILE", help="judge verdict JSON/YAML file")
+    bsc.add_argument("--out", metavar="FILE", help="write unblinded score JSON to FILE")
+    bsc.add_argument("--json", action="store_true")
+
+    brec = bsub.add_parser("record", help="record a benchmark verdict into the append-only state log")
+    brec.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    brec.add_argument("--project", required=True)
+    brec.add_argument("--suite", required=True)
+    brec.add_argument("--candidate", required=True, metavar="MODEL")
+    brec.add_argument("--incumbent", required=True, metavar="MODEL")
+    brec.add_argument("--role", required=True)
+    brec.add_argument("--verdict", required=True, choices=BENCH_VERDICTS)
+    brec.add_argument("--wins", required=True, type=int_arg)
+    brec.add_argument("--losses", required=True, type=int_arg)
+    brec.add_argument("--ties", required=True, type=int_arg)
+    brec.add_argument("--tasks", type=positive_int_arg, help="total tasks (default: wins + losses + ties)")
+    brec.add_argument("--probe-pass-candidate", type=int_arg)
+    brec.add_argument("--probe-pass-incumbent", type=int_arg)
+    brec.add_argument("--judge-model", metavar="MODEL")
+    brec.add_argument("--manifest", metavar="FILE", help="manifest file to hash into manifest_sha256")
+    brec.add_argument("--manifest-sha256", metavar="HEX")
+    brec.add_argument("--package-sha256", metavar="HEX")
+    brec.add_argument("--note")
+    brec.add_argument("--json", action="store_true")
+
+    bst = bsub.add_parser("status", help="show recorded benchmark verdicts from the state log")
+    bst.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    bst.add_argument("--project")
+    bst.add_argument("--candidate", metavar="MODEL")
+    bst.add_argument("--role")
+    bst.add_argument("--json", action="store_true")
     return p
 
 
@@ -5572,6 +6731,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_guard(args)
         if args.cmd == "derive":
             return cmd_derive(args)
+        if args.cmd == "bench":
+            return cmd_bench(args)
     except FactoryError as exc:
         sys.stderr.write(f"factory: {exc}\n")
         return exc.code
