@@ -20,9 +20,11 @@ the spec, and the pieces the work is split into.
   the given paths or globs.
 - `factory plan` reads the file and, for each stage marked `constraints: true`, prints the matching
   constraints in the plan text, at most `limits.constraints.per_brief` of them, and attaches them to
-  the stage's `--board-file` entries when it has any.
+  the stage's `--board-file` entries when it has any. When the cap cuts a list, the plan text names
+  each id left out on a `constraints-more` line.
 - A marked stage with `plan_task: false`, such as `spec` in the default file, has no board entry.
-  It gets the plan line, and `factory constraints list ID ...` prints the text for the brief.
+  It gets the same plan lines, the `constraints-more` line included, and `factory constraints list
+  ID ...` prints the text for the brief.
 - With no constraints file, `plan` prints what 0.4.12 prints and writes the same board file.
 - `factory constraints check` reports a glob that matches no file, a glob so broad it matches every
   brief, and a constraint older than `limits.constraints.max_age_days`.
@@ -162,23 +164,31 @@ list:
 3. The candidates are ordered by longest literal prefix, then newest, and cut at
    `limits.constraints.per_brief`.
 
-The plan text gains one line per list that is not empty, and a line that identifies the file:
+The plan text gains one `constraints` line per list that is not empty, and a line that identifies
+the file. A list the cap cut gets a second line, `constraints-more`, under the same stage or task
+key, with the id of every candidate left out, in the same order. A count of them would not do:
+the plan text is the only place a stage without a board entry can show which ones they are. With
+`per_brief: 2` and four active constraints, three of which overlap the `beta` paths:
 
 ```
-constraints: spec beta-report-dates, shared-ids, alpha-cache-keys
-constraints: implement-beta beta-report-dates, shared-ids (+2 more)
+constraints: spec beta-report-dates, shared-ids
+constraints-more: spec alpha-cache-keys, beta-tz-names
+constraints: implement-alpha shared-ids, alpha-cache-keys
+constraints: implement-beta beta-report-dates, shared-ids
+constraints-more: implement-beta beta-tz-names
 constraints-file: constraints.jsonl 3f9c2a71d0be
 ```
 
 `build_plan` makes no board entry for a stage with `plan_task: false`, and prints its `uses` in the
-plan text all the same. Constraints follow that: the default file's `spec` stage gets the plan line
-and nothing in the board file, and `factory constraints list ID ...` prints the text and paths of
-the ids on that line. A stage with a plan task also gets, on each of its board entries,
-`"constraints": [{"id", "text", "paths"}]` and, when the cap cut any,
-`"constraints_more": ["id", ...]`.
+plan text all the same. Constraints follow that: the default file's `spec` stage gets its
+`constraints` and `constraints-more` lines and nothing in the board file, and `factory constraints
+list ID ...` prints the text and paths of the ids on either line. A stage with a plan task also
+gets, on each of its board entries, `"constraints": [{"id", "text", "paths"}]` and, when the cap
+cut any, `"constraints_more": ["id", ...]`, the same ids as its `constraints-more` line.
 
 `SKILL.md` gets the recipe: include each constraint's text and paths in the brief for that stage or
-task, taken from the board entry or from `constraints list`, and name the ids that the cap left out.
+task, taken from the board entry or from `constraints list`, and name the ids that the cap left
+out, taken from the `constraints-more` line or from `constraints_more`.
 
 The core has no splitter stage: the orchestrator splits work under the slices rule and gives each
 slice its owned paths. Two recipe lines cover it. The spec stage is marked, so whoever draws the
@@ -209,9 +219,12 @@ slice boundaries sees the constraints first. After the split, `factory constrain
 ## Numbers
 
 - The default file has no `platforms` block. With no `--touch`, every active constraint is a
-  candidate for `spec` (a plan line only, since it has `plan_task: false`) and for the `implement`
-  task, so the cap is the only limit: 12 active constraints give 10 in the brief and 2 listed by
-  id. A new project has 0, and its plan output is unchanged.
+  candidate for `spec` (plan lines only, since it has `plan_task: false`) and for the `implement`
+  task, so the cap is the only limit: 12 active constraints give 10 in the brief and 2 ids on a
+  `constraints-more` line, for `spec` and for `implement` alike, and the same 2 in
+  `constraints_more` on the `implement` board entry. The `constraints-more` line has no cap of its
+  own: it holds one id for each candidate past the tenth. A new project has 0 constraints, and its
+  plan output is unchanged.
 - The cap bounds a brief at 10 × 300 = 3,000 characters of constraint text.
 - A run-sourced constraint needs one completed run record. That bar is one run, on purpose low:
   what limits the list is the person who writes the line and the cap, not the evidence rule.
@@ -242,8 +255,10 @@ slice boundaries sees the constraints first. After the split, `factory constrain
   overlaps by rule though no file matches both.
 - `plan`: no file gives byte-identical output and board file on every existing fixture; `--touch`
   narrows; a per-platform task keeps only its platform's constraints on a two-platform fixture
-  (`alpha`, `beta`); the cap and `constraints_more`; an unmarked stage gets none; a marked stage
-  with `plan_task: false` gets a plan line and no board entry.
+  (`alpha`, `beta`); at the cap there is no `constraints-more` line, and one past it the id cut is
+  on that line and in `constraints_more`; an unmarked stage gets none; a marked stage with
+  `plan_task: false` gets a `constraints` line, a `constraints-more` line with the ids the cap cut,
+  and no board entry.
 - `check`: each of the three findings, and a clean file.
 - `validate`: the default file passes `--strict` with the new keys.
 

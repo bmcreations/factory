@@ -19,6 +19,8 @@ of the runs that merged, how many were backed out for a defect.
   target exits 1 and nothing is written.
 - `scorecard postmerge --void EVENT_SEQ` cancels a mistaken event by appending another; no event is
   ever rewritten.
+- A run's merge time comes from its events and not from the order they were reported in: a
+  `merged` event reported after a backout, with an earlier `--at`, sets it.
 - Once the log holds a `postmerge` event, `scorecard status` prints the counts: merged, backed out
   for a defect, backed out deliberately.
 - `garden` gains a `run` `backout_rate` row, read under a new `postmerge` block of the garden
@@ -111,8 +113,24 @@ A run's postmerge state is derived from its events that no `void` cancels:
 | backed out, defect | at least one backout with `cause: defect` |
 | backed out, deliberate | backouts, none of them `defect` |
 
-A backout with no `merged` event before it counts the run as merged, at the backout's `at`. A run
-rolled back and then reverted is one backed-out run.
+A run's merge time is derived from the same events, and not from the order they were reported in.
+An event's time is its `at`, or its `ts` when it has none.
+
+- With a `merged` event, the merge time is that event's time.
+- With backouts and no `merged` event, the run counts as merged at the time of its earliest
+  backout.
+
+So a `merged` event reported after a backout, with an `--at` before it, replaces the time the
+backout implied, and the run has the same state, merge time and `garden` row whichever of the two
+was reported first. Voiding the `merged` event returns the run to the time of its earliest backout.
+
+A backout cannot be dated before its merge. `postmerge` refuses, with exit 1 and nothing written, a
+`merged` event whose time is after the run's earliest backout, and a backout whose time is before
+the run's `merged` event. A `merged` reported after a backout without `--at` takes its `ts`, which
+is after the backout, so it is refused with a line that says to pass `--at`. A `merged` event
+that carries the wrong time is voided and reported again with `--at`.
+
+A run rolled back and then reverted is one backed-out run.
 
 ## Commands
 
@@ -142,8 +160,9 @@ postmerge: 14 merged of 19 completed runs; backed out 2 (defect 1, deliberate 1)
 
 The row is `run` `backout_rate`. Over the project's run records, with amendments applied:
 
-1. Take the runs whose state is merged or backed out and whose merge is at least
-   `postmerge.min_age_days` old at the time of the call. These are the settled runs.
+1. Take the runs whose state is merged or backed out and whose merge time, as "The event" defines
+   it, is at least `postmerge.min_age_days` old at the time of the call. These are the settled
+   runs.
 2. The row reads the most recent `findings.window` settled runs. `n` is their count and `k` is how
    many of them are backed out for a defect.
 3. Under `postmerge.min_merged` settled runs the row reads `not enough data`. Otherwise it is a
@@ -186,7 +205,7 @@ postmerge:
 | Exit | `scorecard postmerge` | `scorecard record --merged` | `garden` |
 |---|---|---|---|
 | 0 | appended | both events appended | as today, plus the row |
-| 1 | refused: the target is not a completed run record; `--void` names an event that is not a `postmerge` event of that target, or one already voided; a second `merged` for a run | as today | as today; the new row can be a finding |
+| 1 | refused: the target is not a completed run record; `--void` names an event that is not a `postmerge` event of that target, or one already voided; a second `merged` for a run; a `merged` dated after the run's earliest backout; a backout dated before the run's `merged` event | as today | as today; the new row can be a finding |
 | 2 | usage; a backout without `--cause` or `--reason`; `merged` with either; `--at` that does not parse or is in the future; `--task` that names no run record | `--merged` with another status or on a task record | a policy with no `postmerge` block |
 | 3 | as today | as today | as today |
 
@@ -232,6 +251,10 @@ Under the example policy (`min_merged: 8`, `min_age_days: 7`, `backout_rate: 0.1
   record.
 - State: a backout with no `merged` event counts as merged; rolled back then reverted is one run;
   defect plus deliberate is a defect.
+- Merge time: a `merged --at` dated before a backout gives the same merge time, the same settled
+  runs and the same row whether it is reported before the backout or after it; a `merged` reported
+  after a backout without `--at`, and a backout dated before the `merged` event, are each refused;
+  voiding the `merged` event returns the run to the time of its earliest backout.
 - `garden`: the row at 7, 8, 10, 11 and 30 settled runs against the numbers above; a young backout
   is in `pending` and not in the rate; a deliberate backout is in `n` and not in `k`; a policy with
   no block exits 2; `models` prints `-` under the minimum. The age tests fix the time of the call.

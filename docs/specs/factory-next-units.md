@@ -12,8 +12,8 @@ of that work stays passed.
 
 - `factory next record --units FILE` appends one `units` event that declares units as
   `{id, stage, needs, scope}`. A file with a duplicate id, an id equal to a stage id, a stage that
-  is not in the plan, a need that names no unit, a need on a later stage, or a cycle exits 2 and
-  writes nothing.
+  is not in the plan, a need that names no unit, a need on a later stage, a cycle, or a unit that
+  needs no unit of the stage its failure goes back to exits 2 and writes nothing.
 - `factory next record --stage S --unit U --result started|passed|failed` moves one unit. With
   `--unit`, a failed result requires `--verdict`, `--reason` and `--evidence`, and takes
   `--scope PATH ...`.
@@ -115,6 +115,24 @@ Two rules keep the stage order when a declaration says nothing else. A declared 
 unit of an earlier stage needs every unit of the nearest earlier stage in the plan. An undeclared
 stage's unit needs the same.
 
+A third rule keeps a failure routable. Take a unit of stage `S` whose target stage `T` is another
+stage (`S`'s `on_fail` stage when it is in the plan, the rule under "A failed unit"). At least one
+unit of `T` has to be among its needs, directly or through other units, once the two rules above
+have filled the needs in. A `verify` unit declared with `needs: ["spec"]`, where `verify` has
+`on_fail: implement`, names a unit of an earlier stage, so it gets no edge to `implement` from the
+first rule and has no `implement` unit behind it. Its failure would have no unit to go back to and
+would count no strike, so the file is refused.
+
+Every check runs on the graph as it would stand after the event: the units declared so far, the
+file's units, and the one unit of each stage still undeclared. A file that declares `implement`'s
+units after an earlier file named the unit `implement` as a need is therefore refused, for a need
+that names no unit.
+
+A `fact` event can move `T` by changing the plan. `record --fact` is refused, with exit 1 and
+nothing written, when the new plan would leave a declared unit without a unit of its target stage
+among its needs. A fact is refused today only when it would move the target of a stage that has
+already failed; this is a second case of the same refusal.
+
 `record --units FILE` is accepted while the run is open, once per stage, and before any unit of a
 stage it names has a result. `record --units --from-plan FILE` reads a `plan --board-file` file
 instead and declares one unit per entry of every stage that has more than one entry, with the
@@ -134,8 +152,17 @@ Gates stay on stages:
   unit that needs a unit of that stage. A stage with an `after` gate is therefore a barrier: no
   unit behind it starts while one of the stage's units is still open.
 - An `on-finding` gate can be raised while any unit of its stage runs.
-- `record --gate G=rejected` sends back every unit of the gate's stage, as today. With `--unit U`
-  it sends back as a failure of `U` would. Neither changes `fails`.
+- `record --gate G=rejected` on a `before` gate stops the run, as today, and sends nothing back:
+  no unit of the gate's stage has started, so there is no work to return. From then on `next` and
+  every `next --unit U` print `stop gate=<id> stage=<id> reason=gate-rejected`. A unit that has
+  used up its strikes is the one exception: its own `stop` line comes first, for `--unit U` and at
+  run level, in the order below. Every later `record` is refused, the result of a unit that is
+  still running included. `--unit` with a `before` gate is refused with exit 1 and nothing written.
+- `record --gate G=rejected` on an `after` or `on-finding` gate sends the work back the way a
+  failed result of every unit of the gate's stage would with no `--scope`: to the units of the
+  stage's `on_fail` target that they need, and every unit behind those. That is what a rejection
+  does to the stages from the target to the gate's stage today. With `--unit U` it sends back as
+  a failure of `U` would. Neither changes `fails`.
 
 `factory next --unit U` prints the first action that applies, in the order of the existing six,
 with one new action, `hold`, for a unit whose needs have not passed:
@@ -151,8 +178,11 @@ next: loop from=<unit> to=<unit> attempt=<n> of=<m> verdict=<word> evidence=<ref
 next: done unit=<id>
 ```
 
-`factory next` without `--unit`, on a run with a `units` event, prints `stop ... gate-rejected`
-when that applies, `done` when every unit has passed and every gate is clear, and otherwise:
+`factory next` without `--unit`, on a run with a `units` event, prints a `stop` line when a
+`before` gate was rejected. It is the `stop` line of a unit that has used up its strikes when
+there is one, the first in declaration order, and `stop ... gate-rejected` otherwise: the order
+`next` has today. With no rejected `before` gate it prints `done` when every unit has passed and
+every gate is clear, and otherwise:
 
 ```text
 next: units ready=<unit,...> running=<unit,...> held=<n> gates=<gate,...> stopped=<unit,...>
@@ -192,6 +222,7 @@ Routing, for a failed unit `U` of stage `S` whose target stage is `T` (the exist
 
 1. When `T` is `S`, the target unit is `U`.
 2. Otherwise the candidates are the units of `T` that `U` needs, directly or through other units.
+   The third rule under "Units" leaves at least one.
 3. With `--scope`, the target units are the candidates whose `scope` matches at least one of the
    paths (`routed=scope`). With no `--scope`, or when no candidate matches, every candidate is a
    target (`routed=all`).
@@ -238,7 +269,7 @@ target's units. `--stages`, `--skipped`, `--gate` and `--status` do not change.
 | Exit | `next`, `next --unit` | `record` |
 |---|---|---|
 | 0 | `run`, `loop`, `rescope`, `hold`, `done`, `units` with nothing stopped and no human gate waiting, `wait` on a role's gate | written |
-| 1 | `stop`; `wait` on a human gate; `units` with a stopped unit or a human gate in `gates` | refused: the unit is not in the state the event needs, or the run is `log_version: 1` |
+| 1 | `stop`; `wait` on a human gate; `units` with a stopped unit or a human gate in `gates` | refused: the unit is not in the state the event needs; the run is `log_version: 1`; `--unit` with a `before` gate; a fact that would leave a unit no unit of its target stage; any event after a rejected `before` gate |
 | 2 | usage; an unknown unit; a log that does not replay | usage; a units file that fails one of the checks above |
 | 3 | a `log_version` other than 1 or 2 | the same |
 
@@ -274,8 +305,13 @@ the unit's action when the event named a unit.
 
 ## Tests
 
-- Declaration: each of the six refused files exits 2 with the log unchanged; `--from-plan` on a
+- Declaration: each of the seven refused files exits 2 with the log unchanged; `--from-plan` on a
   two-platform fixture declares one unit per platform task; on the default file, none.
+- Unreachable target: a `verify` unit that needs only a `spec` unit, with `on_fail: implement`, is
+  one of the seven; the same unit with an `implement` unit among its needs is accepted, and its
+  failure then raises that unit's `fails`. A second file that replaces a unit an earlier file
+  needs exits 2. A fact that would leave a declared unit no unit of its target stage is refused
+  with exit 1 and the log unchanged.
 - Routing: a scope that matches one candidate, a scope that matches none, no scope, and a unit that
   is its own target.
 - Sent back: green siblings keep `passed`; a running unit downstream stops running; a running unit
@@ -283,7 +319,11 @@ the unit's action when the event named a unit.
 - Strikes: the fourth failed result of one unit gives `stop` for that unit while its siblings
   still answer `run`.
 - Gates: an `after` gate holds units behind its stage until every unit of the stage has passed and
-  the gate is cleared.
+  the gate is cleared. A rejected `before` gate gives `stop ... gate-rejected` at run level and for
+  each unit, leaves every unit's `passed` as it was, and refuses `--unit` and every later
+  `record`; a unit out of strikes still prints its own `stop`, and the run-level line is then that
+  unit's. A rejected `after` gate sends back the units of the `on_fail` target and every unit
+  behind them, and changes no `fails`.
 - Run level: the `units` line and its exit code for each of ready, running, stopped and human gate.
 - Compatibility: every existing fixture replays to the same lines; a version 1 log refuses
   `--units`; a `log_version: 3` log exits 3.
