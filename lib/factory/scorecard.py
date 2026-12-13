@@ -902,52 +902,45 @@ def check_text(flag: str, value: str | None, one_line: bool = False) -> None:
         raise FactoryError(f"{flag}: at most {POSTMERGE_TEXT_MAX} characters ({len(value)} given)")
 
 
-AT_FRACTION = re.compile(r"[.,](\d+)")
-AT_DIGITS = re.compile(r"[0-9]*")
-AT_SIGN = re.compile(r"[+-]")
+def at_clock(p: str, fraction: str = "") -> str:
+    """The pattern for HH, HH:MM, HH:MM:SS, HHMM or HHMMSS, in groups `p`h, `p`m and `p`s. The
+    second separator repeats the first, so the fields are joined by colons or by nothing and never
+    by both, and each field is two digits in its range. `fraction` follows the seconds only."""
+    return (rf"(?P<{p}h>[01][0-9]|2[0-3])"
+            rf"(?:(?P<{p}c>:?)(?P<{p}m>[0-5][0-9])(?:(?P={p}c)(?P<{p}s>[0-5][0-9]){fraction})?)?")
 
 
-def at_date_length(raw: str) -> int:
-    """How many characters of an `--at` are its date, as `datetime.fromisoformat` counts them: 10
-    for YYYY-MM-DD and YYYY-Www-D, 8 for YYYYMMDD, YYYY-Www and YYYYWwwD, 7 for YYYYWww. Where a
-    week date can be read two ways it takes the reading `fromisoformat` takes."""
-    if raw[4:5] == "-":
-        if raw[5:6] != "W":
-            return 10
-        # YYYY-Www-D, unless a digit follows the D: then that hyphen is the separator before the time
-        return 10 if raw[8:9] == "-" and not AT_DIGITS.match(raw, 10).group() else 8
-    if raw[4:5] != "W":
-        return 8
-    end = AT_DIGITS.match(raw, 7).end()  # YYYYWww and the digits after it: a day, a time, or both
-    if end < 9:
-        return end
-    return 7 if end % 2 == 0 else 8
+# Every shape an `--at` takes, matched against the whole of what was typed before anything converts
+# it. A date: YYYY-MM-DD, YYYYMMDD, YYYY-Www, YYYY-Www-D, YYYYWww or YYYYWwwD. Alone, or followed by
+# one ASCII character that is not a digit (a digit of another script is no separator either), a time
+# (`at_clock`, with a fraction after the seconds), and then nothing, Z, or a sign and an offset
+# (`at_clock`). A fraction of any length, on the seconds or on the offset, is matched here so that
+# `check_at` can say what is wrong with it.
+AT_SHAPE = re.compile(
+    r"[0-9]{4}(?:(?P<dc>-?)[0-9]{2}(?P=dc)[0-9]{2}|(?P<wc>-?)W[0-9]{2}(?:(?P=wc)[0-9])?)"
+    r"(?:[\x00-/:-\x7f]" + at_clock("t", r"(?:[.,](?P<fraction>[0-9]+))?")
+    + r"(?:[Zz]|[+-]" + at_clock("o") + r"(?:[.,](?P<offset_fraction>[0-9]+))?)?)?")
 
 
-def at_offset(raw: str) -> str:
-    """The UTC offset an `--at` ends with, from its sign, or "" when it has none. The time is what
-    follows the date and the one character after it, which separates the two whatever it is, so
-    the `-` in `2026-05-20-10:00:00.5` is not a sign. The offset starts at the first sign in the
-    time, however much of the time is given and whether or not the time has a fraction of its own."""
-    time = raw[at_date_length(raw) + 1:]
-    sign = AT_SIGN.search(time)
-    return time[sign.start():] if sign else ""
-
-
-def check_at_precision(text: str) -> None:
-    """Refuse an `--at` finer than a stored time. A date-time holds microseconds, and
-    `datetime.fromisoformat` drops the digits past six without saying so, so a time 800 ns after
-    another would be read as the same time. It reads a fraction on the UTC offset differently by
-    version (3.12 drops `+00:00.5` and moves the time half a second for `-05.5`, 3.14 moves it for
-    `+00:00:00.5` and reads neither of the others), so that is refused at any length and on an
-    offset of any length. This checks what was typed; `parse_time` still reads what a log holds."""
-    raw = text.strip()
-    longest = max((len(d) for d in AT_FRACTION.findall(raw)), default=0)
+def check_at(text: str) -> None:
+    """Refuse an `--at` that is not one of the shapes in `AT_SHAPE`, or is finer than a stored time.
+    `datetime.fromisoformat` reads more than those shapes and says nothing about what it drops:
+    3.12 reads `T1000000000008` as 10:00:00, `T10.5` as half a second past 10:00, the digit in
+    `202605201101112` after the date as a separator, and `+00:99` as 99 minutes. It also drops a
+    fraction's digits past six, and reads a fraction on the UTC offset differently by version. So
+    nothing reaches it that this has not matched whole: a date's and a time's digits are each in a
+    field, and a value the calendar does not have (a month 13) is left for it to refuse. This
+    checks what was typed; `parse_time` still reads what a log holds."""
+    shape = AT_SHAPE.fullmatch(text.strip())
+    if shape is None:
+        raise FactoryError(f"--at {text!r}: expected a date, or a date and a time: HH, HH:MM or HH:MM:SS, or HHMM "
+                           "or HHMMSS, with a fraction only after the seconds, then nothing, Z, or a UTC offset "
+                           "of +/-HH, HH:MM, HH:MM:SS, HHMM or HHMMSS")
+    longest = max(len(shape[g] or "") for g in ("fraction", "offset_fraction"))
     if longest > 6:
         raise FactoryError(f"--at {text!r}: a fraction of a second takes at most six digits ({longest} given); "
                            "round it to the microsecond")
-    offset = at_offset(raw)
-    if "." in offset or "," in offset:
+    if shape["offset_fraction"] is not None:
         raise FactoryError(f"--at {text!r}: a UTC offset takes no fraction of a second; "
                            "give the offset in whole seconds, or the time in UTC")
 
@@ -975,7 +968,7 @@ def postmerge_event(args) -> dict:
             raise FactoryError(f"--outcome {args.outcome} needs {' and '.join(missing)}")
     ev: dict = {"kind": "postmerge", "outcome": args.outcome, "by": args.by}
     if args.at is not None:
-        check_at_precision(args.at)
+        check_at(args.at)
         at = parse_time(args.at)
         if at is None:
             raise FactoryError(f"--at {args.at!r}: expected an ISO 8601 date or time")

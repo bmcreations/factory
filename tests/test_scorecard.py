@@ -1363,6 +1363,115 @@ class PostMerge(Card):
             self.merged(b, "--at", "2026-05-20T10:00:00,999999+00:00")
             self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00.999999+00:00")
 
+    def at_refused(self, r, at, msg="expected a date, or a date and a time"):
+        """A merge and a backout at this `--at` each exit 2 and leave the log as it was."""
+        self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", at, msg=msg)
+        self.refused(2, r, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                     "--at", at, msg=msg)
+
+    def at_stored(self, name, at, stored):
+        """A merge and a backout at this `--at` are each written with this time."""
+        self.merged(self.run_seq(f"m-{name}"), "--at", at)
+        self.assertEqual(self.log()[-1]["at"], stored, at)
+        self.backout(self.run_seq(f"b-{name}"), "reverted", "defect", "--at", at)
+        self.assertEqual(self.log()[-1]["at"], stored, at)
+
+    def test_digits_after_a_compact_time_or_offset_are_not_dropped(self):
+        # 3.12 read the first six digits of each run and dropped the rest, or took them for a fraction
+        a, b, c = self.run_seq("r1"), self.run_seq("r2"), self.run_seq("r3")
+        self.backout(a, "reverted", "defect", "--at", "2026-05-20T10:00:00Z")
+        self.at_refused(a, "2026-05-20T1000000000008")  # 800 ns after that backout: read as the same second
+        self.at_refused(b, NOW.strftime("%Y-%m-%dT%H%M%S") + "0000009")  # 900 ns ahead of the clock: read as now
+        self.at_refused(c, "2026-05-20T100000-05000050")  # read as -05:00:00 and half a second
+        self.assertEqual(self.counts()["merged"], 1)  # the backout, and none of the three
+
+    def test_a_compact_time_or_offset_takes_two_four_or_six_digits(self):
+        """Every length of digit run, as a time and as an offset: it is refused, or it is stored as
+        the time its pairs of digits spell, worked out here without `datetime.fromisoformat`."""
+        r = self.run_seq("r1")
+        day = datetime(2026, 5, 20, tzinfo=timezone.utc)
+
+        def clock(digits):
+            pairs = [int(digits[i:i + 2]) for i in range(0, len(digits), 2)] + [0, 0]
+            return timedelta(hours=pairs[0], minutes=pairs[1], seconds=pairs[2])
+
+        for n in range(1, 14):
+            digits = "1011121314151"[:n]
+            for tail, shift in (("", timedelta(0)), ("Z", timedelta(0)), ("+01:02", timedelta(hours=1, minutes=2))):
+                at = "2026-05-20T" + digits + tail
+                with self.subTest(at=at):
+                    if n not in (2, 4, 6):
+                        self.at_refused(r, at)
+                    elif sys.version_info >= (3, 11):  # 3.10 reads no compact time
+                        self.at_stored(f"t{n}{tail}", at, (day + clock(digits) - shift).isoformat())
+        for n in range(1, 10):
+            digits = "010203040"[:n]
+            for time, base in (("10:11:12", "101112"), ("101112", "101112"), ("10:11", "1011"), ("10", "10")):
+                for sign, way in (("+", -1), ("-", 1)):
+                    at = "2026-05-20T" + time + sign + digits
+                    with self.subTest(at=at):
+                        if n not in (2, 4, 6):
+                            self.at_refused(r, at)
+                        elif sys.version_info >= (3, 11):  # 3.10 reads +HH:MM alone
+                            self.at_stored(f"o{n}-{len(time)}{sign}", at, (day + clock(base) + way * clock(digits)).isoformat())
+        self.assertEqual(len(self.log()), self.log()[-1]["seq"])  # every event written is a whole event
+
+    def test_a_time_or_offset_is_all_colons_or_all_compact(self):
+        r = self.run_seq("r1")
+        for at in ("2026-05-20T10:1112", "2026-05-20T1011:12", "2026-05-20T10:11:1", "2026-05-20T1:11:12",
+                   "2026-05-20T10:1", "2026-05-20T10:", "2026-05-20T10:11:", "2026-05-20T:10",
+                   "2026-05-20T10:11:12+01:0203", "2026-05-20T10:11:12+0102:03", "2026-05-20T10:11:12+1:02",
+                   "2026-05-20T10:11:12+01:2", "2026-05-20T10:11:12+01:02:3", "2026-05-20T10:11:12+01:",
+                   "2026-05-20T101112-01:0203", "2026-05-20T101112-0102:03"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        if sys.version_info >= (3, 11):  # the time and the offset need not match each other, or the date
+            for i, (at, stored) in enumerate((("2026-05-20T101112+01:02", "2026-05-20T09:09:12+00:00"),
+                                              ("2026-05-20T10:11:12-0102", "2026-05-20T11:13:12+00:00"),
+                                              ("20260520T10:11:12+010203", "2026-05-20T09:09:09+00:00"),
+                                              ("2026-05-20T1011-01:02:03", "2026-05-20T11:13:03+00:00"))):
+                with self.subTest(at=at):
+                    self.at_stored(f"x{i}", at, stored)
+
+    def test_a_fraction_follows_the_seconds_and_nothing_else(self):
+        # 3.12 read a fraction of an hour or of a minute as a fraction of a second: 10.5 as 10:00:00.5
+        r = self.run_seq("r1")
+        for at in ("2026-05-20T10.5", "2026-05-20T10,5", "2026-05-20T1011.5", "2026-05-20T10:11.5",
+                   "2026-05-20T10:11,500000", "2026-05-20T.5", "2026-05-20T10:11:12.", "2026-05-20T101112,",
+                   "2026-05-20T10:11:12.5.5", "2026-05-20T10:11:12.5,5", "2026-05-20T10:11:12.-5",
+                   "2026-05-20T10:11:12.5Z5", "2026-05-20.5"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        self.at_stored("ext", "2026-05-20T10:11:12.500000", "2026-05-20T10:11:12.500000+00:00")
+        if sys.version_info >= (3, 11):
+            self.at_stored("basic", "2026-05-20T101112.5", "2026-05-20T10:11:12.500000+00:00")
+            self.at_stored("comma", "20260520T101112,123456-0102", "2026-05-20T11:13:12.123456+00:00")
+
+    def test_a_zone_follows_a_time_and_is_z_or_a_whole_offset(self):
+        r = self.run_seq("r1")
+        for at in ("2026-05-20Z", "2026-05-20T10:11:12ZZ", "2026-05-20T10:11:12Z+00:00", "2026-05-20T10:11:12+00:00Z",
+                   "2026-05-20T10:11:12+", "2026-05-20T10:11:12-", "2026-05-20T10:11:12++01", "2026-05-20T10:11:12+-01",
+                   "2026-05-20T10:11:12 +01:00", "2026-05-20T10:11:12 Z", "2026-05-20T10:11:12+01:02+03",
+                   "2026-05-20T10:11:12+00:99", "2026-05-20T10:11:12+0099", "2026-05-20T10:11:12+00:00:60",
+                   "2026-05-20T10:11:12+24", "2026-05-20T10:11:12-24:00", "2026-05-20T10:11:12UTC"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        for name, at in (("Z", "2026-05-20T10:11:12Z"), ("z", "2026-05-20T10:11:12z"), ("zero", "2026-05-20T10:11:12-00:00")):
+            self.at_stored(name, at, "2026-05-20T10:11:12+00:00")
+        self.at_stored("most", "2026-05-20T10:11:12+23:59:59", "2026-05-19T10:11:13+00:00")
+
+    def test_a_date_and_its_time_are_one_character_apart_that_is_not_a_digit(self):
+        r = self.run_seq("r1")
+        for at in ("202605201101112", "2026-05-20110:11:12",  # 3.12 took the digit after the date for the separator
+                   "2026-05-2010:11:12", "2026-05-20TT10:11:12", "2026-05-20T", "2026-05-20T ", "2026-05-20 T10",
+                   "2026W21310", "2026-W21-310:11", "2026-05-20T24:00:00", "2026-05-20T10:60", "2026-05-20T10:11:60",
+                   "2026-05-20T１０:11:12", "26-05-20T10:11:12", "2026-5-20", "2026-0520", "202605-20", "2026-W213",
+                   "2026W21-3", "2026-05-20T10:11:12 2026",
+                   "2026-05-20１10:11:12", "2026-05-20١10:11:12", "2026-05-20²10:11:12", "2026-05-20\u00a010:11:12"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        self.at_stored("padded", " 2026-05-20T10:11:12Z\n", "2026-05-20T10:11:12+00:00")  # as `parse_time` reads a log
+
     def test_an_unsupported_policy_version_exits_3_and_writes_nothing(self):
         r = self.run_seq("r1")
         pol = Path(self._dir.name) / "p.yml"
