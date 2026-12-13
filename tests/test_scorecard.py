@@ -4,6 +4,7 @@ import importlib.util
 import json
 import shutil
 import re
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -1268,6 +1269,52 @@ class PostMerge(Card):
         for at in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
             with self.subTest(at=at):
                 self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", at, msg="--at")
+
+    def test_an_at_finer_than_a_microsecond_exits_2(self):
+        for i, at in enumerate(("2026-05-20T10:00:00.0000008Z", "2026-05-20T10:00:00,0000008Z",
+                                "2026-05-20T10:00:00.123456789", "20260520T100000.0000008",
+                                "2026-05-20T10:00:00.1234560+00:00", "2026-05-20T10:00:00+00:00:00.0000008")):
+            with self.subTest(at=at):  # a run each, so one that is written does not fail the next
+                self.refused(2, self.run_seq(f"r{i}"), "--outcome", "merged", "--by", "ops", "--at", at,
+                             msg="at most six digits")
+
+    def test_an_at_with_a_fraction_on_its_utc_offset_exits_2(self):
+        for i, at in enumerate(("2026-05-20T10:00:00+00:00:00.5", "2026-05-20T10:00:00-00:00:00,500000",
+                                "2026-05-20T10:00:00.5+00:00:00.000001", "20260520T100000+000000.5")):
+            with self.subTest(at=at):
+                self.refused(2, self.run_seq(f"r{i}"), "--outcome", "merged", "--by", "ops", "--at", at,
+                             msg="a UTC offset takes no fraction")
+        self.merged(self.run_seq("whole"), "--at", "2026-05-20T10:00:30+00:00:30")  # whole seconds are exact
+        self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00+00:00")
+
+    def test_a_backout_800_ns_before_the_merge_is_not_read_as_the_same_time(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        early, late = "2026-05-20T10:00:00Z", "2026-05-20T10:00:00.0000008Z"
+        self.refused(2, a, "--outcome", "merged", "--by", "ops", "--at", late, msg="at most six digits")
+        self.backout(b, "reverted", "defect", "--at", early)
+        self.refused(2, b, "--outcome", "merged", "--by", "ops", "--at", late, msg="at most six digits")
+        late = "2026-05-20T10:00:00.000001Z"  # the finest time that is kept: the order holds either way
+        self.merged(a, "--at", late)
+        self.refused(1, a, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                     "--at", early, msg="before it merged at 2026-05-20T10:00:00.000001+00:00")
+        self.refused(1, b, "--outcome", "merged", "--by", "ops", "--at", late,
+                     msg="merged at 2026-05-20T10:00:00.000001+00:00, after its first backout")
+
+    def test_an_at_900_ns_ahead_is_not_read_as_now(self):
+        r = self.run_seq("r1")
+        second = NOW.strftime("%Y-%m-%dT%H:%M:%S")
+        self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", second + ".0000009Z", msg="at most six digits")
+        self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", second + ".000001Z", msg="in the future")
+        self.merged(r, "--at", second + ".000000Z")
+        self.assertEqual(self.log()[-1]["at"], NOW.isoformat())
+
+    def test_a_six_digit_fraction_is_kept_whole(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        self.merged(a, "--at", "2026-05-20T10:00:00.999999Z")
+        self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00.999999+00:00")
+        if sys.version_info >= (3, 11):  # 3.10 reads no comma, and exits 2 on it as it did before
+            self.merged(b, "--at", "2026-05-20T10:00:00,999999+00:00")
+            self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00.999999+00:00")
 
     def test_an_unsupported_policy_version_exits_3_and_writes_nothing(self):
         r = self.run_seq("r1")

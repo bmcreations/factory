@@ -902,6 +902,26 @@ def check_text(flag: str, value: str | None, one_line: bool = False) -> None:
         raise FactoryError(f"{flag}: at most {POSTMERGE_TEXT_MAX} characters ({len(value)} given)")
 
 
+AT_FRACTION = re.compile(r"[.,](\d+)")
+AT_OFFSET_FRACTION = re.compile(r"[+-]\d{2}:?\d{2}:?\d{2}[.,]\d+$")
+
+
+def check_at_precision(text: str) -> None:
+    """Refuse an `--at` finer than a stored time. A date-time holds microseconds, and
+    `datetime.fromisoformat` drops the digits past six without saying so, so a time 800 ns after
+    another would be read as the same time. It reads a fraction on the UTC offset differently by
+    version (3.12 drops `+00:00:00.5`, 3.14 moves the time half a second), so that is refused at
+    any length. This checks what was typed; `parse_time` still reads what a log holds."""
+    raw = text.strip()
+    longest = max((len(d) for d in AT_FRACTION.findall(raw)), default=0)
+    if longest > 6:
+        raise FactoryError(f"--at {text!r}: a fraction of a second takes at most six digits ({longest} given); "
+                           "round it to the microsecond")
+    if AT_OFFSET_FRACTION.search(raw):
+        raise FactoryError(f"--at {text!r}: a UTC offset takes no fraction of a second; "
+                           "give the offset in whole seconds, or the time in UTC")
+
+
 def postmerge_event(args) -> dict:
     """The postmerge event the flags describe, checked before the lock: usage errors exit 2."""
     if not args.by.strip():
@@ -925,6 +945,7 @@ def postmerge_event(args) -> dict:
             raise FactoryError(f"--outcome {args.outcome} needs {' and '.join(missing)}")
     ev: dict = {"kind": "postmerge", "outcome": args.outcome, "by": args.by}
     if args.at is not None:
+        check_at_precision(args.at)
         at = parse_time(args.at)
         if at is None:
             raise FactoryError(f"--at {args.at!r}: expected an ISO 8601 date or time")
