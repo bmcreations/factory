@@ -355,11 +355,13 @@ class SmallWindow(Garden):
             "strike_rate, wake_ups and fix_rounds rows cannot leave \"not enough data\"",
             "factory: warning: findings.window 3 is below findings.gate_never_rejects_min_asks 5: "
             "never_rejects rows cannot leave \"not enough data\"",
+            "factory: warning: findings.window 3 is below postmerge.min_merged 4: "
+            "the backout_rate row cannot leave \"not enough data\"",
         ])
 
     def test_json_warns_too_and_output_and_exit_code_are_unchanged(self):
         code, out, lines, _ = self.warnings("--json", window=3, skip_never_fires_min_runs=4)
-        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(len(lines), 3, lines)  # min_runs, skip_never_fires_min_runs, postmerge.min_merged
         self.assertIn("findings.skip_never_fires_min_runs 4: never_fires rows", lines[1])
         self.assertEqual(code, 0)
         self.assertNotIn("warnings", json.loads(out))
@@ -525,6 +527,23 @@ class PolicySchema(unittest.TestCase):  # 24
             data = yaml.safe_load(POLICY.read_text())
             change(data)
             self.assertTrue(list(validator.iter_errors(data)), data)
+
+    def test_postmerge_and_its_three_keys_are_required_and_bounded(self):
+        validator = Draft202012Validator(json.loads(POLICY_SCHEMA.read_text()))
+        for change in (lambda d: d.pop("postmerge"),
+                       lambda d: d["postmerge"].pop("min_merged"),
+                       lambda d: d["postmerge"].pop("min_age_days"),
+                       lambda d: d["postmerge"].pop("backout_rate"),
+                       lambda d: d["postmerge"].update(min_merged=0),
+                       lambda d: d["postmerge"].update(min_age_days=-1),
+                       lambda d: d["postmerge"].update(backout_rate=1.5),
+                       lambda d: d["postmerge"].update(window=5)):
+            data = yaml.safe_load(POLICY.read_text())
+            change(data)
+            self.assertTrue(list(validator.iter_errors(data)), data)
+        data = yaml.safe_load(POLICY.read_text())
+        data["postmerge"].update(min_age_days=0, backout_rate=1)
+        self.assertEqual(list(validator.iter_errors(data)), [])
 
 
 class GardenHtml(Garden):

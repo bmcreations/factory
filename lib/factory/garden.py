@@ -143,6 +143,9 @@ def window_warnings(data: dict, policy: dict) -> list[str]:
     if policy["review_category"]["min_runs_with"] > findings["window"]:  # k never exceeds the window
         out.append(f"findings.window {findings['window']} is below review_category.min_runs_with "
                    f"{policy['review_category']['min_runs_with']}: {REVIEW_KIND} rows can never be a finding")
+    if policy["postmerge"]["min_merged"] > findings["window"]:
+        out.append(f"findings.window {findings['window']} is below postmerge.min_merged "
+                   f"{policy['postmerge']['min_merged']}: the backout_rate row cannot leave \"not enough data\"")
     return out
 
 

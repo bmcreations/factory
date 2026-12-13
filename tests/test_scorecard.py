@@ -1235,6 +1235,44 @@ class PostMerge(Card):
         _, text, _ = self.sc("status", "--all")
         self.assertIn("postmerge: 1 merged of 1 completed runs; backed out 0 (defect 0, deliberate 0)", text)
 
+    def test_a_voided_merged_can_be_recorded_again(self):
+        r = self.run_seq("r1")
+        ev = self.merged(r, "--at", days_ago(9))
+        self.pm_ok(r, "--void", str(ev), "--by", "ops", "--reason", "wrong date")
+        self.assertEqual(self.counts()["merged"], 0)
+        self.merged(r, "--at", days_ago(4))
+        self.assertEqual(self.merge_time(r), NOW - timedelta(days=4))
+        self.assertEqual(self.counts()["merged"], 1)
+
+    def test_the_target_status_is_read_with_amendments_applied(self):
+        failed, done = self.run_seq("r1", "--status", "failed"), self.run_seq("r2")
+        for seq, status in ((failed, "completed"), (done, "failed")):
+            code, _, err = self.sc("amend", str(seq), "--set", f"status={status}", "--reason", "misrecorded")
+            self.assertEqual(code, 0, err)
+        self.merged(failed)
+        self.refused(1, done, "--outcome", "merged", "--by", "ops", msg="failed run")
+        self.assertEqual(self.counts()["completed_runs"], 1)
+
+    def test_other_readers_of_the_log_accept_postmerge_events(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        self.merged(a, "--at", days_ago(12))
+        ev = self.backout(a, "reverted", "defect", "--at", days_ago(10))
+        self.backout(b, "rolled-back", "deliberate", "--at", days_ago(9))
+        self.pm_ok(a, "--void", str(ev), "--by", "ops", "--reason", "wrong run")
+        code, _, err = self.sc("init", "--model", "model-c", "--role", "implement.worker")
+        self.assertEqual(code, 0, err)
+        state = ("--state-dir", self.state)
+        garden = ("garden", *state, "--config", DEFAULT)
+        for args in (garden + ("--html", "-"),
+                     garden + ("--policy", FIXTURES / "garden-policy.yml", "--json"),
+                     garden + ("models",),
+                     ("bench", "status", *state),
+                     ("scorecard", "--policy", POLICY, *state, "status", "--model", "model-c", "--role", "implement.worker"),
+                     ("scorecard", "--policy", POLICY, *state, "promote", "--approved-by", "ops")):
+            code, out, err = run(*args)
+            self.assertNotIn("Traceback", err, args)
+            self.assertIn(code, (0, 1), f"{args}: {err}")
+
 
 class PostMergeSchema(unittest.TestCase):
     def test_the_schema_holds_the_event_rules(self):
