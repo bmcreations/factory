@@ -16,6 +16,8 @@ from .plan import cmd_plan
 from .preflight import cmd_preflight
 from .render import cmd_check_doc, cmd_render
 from .scorecard import (
+    CAUSES,
+    POSTMERGE_OUTCOMES,
     SEVERITIES,
     STATUSES,
     cmd_scorecard,
@@ -114,6 +116,21 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--stamp-file", action="append", metavar="PATH",
                     help="also stamp this file: stores its basename and sha256 (repeatable)")
     sr.add_argument("--note")
+    sr.add_argument("--merged", action="store_true",
+                    help="run record: the run's change merged before the run ended; also appends its merged event")
+    sr.add_argument("--merge-ref", metavar="TEXT", help="with --merged: a commit, pull request number or deploy id")
+    spm = ssub.add_parser("postmerge", help="record that a completed run's change merged, was rolled back or was reverted")
+    which = spm.add_mutually_exclusive_group(required=True)
+    which.add_argument("seq", nargs="?", type=int_arg, help="the seq of the run record")
+    which.add_argument("--task", metavar="ID", help="the newest run record with this task id")
+    what = spm.add_mutually_exclusive_group(required=True)
+    what.add_argument("--outcome", choices=POSTMERGE_OUTCOMES)
+    what.add_argument("--void", type=int_arg, metavar="EVENT_SEQ", help="cancel this postmerge event of the run")
+    spm.add_argument("--by", required=True, metavar="NAME", help="who reports it")
+    spm.add_argument("--cause", choices=CAUSES, help="a backout: defect (the change was wrong) or deliberate")
+    spm.add_argument("--reason", metavar="TEXT", help="a backout or a void: one line, at most 200 characters")
+    spm.add_argument("--ref", metavar="TEXT", help="a commit, pull request number or deploy id, at most 200 characters")
+    spm.add_argument("--at", metavar="TIME", help="when it happened, ISO 8601 (default: now); a time without a zone is UTC")
     sa = ssub.add_parser("amend", help="correct a record by appending an amendment")
     sa.add_argument("seq", type=int_arg)
     sa.add_argument("--set", action="append", required=True, metavar="FIELD=VALUE")

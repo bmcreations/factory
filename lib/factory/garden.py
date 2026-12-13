@@ -6,13 +6,16 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
+from . import scorecard as sc
 from .common import FINDINGS, FactoryError, OK, load_roles
 from .garden_html import _garden_html_payload, _threshold_text, _write_garden_html
 from .plan import resolve_role
 from .scorecard import (
     COUNT_MAPS,
     REVIEW_SEVERITIES,
+    postmerge_states,
     Ramp,
+    completed_runs,
     default_state_dir,
     effective_records,
     plugin_version,
@@ -35,8 +38,9 @@ METRICS = {
     "gate": ("reject_rate", "override_rate"),
     "role": ("fix_rounds",),
     "skip": ("skip_rate",),
-    "run": ("fix_rounds", "wake_ups", "override_rate", "stop_rate", "spec_changed_rate"),
+    "run": ("fix_rounds", "wake_ups", "override_rate", "stop_rate", "spec_changed_rate", "backout_rate"),
 }
+DOWN_ONLY = ("run:backout_rate",)  # a hypothesis on these may only aim down
 REVIEW_KIND = "review_category_recurs"
 GUARDS = ("run:fix_rounds", "run:wake_ups", "run:override_rate")  # lower is better for all three
 OPEN_STATES = ("proposed", "applied")
@@ -44,10 +48,12 @@ MOVES = {"proposed": ("applied", "withdrawn"), "applied": ("kept", "reverted")}
 EDIT_MAX = 16 * 1024
 
 
-def metric_point(rec: dict, key: str, name: str, stages: dict[str, dict]) -> int | None:
+def metric_point(rec: dict, key: str, name: str, stages: dict[str, dict],
+                 settled: dict[int, int] | None = None) -> int | None:
     """One run record's part in metric `key:name`: None when the record is not eligible, else
     0 or 1 for a rate and the record's count for a mean. Absent map keys count as 0. Stage-to-role
-    and on_fail come from `stages`, the config garden was given."""
+    and on_fail come from `stages`, the config garden was given. `run:backout_rate` reads `settled`,
+    from settled_points: a run not in it is not eligible."""
     kind, _, ident = key.partition("/")
     ran = rec.get("stages") or []
     status = rec.get("status", "completed")
@@ -83,6 +89,8 @@ def metric_point(rec: dict, key: str, name: str, stages: dict[str, dict]) -> int
             return int(status != "completed")
         if name == "spec_changed_rate":
             return int(bool(rec.get("spec_changed")))
+        if name == "backout_rate":
+            return (settled or {}).get(rec["seq"])
     elif kind == "role":
         if not any(s in stages and resolve_role(stages, s) == ident for s in ran):
             return None
@@ -134,6 +142,9 @@ def window_warnings(data: dict, policy: dict) -> list[str]:
     if policy["review_category"]["min_runs_with"] > findings["window"]:  # k never exceeds the window
         out.append(f"findings.window {findings['window']} is below review_category.min_runs_with "
                    f"{policy['review_category']['min_runs_with']}: {REVIEW_KIND} rows can never be a finding")
+    if policy["postmerge"]["min_merged"] > findings["window"]:
+        out.append(f"findings.window {findings['window']} is below postmerge.min_merged "
+                   f"{policy['postmerge']['min_merged']}: the backout_rate row cannot leave \"not enough data\"")
     return out
 
 
@@ -178,6 +189,63 @@ def garden_rows(records: list[dict], data: dict, policy: dict | None,
             state = f"improvement #{open_id} open"  # an open entry's rows never fire
         rows.append({"key": key, "kind": kind, "k": k, "n": n, "value": value, "threshold": threshold, "state": state})
     return rows + review_rows(records, stages, policy)
+
+
+def settled_runs(records: list[dict], events: list[dict], policy: dict | None) -> tuple[list[tuple], dict]:
+    """The completed runs among `records` that are merged or backed out and at least
+    postmerge.min_age_days past their merge time, as (merge time, seq, 1 for a defect backout else 0)
+    sorted oldest first; and what is pending: runs marked but younger than that, and completed runs
+    with no live postmerge event. With no policy every marked run is settled, whatever its age."""
+    states = postmerge_states(events)
+    # whole days of age against min_age_days, not a cutoff date: any schema-valid minimum, however
+    # large, compares without leaving the calendar
+    min_age = policy["postmerge"]["min_age_days"] if policy else None
+    clock = sc.now()
+    settled, young, young_out, unmarked = [], 0, 0, 0
+    for r in completed_runs(records):
+        st = states.get(r["seq"])
+        if st is None or st["merge_time"] is None:
+            unmarked += 1
+        elif min_age is not None and (clock - st["merge_time"]).days < min_age:
+            young += 1
+            young_out += st["state"] != "merged"
+        else:
+            settled.append((st["merge_time"], r["seq"], int(st["state"] == "defect")))
+    settled.sort()
+    return settled, {"young": young, "young_backed_out": young_out, "unmarked": unmarked}
+
+
+def settled_points(records: list[dict], events: list[dict], policy: dict | None) -> dict[int, int]:
+    return {seq: point for _t, seq, point in settled_runs(records, events, policy)[0]}
+
+
+def backout_row(records: list[dict], events: list[dict], policy: dict | None) -> dict:
+    """The `run` backout_rate row over the most recent findings.window settled runs."""
+    settled, pending = settled_runs(records, events, policy)
+    if policy:
+        settled = settled[-policy["findings"]["window"]:]
+        pending["min_age_days"] = policy["postmerge"]["min_age_days"]
+    k, n = sum(p for *_x, p in settled), len(settled)
+    value = k / n if n else None
+    if not policy:
+        threshold, state = None, "no policy"
+    else:
+        rule = policy["postmerge"]
+        threshold = rule["backout_rate"]
+        if n < rule["min_merged"]:
+            value, state = None, f"not enough data (n < {rule['min_merged']})"
+        else:
+            state = "finding" if value >= threshold else "ok"
+    return {"key": "run", "kind": "backout_rate", "k": k, "n": n, "value": value, "threshold": threshold,
+            "state": state, "pending": pending}
+
+
+def pending_text(pending: dict) -> str:
+    unmarked = f"{pending['unmarked']} completed run{'' if pending['unmarked'] == 1 else 's'} not marked merged"
+    if "min_age_days" not in pending:
+        return f"pending: {unmarked}"
+    return (f"pending: {pending['young']} merged under {pending['min_age_days']} days, "
+            f"{pending['young_backed_out']} of them backed out; {unmarked}")
 
 
 def review_rows(records: list[dict], stages: dict[str, dict], policy: dict | None) -> list[dict]:
@@ -299,7 +367,8 @@ def baseline_records(events: list[dict], entries: dict[int, dict], entry: dict, 
     stages = stage_map(data)
     _open, cut = stage_decider(entries, entry["project"], entry["stage"], before)
     runs = [r for r in effective_records(events) if "stages" in r and r.get("project") == entry["project"]]
-    pts = [(r, p) for r in runs if cut < r["seq"] < upto for p in [metric_point(r, key, name, stages)] if p is not None]
+    settled = settled_points(runs, events, policy) if name == "backout_rate" else None
+    pts = [(r, p) for r in runs if cut < r["seq"] < upto for p in [metric_point(r, key, name, stages, settled)] if p is not None]
     return pts[-policy["verify"]["baseline_max"]:]
 
 
@@ -321,12 +390,13 @@ def evaluate(events: list[dict], iid: int, data: dict, policy: dict) -> dict:
     # Unapplied, `a` is the next seq, as propose takes it: marking it applied now would give this baseline.
     base = baseline_records(events, entries, e, data, policy, before=iid, upto=a or len(events) + 1)
     runs = [r for r in effective_records(events) if "stages" in r and r.get("project") == e["project"]]
+    settled = settled_points(runs, events, policy) if name == "backout_rate" else None
     after, left_out = [], 0
     if a:
         end = x["closed"] or float("inf")
         for r in runs:
             if a < r["seq"] < end:
-                p = metric_point(r, key, name, stages)
+                p = metric_point(r, key, name, stages, settled)
                 if p is None:
                     continue
                 if r.get("factory_sha256") == e["base_sha256"]:
@@ -490,6 +560,14 @@ def _model_metric(mruns: list[dict], key: str, name: str, stages: dict[str, dict
     return {"k": k, "n": n, "value": (k / n) if n else None}
 
 
+def _backout_metric(rows: list[dict]) -> dict:
+    """The models column: the backout row's k/n, with no value under postmerge.min_merged."""
+    row = next((r for r in rows if r["kind"] == "backout_rate"), None)
+    if row is None:
+        return {"k": 0, "n": 0, "value": None}
+    return {"k": row["k"], "n": row["n"], "value": row["value"]}
+
+
 def cmd_garden_models(args) -> int:
     """Slice and compare live-run metrics by model (optionally scoped to a role). Read-only."""
     if args.html:
@@ -542,7 +620,7 @@ def cmd_garden_models(args) -> int:
     any_finding = False
     for m in model_names:
         mruns = _filter_runs_by_model(runs, m, role)
-        rows = garden_rows(mruns, data, policy) if mruns else []
+        rows = garden_rows(mruns, data, policy) + [backout_row(mruns, events, policy)] if mruns else []
         n_findings = sum(1 for row in rows if row["state"] == "finding")
         if n_findings > 0:
             any_finding = True
@@ -553,6 +631,7 @@ def cmd_garden_models(args) -> int:
             "fix_rounds": _model_metric(mruns, fix_key, "fix_rounds", stages),
             "override_rate": _model_metric(mruns, "run", "override_rate", stages),
             "wake_ups": _model_metric(mruns, "run", "wake_ups", stages),
+            "backout_rate": _backout_metric(rows),
             "findings": n_findings,
             "rows": rows,
         })
@@ -560,7 +639,7 @@ def cmd_garden_models(args) -> int:
     if len(selected_models) == 2:
         a, b = summaries[0], summaries[1]
         delta = {"incumbent": a["model"], "candidate": b["model"]}
-        for metric in ("stop_rate", "fix_rounds", "override_rate", "wake_ups"):
+        for metric in ("stop_rate", "fix_rounds", "override_rate", "wake_ups", "backout_rate"):
             av, bv = a[metric]["value"], b[metric]["value"]
             delta[metric] = round(bv - av, 4) if (av is not None and bv is not None) else None
     code = FINDINGS if (policy and any_finding) else OK
@@ -572,20 +651,20 @@ def cmd_garden_models(args) -> int:
         return code
     scope = f"  role {role}" if role else ""
     lines = [f"garden models: {project}{scope}  factory.yml {digest[:12]}"]
-    table = [("model", "runs", "stop_rate", "fix_rounds", "override_rate", "wake_ups", "findings")]
+    table = [("model", "runs", "stop_rate", "fix_rounds", "override_rate", "wake_ups", "backout_rate", "findings")]
     for s in summaries:
         def _fmt(mstat):
             return "-" if mstat["value"] is None else f"{mstat['value']:.2f} ({mstat['k']}/{mstat['n']})"
         table.append((
             s["model"], str(s["runs"]), _fmt(s["stop_rate"]), _fmt(s["fix_rounds"]),
-            _fmt(s["override_rate"]), _fmt(s["wake_ups"]),
+            _fmt(s["override_rate"]), _fmt(s["wake_ups"]), _fmt(s["backout_rate"]),
             str(s["findings"]) if policy else "-",
         ))
-    widths = [max(len(row[i]) for row in table) for i in range(6)]
-    lines += ["  ".join([*(c.ljust(w) for c, w in zip(row, widths)), row[6]]) for row in table]
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]) - 1)]
+    lines += ["  ".join([*(c.ljust(w) for c, w in zip(row, widths)), row[-1]]) for row in table]
     if delta is not None:
         parts = []
-        for metric in ("stop_rate", "fix_rounds", "override_rate", "wake_ups"):
+        for metric in ("stop_rate", "fix_rounds", "override_rate", "wake_ups", "backout_rate"):
             val = delta[metric]
             parts.append(f"{metric} {'-' if val is None else f'{val:+.2f}'}")
         lines.append(f"delta ({delta['candidate']} - {delta['incumbent']}): " + ", ".join(parts))
@@ -665,7 +744,7 @@ def cmd_garden(args) -> int:
             sys.stdout.write(f"no run records for {project} ({task} task, {other} other projects)\n")
         return OK
     deciders = {s: stage_decider(entries, project, s) for s in stage_map(data)}
-    rows = garden_rows(runs, data, policy, deciders)
+    rows = garden_rows(runs, data, policy, deciders) + [backout_row(runs, events, policy)]
     unknown = unknown_ids(runs, data)
     code = FINDINGS if any(r["state"] == "finding" for r in rows) else OK
     if args.html:
@@ -692,7 +771,10 @@ def cmd_garden(args) -> int:
         model_tag = f"  model: {args.model}" + (f" (role {args.role})" if args.role else "")
     lines = [f"garden: {project}  {len(every)} records ({len(runs)} run, {task} task; {other} other projects)  "
              f"factory.yml {digest[:12]}{model_tag}"]
-    lines += ["  ".join([*(c.ljust(w) for c, w in zip(line, widths)), line[5]]) for line in table]
+    for r, line in zip([None, *rows], table):
+        lines.append("  ".join([*(c.ljust(w) for c, w in zip(line, widths)), line[5]]))
+        if r is not None and "pending" in r:
+            lines.append(" " * (widths[0] + 2) + pending_text(r["pending"]))
     if policy:
         lines.append(f"findings: {sum(r['state'] == 'finding' for r in rows)}   "
                      f"not enough data: {sum(r['state'].startswith('not enough data') for r in rows)}   open improvements: {len(open_ids)}")
@@ -756,9 +838,11 @@ def cmd_garden_propose(args) -> int:
     if args.stage not in stages:
         raise FactoryError(f"--stage {args.stage}: not a stage in factory.yml")
     fkey, fkind = split_metric(args.finding)
-    if (fkey, fkind) not in {(spec[0], spec[1]) for spec in garden_specs(data)}:
+    if (fkey, fkind) not in {(spec[0], spec[1]) for spec in garden_specs(data)} | {("run", "backout_rate")}:
         raise FactoryError(f"--finding {args.finding}: not a garden row (KEY:KIND as `factory garden` prints it)")
     _key, name = check_metric(args.metric, data)
+    if args.metric in DOWN_ONLY and args.direction != "down":
+        raise FactoryError(f"--metric {args.metric}: takes --direction down only")
     if name in MEAN_METRICS:
         if args.target < 0:
             raise FactoryError(f"--target {args.target}: a mean target must be 0 or more")

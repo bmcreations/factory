@@ -12,7 +12,7 @@ The state dir is `$FACTORY_STATE_DIR`, else `~/.claude/state/factory/`; `--state
 
 | File | Holds |
 |---|---|
-| `ramp-log.yml` | Append-only list of events, each with a `seq` counted from 1: `step` (init, promote, demote), `record` (one finished task or run), `amend` (a correction to a record), `improvement` and `improvement-mark` (written by `garden propose` and `garden mark`). |
+| `ramp-log.yml` | Append-only list of events, each with a `seq` counted from 1: `step` (init, promote, demote), `record` (one finished task or run), `amend` (a correction to a record), `postmerge` (a run's change merged, was backed out, or an earlier such event was voided), `improvement` and `improvement-mark` (written by `garden propose` and `garden mark`). |
 | `ramp-step.yml` | `{step, since_seq}`: the current step, and the log position where it began. |
 | `ramp.lock` | `flock` target. Every write holds it. |
 
@@ -41,7 +41,10 @@ factory scorecard ... record --task ID [--config PATH] [--status completed|faile
     --stages A,B,C [--skipped A,B] | --stage-lines FILE
     [--spec-changed] [--gate ID=approved|rejected|overridden ...] [--loop STAGE=N ...]
     [--strike STAGE=N ...] [--wake STAGE=N ...] [--role-model ROLE=MODEL ...]
-    [--review-finding PASS:CATEGORY:SEVERITY:COUNT ...]
+    [--review-finding PASS:CATEGORY:SEVERITY:COUNT ...] [--merged [--merge-ref TEXT]]
+factory scorecard ... postmerge (SEQ | --task ID) --outcome merged|rolled-back|reverted --by NAME
+    [--cause defect|deliberate] [--reason TEXT] [--ref TEXT] [--at TIME]
+factory scorecard ... postmerge (SEQ | --task ID) --void EVENT_SEQ --by NAME --reason TEXT
 factory scorecard ... amend SEQ --set FIELD=VALUE [--set ...] --reason TEXT
 factory scorecard ... status [--model M --role R | --all] [--json]
 factory scorecard ... promote [--approved-by NAME] [--model M --role R]
@@ -144,6 +147,60 @@ skips, with or without a leading `- ` and backticks. Other lines are ignored. A 
 listed once, where it first ran; loops are not inferred from repeats, so pass `--loop` for them.
 A name that is not a stage, a note that names no `<stage> skipped: <reason>`, text after the
 note, or a file with no `stage:` line exits 2.
+
+## After the run: merges and backouts
+
+A run record is written when the run ends, often before its change merges, and a change that
+passed every stage can still be backed out a week later. `postmerge` events record what happened
+to the change afterwards, against the run record's `seq`.
+
+- `record --merged` writes the run record and a `merged` event (`by: factory`) in one write, when
+  the change merged before the run ended. `--merge-ref` adds a `ref`. It exits 2 with a `--status`
+  other than `completed`, on a task record, and `--merge-ref` without `--merged` exits 2.
+- Otherwise whoever learns of the merge or the backout runs `postmerge`. `SEQ` is the run record's
+  `seq`; `--task ID` takes the newest run record with that task id.
+
+| Field | Meaning |
+|---|---|
+| `target` | The `seq` of a completed run record. |
+| `outcome` | `merged`; `rolled-back` (the change is still in the history and was taken out of service); `reverted` (the change was undone in the history); `void`. |
+| `cause` | Required on a backout, refused on `merged`. `defect`: the change was wrong. `deliberate`: backed out for another reason, such as a planned rollback, a decision to pull the feature, or a revert that unblocks unrelated work. |
+| `reason` | One line of at most 200 characters. Required on a backout and on a void, refused on `merged`. |
+| `at` | When it happened, for an outcome recorded late; `ts` stands in when it is absent. A date (`2026-05-20`, `20260520`, or a week date such as `2026-W21-3`), alone or followed by one ASCII character that is not a digit (`T` or a space) and a time: `HH`, `HH:MM`, `HH:MM:SS`, `HHMM` or `HHMMSS`. A fraction, after a point or a comma, follows the seconds only. A zone follows a time only: `Z`, or `+` or `-` and an offset in one of the same five shapes. A time with no zone, or a bare date, is read as UTC. `postmerge --at` checks the whole of what was typed against these shapes before it reads any of it, so anything else exits 2 and nothing is written: digits past the sixth of a compact time or offset (`T1000000000008`, `-05000050`), colons in one part of a time and not the other (`T10:1112`), a fraction on the hour or the minute (`T10.5`), offset minutes above 59 (`+00:99`), or a zone on a bare date (`2026-05-20Z`). A `+` or `-` straight after the date is the one character, not a sign: `2026-05-20+05:00` is 05:00 UTC. Python 3.10 reads fewer of these and exits 2 on the rest: the date is `YYYY-MM-DD`, the time and the offset take colons, the offset is `HH:MM` or `HH:MM:SS`, and the fraction is three or six digits after a point. A time in the future, or one that has no UTC date-time (`0001-01-01T00:00:00+01:00`), exits 2. A fraction of a second is kept to the microsecond, and a `postmerge` event's `ts` keeps one too, so two events in one second order as they happened. A fraction of more than six digits (`10:00:00.0000008`, or the same after a comma) exits 2 and nothing is written, since the time would be stored cut to six: round it to the microsecond. A fraction on the UTC offset (`+00:00:00.5`) exits 2 at any length: give the offset in whole seconds, or the time in UTC. |
+| `ref` | Free text of at most 200 characters: a commit, a pull request number, a deploy id. |
+| `voids` | The `seq` of the `postmerge` event a `void` cancels. A `void` takes no `cause`, `at` or `ref`. |
+
+A run's state comes from its events that no `void` cancels:
+
+| State | When |
+|---|---|
+| unknown | no event |
+| merged | a `merged` event and no backout |
+| backed out, defect | at least one backout with `cause: defect` |
+| backed out, deliberate | backouts, none of them `defect` |
+
+A run rolled back and then reverted is one backed-out run. Its merge time is the `merged` event's
+time; with backouts and no `merged` event, it is the time of the earliest backout. The order the
+events were reported in does not change it.
+
+`postmerge` exits 1 and writes nothing when the target is not a completed run record (failed,
+aborted, a task record or no record), when `--void` names an event that is not a `postmerge` event
+of that target or is already voided, on a second `merged`, on a `merged` dated after the run's
+earliest backout, and on a backout dated before the `merged` event. A `merged` reported after a
+backout without `--at` takes its `ts`, so it is refused with a line that says to pass `--at`. To
+fix an event recorded with the wrong time, void it and record it again.
+
+Once the log holds a `postmerge` event, `status` prints one more line, and the same counts as a
+`postmerge` object under `--json`; `status --all` puts them in the global block. With none, the
+output is what 0.4.12 printed. `merged` counts every run in a merged or backed-out state.
+
+```text
+postmerge: 14 merged of 19 completed runs; backed out 2 (defect 1, deliberate 1)
+```
+
+The ramp reads no `postmerge` event: streaks, eligibility, `promote`, `demote` and the candidate
+ramps are what they would be without them. `garden` reads them for its `run` `backout_rate` row
+(see [`garden.md`](garden.md)).
 
 ## What the ramp counts
 

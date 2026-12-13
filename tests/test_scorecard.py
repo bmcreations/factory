@@ -3,15 +3,21 @@ import os
 import importlib.util
 import json
 import shutil
+import re
+import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from unittest import mock
 
 import yaml
 from jsonschema import Draft202012Validator
 
-from tests.helpers import DEFAULT, FACTORY, FIXTURES, REPO, run
+from tests.helpers import DEFAULT, FACTORY, FIXTURES, REPO, _cli_main, run
+
+_cli_main()  # puts lib/ on sys.path, so mock.patch can name factory.scorecard
 
 POLICY = FIXTURES / "ramp-policy.yml"
 LOG_SCHEMA = REPO / "schema" / "ramp-log.v1.schema.json"
@@ -982,3 +988,581 @@ class ReviewFindings(Card):
         self.run_rec("r1", *ALL_ROLES)
         code, _, err = self.sc("status", "--json")
         self.assertEqual(code, 0, err)
+
+
+NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+REAL_NOW = __import__("factory.scorecard", fromlist=["now"]).now  # before any test patches it
+
+
+def days_ago(n):
+    return (NOW - timedelta(days=n)).isoformat()
+
+
+class PostMerge(Card):
+    """`scorecard postmerge` and `record --merged`, with the clock fixed at NOW."""
+
+    def setUp(self):
+        super().setUp()
+        clock = mock.patch("factory.scorecard.now", return_value=NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def run_seq(self, task, *extra):
+        code, out, err = self.run_rec(task, *ALL_ROLES, *extra)
+        self.assertEqual(code, 0, err)
+        return int(re.search(r"recorded seq (\d+)", out).group(1))
+
+    def pm(self, target, *args):
+        tgt = ("--task", target) if isinstance(target, str) else (str(target),)
+        return self.sc("postmerge", *tgt, *args)
+
+    def pm_ok(self, target, *args):
+        code, out, err = self.pm(target, *args)
+        self.assertEqual(code, 0, err)
+        return int(re.search(r"recorded postmerge seq (\d+)", out).group(1))
+
+    def merged(self, target, *extra):
+        return self.pm_ok(target, "--outcome", "merged", "--by", "ops", *extra)
+
+    def backout(self, target, outcome="reverted", cause="defect", *extra):
+        return self.pm_ok(target, "--outcome", outcome, "--by", "ops", "--cause", cause, "--reason", "broke it", *extra)
+
+    def refused(self, want, target, *args, msg=None):
+        before = (self.state / "ramp-log.yml").read_bytes()
+        code, _, err = self.pm(target, *args)
+        self.assertEqual(code, want, f"{args}: {err}")
+        if msg:
+            self.assertIn(msg, err)
+        self.assertEqual((self.state / "ramp-log.yml").read_bytes(), before, f"{args} wrote to the log")
+
+    def counts(self):
+        return self.status().get("postmerge")
+
+    def merge_time(self, target):
+        from factory.scorecard import postmerge_states
+        return postmerge_states(self.log())[target]["merge_time"]
+
+    def test_each_outcome_appends(self):
+        a, b, c = self.run_seq("r1"), self.run_seq("r2"), self.run_seq("r3")
+        self.merged(a, "--ref", "#41")
+        self.backout(b, "rolled-back", "deliberate")
+        self.backout(c, "reverted", "defect")
+        events = [e for e in self.log() if e["kind"] == "postmerge"]
+        self.assertEqual([(e["target"], e["outcome"]) for e in events],
+                         [(a, "merged"), (b, "rolled-back"), (c, "reverted")])
+        self.assertEqual(events[0]["ref"], "#41")
+        self.assertEqual(events[0]["ts"], NOW.isoformat())
+        self.assertEqual((events[2]["cause"], events[2]["reason"]), ("defect", "broke it"))
+        self.assertEqual(self.counts(), {"completed_runs": 3, "merged": 3, "backed_out": 2, "defect": 1, "deliberate": 1})
+        code, out, _ = self.sc("status")
+        self.assertEqual(code, 0)
+        self.assertIn("postmerge: 3 merged of 3 completed runs; backed out 2 (defect 1, deliberate 1)\n", out)
+
+    def test_a_target_that_is_not_a_completed_run_record_is_refused(self):
+        failed = self.run_seq("f1", "--status", "failed")
+        aborted = self.run_seq("a1", "--status", "aborted")
+        code, _, err = self.rec("t1")
+        self.assertEqual(code, 0, err)
+        task = self.last_record()["seq"]
+        for target in (failed, aborted, task, 99):
+            self.refused(1, target, "--outcome", "merged", "--by", "ops")
+        self.refused(1, "f1", "--outcome", "merged", "--by", "ops", msg="failed run")
+
+    def test_usage_errors_exit_2_and_write_nothing(self):
+        r = self.run_seq("r1")
+        future = (NOW + timedelta(minutes=5)).isoformat()
+        for args, msg in (
+            (("--outcome", "reverted", "--by", "ops", "--reason", "x"), "--cause"),
+            (("--outcome", "rolled-back", "--by", "ops", "--cause", "defect"), "--reason"),
+            (("--outcome", "merged", "--by", "ops", "--cause", "defect"), "--cause"),
+            (("--outcome", "merged", "--by", "ops", "--reason", "x"), "--reason"),
+            (("--outcome", "merged", "--by", "ops", "--at", "last tuesday"), "--at"),
+            (("--outcome", "merged", "--by", "ops", "--at", future), "future"),
+            (("--outcome", "merged", "--by", " "), "--by"),
+            (("--outcome", "merged", "--by", "ops", "--ref", "x" * 201), "200"),
+            (("--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x" * 201), "200"),
+            (("--void", "1", "--by", "ops"), "--reason"),
+            (("--void", "1", "--by", "ops", "--reason", "x", "--cause", "defect"), "--cause"),
+            (("--void", "1", "--by", "ops", "--reason", "x", "--at", days_ago(1)), "--at"),
+            (("--outcome", "merged", "--void", "1", "--by", "ops"), None),
+            (("--outcome", "merged"), None),
+            (("--outcome", "landed", "--by", "ops"), None),
+        ):
+            self.refused(2, r, *args, msg=msg)
+        self.refused(2, "nope", "--outcome", "merged", "--by", "ops", msg="no run record")
+        code, _, _ = self.sc("postmerge", "--outcome", "merged", "--by", "ops")  # neither SEQ nor --task
+        self.assertEqual(code, 2)
+        code, _, _ = self.sc("postmerge", str(r), "--task", "r1", "--outcome", "merged", "--by", "ops")
+        self.assertEqual(code, 2)
+        self.merged(r, "--ref", "x" * 200)  # the cap itself is allowed
+
+    def test_a_second_merged_is_refused(self):
+        r = self.run_seq("r1")
+        self.merged(r)
+        self.refused(1, r, "--outcome", "merged", "--by", "ops", "--at", days_ago(3), msg="already has a merged event")
+
+    def test_task_picks_the_newest_run_record(self):
+        self.run_seq("r1")
+        self.run_seq("r2")
+        # an older version could leave two records with one task id; postmerge takes the newer
+        log = self.state / "ramp-log.yml"
+        events = self.log()
+        dup = {**next(e for e in events if e.get("task") == "r1"), "seq": len(events) + 1}
+        with open(log, "a") as fh:
+            fh.write("- " + json.dumps(dup) + "\n")
+        code, out, err = self.pm("r1", "--outcome", "merged", "--by", "ops")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"run seq {dup['seq']} (r1)", out)
+        self.assertEqual(self.log()[-1]["target"], dup["seq"])
+
+    def test_a_void_stops_the_event_counting(self):
+        r = self.run_seq("r1")
+        ev = self.backout(r)
+        self.assertEqual(self.counts()["defect"], 1)
+        void = self.pm_ok(r, "--void", str(ev), "--by", "ops", "--reason", "wrong run")
+        self.assertEqual(self.counts(), {"completed_runs": 1, "merged": 0, "backed_out": 0, "defect": 0, "deliberate": 0})
+        self.assertEqual(self.log()[-1], {"seq": void, "ts": NOW.isoformat(), "kind": "postmerge", "target": r,
+                                          "outcome": "void", "by": "ops", "voids": ev, "reason": "wrong run"})
+
+    def test_bad_voids_are_refused(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        ev_a = self.merged(a)
+        ev_b = self.merged(b)
+        void = self.pm_ok(a, "--void", str(ev_a), "--by", "ops", "--reason", "x")
+        args = ("--by", "ops", "--reason", "x")
+        self.refused(1, a, "--void", str(void), *args, msg="cannot be voided")  # a void of a void
+        self.refused(1, a, "--void", str(ev_a), *args, msg="already voided")
+        self.refused(1, a, "--void", str(ev_b), *args, msg="not a postmerge event of run")  # another run's event
+        self.refused(1, a, "--void", str(a), *args, msg="not a postmerge event of run")  # a record
+        self.refused(1, a, "--void", "99", *args)
+
+    def test_record_merged_appends_both_events_in_one_write(self):
+        from factory.scorecard import Ramp
+        with mock.patch.object(Ramp, "append_many", autospec=True, side_effect=Ramp.append_many) as spy:
+            code, out, err = self.run_rec("r1", *ALL_ROLES, "--merged", "--merge-ref", "deploy-7")
+        self.assertEqual(code, 0, err)
+        rec_calls = [c for c in spy.call_args_list if any(e.get("kind") == "record" for e in c.args[1])]
+        self.assertEqual(len(rec_calls), 1)
+        rec, merged = rec_calls[0].args[1]
+        self.assertEqual((rec["kind"], merged["kind"]), ("record", "postmerge"))
+        rec_ev, pm_ev = self.log()[-2:]
+        self.assertEqual(pm_ev, {"seq": rec_ev["seq"] + 1, "ts": rec_ev["ts"], "kind": "postmerge",
+                                 "target": rec_ev["seq"], "outcome": "merged", "by": "factory", "ref": "deploy-7"})
+        self.assertIn(f"recorded postmerge seq {pm_ev['seq']}: run seq {rec_ev['seq']} (r1) merged", out)
+
+    def test_record_merged_is_refused_on_another_status_and_on_a_task_record(self):
+        for args in (("--stages", "start,implement,verify", "--config", DEFAULT, "--status", "failed", "--merged"),
+                     ("--first-run", "pass", "--fix-rounds", "0", "--merged"),
+                     ("--stages", "start,implement,verify", "--config", DEFAULT, "--merge-ref", "x")):
+            code, _, err = self.sc("record", "--task", "x", *args)
+            self.assertEqual(code, 2, f"{args}: {err}")
+            self.assertFalse((self.state / "ramp-log.yml").exists(), f"{args} wrote to the log")
+
+    def test_a_backout_alone_counts_as_merged(self):
+        r = self.run_seq("r1")
+        self.backout(r, "rolled-back", "deliberate")
+        self.assertEqual(self.counts(), {"completed_runs": 1, "merged": 1, "backed_out": 1, "defect": 0, "deliberate": 1})
+
+    def test_rolled_back_then_reverted_is_one_run_and_a_defect_wins(self):
+        r = self.run_seq("r1")
+        self.backout(r, "rolled-back", "deliberate")
+        self.backout(r, "reverted", "defect")
+        self.assertEqual(self.counts(), {"completed_runs": 1, "merged": 1, "backed_out": 1, "defect": 1, "deliberate": 0})
+
+    def test_a_merged_reported_after_a_backout_needs_at(self):
+        r = self.run_seq("r1")
+        self.backout(r, "reverted", "defect", "--at", days_ago(5))
+        self.refused(1, r, "--outcome", "merged", "--by", "ops", msg="pass --at")
+        self.refused(1, r, "--outcome", "merged", "--by", "ops", "--at", days_ago(4), msg="after its first backout")
+        self.merged(r, "--at", days_ago(6))
+        self.assertEqual(self.merge_time(r), NOW - timedelta(days=6))
+
+    def test_a_backout_dated_before_the_merge_is_refused(self):
+        r = self.run_seq("r1")
+        self.merged(r, "--at", days_ago(5))
+        self.refused(1, r, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                     "--at", days_ago(6), msg="before it merged")
+
+    def test_merge_time_does_not_depend_on_report_order(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        self.merged(a, "--at", days_ago(10))
+        self.backout(a, "reverted", "defect", "--at", days_ago(8))
+        self.backout(b, "reverted", "defect", "--at", days_ago(8))
+        self.merged(b, "--at", days_ago(10))
+        self.assertEqual(self.merge_time(a), self.merge_time(b))
+        self.assertEqual(self.merge_time(a), NOW - timedelta(days=10))
+
+    def test_voiding_the_merge_returns_to_the_earliest_backout(self):
+        r = self.run_seq("r1")
+        ev = self.merged(r, "--at", days_ago(20))
+        self.backout(r, "reverted", "defect", "--at", days_ago(3))
+        self.backout(r, "rolled-back", "defect", "--at", days_ago(2))
+        self.pm_ok(r, "--void", str(ev), "--by", "ops", "--reason", "wrong date")
+        self.assertEqual(self.merge_time(r), NOW - timedelta(days=3))
+
+    def test_a_zoneless_at_is_utc_and_a_date_is_midnight(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        self.merged(a, "--at", "2026-05-20T10:30:00")
+        self.merged(b, "--at", "2026-05-20")
+        self.assertEqual([e["at"] for e in self.log() if e["kind"] == "postmerge"],
+                         ["2026-05-20T10:30:00+00:00", "2026-05-20T00:00:00+00:00"])
+
+    def test_a_fractional_at_keeps_its_fraction_in_either_report_order(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        early, late = "2026-05-20T10:00:00Z", "2026-05-20T10:00:00.800Z"
+        self.merged(a, "--at", late)
+        self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00.800000+00:00")
+        self.refused(1, a, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                     "--at", early, msg="before it merged at 2026-05-20T10:00:00.800000+00:00")
+        self.backout(b, "reverted", "defect", "--at", early)
+        self.refused(1, b, "--outcome", "merged", "--by", "ops", "--at", late,
+                     msg="merged at 2026-05-20T10:00:00.800000+00:00, after its first backout")
+
+    def test_a_merged_without_at_in_the_same_second_as_a_backout_is_refused(self):
+        r = self.run_seq("r1")
+        self.backout(r, "reverted", "defect")  # ts NOW, as the merged below would be
+        self.refused(1, r, "--outcome", "merged", "--by", "ops", msg="pass --at")
+        self.merged(r, "--at", NOW.isoformat())  # the same time, given on purpose, is not after it
+
+    def test_an_implicit_time_keeps_its_fraction(self):
+        clock = NOW.replace(microsecond=900000)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.astimezone(tz)
+
+        r = self.run_seq("r1")
+        with mock.patch("factory.scorecard.now", REAL_NOW), mock.patch("factory.scorecard.datetime", Clock):
+            self.merged(r, "--at", NOW.replace(microsecond=500000).isoformat())  # earlier in this second
+            self.backout(r, "reverted", "defect")  # now, 400 ms after the merge
+        self.assertEqual([e.get("at", e["ts"]) for e in self.log() if e["kind"] == "postmerge"],
+                         ["2026-06-01T12:00:00.500000+00:00", "2026-06-01T12:00:00.900000+00:00"])
+
+    def test_record_merged_keeps_the_fraction_of_its_merge_time(self):
+        clock = NOW.replace(microsecond=900000)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.astimezone(tz)
+
+        with mock.patch("factory.scorecard.now", REAL_NOW), mock.patch("factory.scorecard.datetime", Clock):
+            code, out, err = self.run_rec("r1", *ALL_ROLES, "--merged")
+            self.assertEqual(code, 0, err)
+            rec_ev, pm_ev = self.log()[-2:]
+            self.assertEqual((rec_ev["ts"], pm_ev["ts"]), ("2026-06-01T12:00:00+00:00", "2026-06-01T12:00:00.900000+00:00"))
+            self.refused(1, rec_ev["seq"], "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                         "--at", NOW.replace(microsecond=500000).isoformat(), msg="before it merged")
+
+    def test_a_reason_is_one_line(self):
+        r = self.run_seq("r1")
+        ev = self.merged(r)
+        for reason in ("broke\nit", "broke it\n", "broke\rit", "broke it"):
+            with self.subTest(reason=reason):
+                self.refused(2, r, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", reason,
+                             msg="one line")
+                self.refused(2, r, "--void", str(ev), "--by", "ops", "--reason", reason, msg="one line")
+
+    def test_an_at_outside_the_utc_range_exits_2(self):
+        r = self.run_seq("r1")
+        for at in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            with self.subTest(at=at):
+                self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", at, msg="--at")
+
+    def test_an_at_finer_than_a_microsecond_exits_2(self):
+        for i, at in enumerate(("2026-05-20T10:00:00.0000008Z", "2026-05-20T10:00:00,0000008Z",
+                                "2026-05-20T10:00:00.123456789", "20260520T100000.0000008",
+                                "2026-05-20T10:00:00.1234560+00:00", "2026-05-20T10:00:00+00:00:00.0000008")):
+            with self.subTest(at=at):  # a run each, so one that is written does not fail the next
+                self.refused(2, self.run_seq(f"r{i}"), "--outcome", "merged", "--by", "ops", "--at", at,
+                             msg="at most six digits")
+
+    def test_an_at_with_a_fraction_on_its_utc_offset_exits_2(self):
+        for i, at in enumerate(("2026-05-20T10:00:00+00:00:00.5", "2026-05-20T10:00:00-00:00:00,500000",
+                                "2026-05-20T10:00:00.5+00:00:00.000001", "20260520T100000+000000.5")):
+            with self.subTest(at=at):
+                self.refused(2, self.run_seq(f"r{i}"), "--outcome", "merged", "--by", "ops", "--at", at,
+                             msg="a UTC offset takes no fraction")
+        self.merged(self.run_seq("whole"), "--at", "2026-05-20T10:00:30+00:00:30")  # whole seconds are exact
+        self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00+00:00")
+
+    def test_an_at_with_a_fraction_on_a_short_utc_offset_exits_2(self):
+        # 3.12 reads each of these: it drops the fraction on a zero offset and applies it on any other
+        day = "2026-05-20T10:00:00"
+        ats = [day + offset for offset in (
+            "+00:00.5", "+00.5", "+0000,5",                   # the offset stops at the minute or the hour
+            "-00:00,5", "-00.500000", "-0000.5", "+000000,5",
+            "-05.5", "-05:30,25", "+0530.25", "+05:30:15.5",  # not zero
+            ".5+00.5", ",500000-00:00.5")]                    # a fraction on the time does not excuse one on the offset
+        ats += ["2026-05-20T10+00.5", "2026-05-20T10:00-00:00.5",              # the time stops at the hour or the minute
+                "2026-05-20 10:00:00+00.5", "2026-05-20-10:00:00-00.5",         # another separator after the date
+                "20260520T100000+00.5", "20260520T1000-0000,5",                 # no separators in the date or time
+                "2026-W21-3T10:00:00+00,5", "2026-W21T10:00:00+00.5", "2026W213T100000-0000.5", "2026W21T10+00.5"]
+        for i, at in enumerate(ats):
+            with self.subTest(at=at):  # nothing is written, so one run takes both
+                r = self.run_seq(f"r{i}")
+                self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", at,
+                             msg="a UTC offset takes no fraction")
+                self.refused(2, r, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                             "--at", at, msg="a UTC offset takes no fraction")
+
+    def test_a_fraction_on_the_time_is_kept_beside_a_whole_offset_or_none(self):
+        half = "2026-05-20T10:00:00.500000+00:00"
+        ats = [("2026-05-20T10:00:00.500000", half),
+               ("2026-05-20T10:00:00.500000+01:00", "2026-05-20T09:00:00.500000+00:00"),
+               ("2026-05-20T10:00:00.999999-05:30", "2026-05-20T15:30:00.999999+00:00"),
+               ("2026-05-20T10:00:00.500000+00:00:30", "2026-05-20T09:59:30.500000+00:00"),
+               # the character after the date separates it from the time, whatever it is: no offset here
+               ("2026-05-20-10:00:00.500000", half), ("2026-05-20+10:00:00.500000", half),
+               ("2026-05-20:10:00:00.500000", half), ("2026-05-20 10:00:00.500000", half)]
+        if sys.version_info >= (3, 11):  # 3.10 reads one date shape, a fraction of three or six digits, and +HH:MM
+            ats += [("2026-05-20T10:00:00.5+00:00", half), ("2026-05-20T10:00:00,5Z", half),
+                    ("2026-05-20T10:00:00.500000+05", "2026-05-20T05:00:00.500000+00:00"),
+                    ("2026-05-20T10:00:00.500000+0530", "2026-05-20T04:30:00.500000+00:00"),
+                    ("2026-05-20T10:00:00,500000-0530", "2026-05-20T15:30:00.500000+00:00"),
+                    ("2026-05-20T10:00:00.5-053015", "2026-05-20T15:30:15.500000+00:00"),
+                    ("20260520T100000.500000+0000", half), ("20260520T100000,5", half),
+                    ("2026-W21-3T10:00:00.5+00", half), ("2026-W21-3-10:00:00.5", half),
+                    ("2026W213T100000,5-00", half), ("2026W213-100000.5", half),
+                    ("2026-W21-10:00:00.500000", "2026-05-18T10:00:00.500000+00:00"),  # a week with no day is its Monday
+                    ("2026W21-10:00:00.500000", "2026-05-18T10:00:00.500000+00:00")]
+        for i, (at, stored) in enumerate(ats):
+            with self.subTest(at=at):
+                self.merged(self.run_seq(f"m{i}"), "--at", at)
+                self.assertEqual(self.log()[-1]["at"], stored)
+                self.backout(self.run_seq(f"b{i}"), "reverted", "defect", "--at", at)
+                self.assertEqual(self.log()[-1]["at"], stored)
+
+    def test_a_backout_800_ns_before_the_merge_is_not_read_as_the_same_time(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        early, late = "2026-05-20T10:00:00Z", "2026-05-20T10:00:00.0000008Z"
+        self.refused(2, a, "--outcome", "merged", "--by", "ops", "--at", late, msg="at most six digits")
+        self.backout(b, "reverted", "defect", "--at", early)
+        self.refused(2, b, "--outcome", "merged", "--by", "ops", "--at", late, msg="at most six digits")
+        late = "2026-05-20T10:00:00.000001Z"  # the finest time that is kept: the order holds either way
+        self.merged(a, "--at", late)
+        self.refused(1, a, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                     "--at", early, msg="before it merged at 2026-05-20T10:00:00.000001+00:00")
+        self.refused(1, b, "--outcome", "merged", "--by", "ops", "--at", late,
+                     msg="merged at 2026-05-20T10:00:00.000001+00:00, after its first backout")
+
+    def test_an_at_900_ns_ahead_is_not_read_as_now(self):
+        r = self.run_seq("r1")
+        second = NOW.strftime("%Y-%m-%dT%H:%M:%S")
+        self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", second + ".0000009Z", msg="at most six digits")
+        self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", second + ".000001Z", msg="in the future")
+        self.merged(r, "--at", second + ".000000Z")
+        self.assertEqual(self.log()[-1]["at"], NOW.isoformat())
+
+    def test_a_six_digit_fraction_is_kept_whole(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        self.merged(a, "--at", "2026-05-20T10:00:00.999999Z")
+        self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00.999999+00:00")
+        if sys.version_info >= (3, 11):  # 3.10 reads no comma, and exits 2 on it as it did before
+            self.merged(b, "--at", "2026-05-20T10:00:00,999999+00:00")
+            self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00.999999+00:00")
+
+    def at_refused(self, r, at, msg="expected a date, or a date and a time"):
+        """A merge and a backout at this `--at` each exit 2 and leave the log as it was."""
+        self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", at, msg=msg)
+        self.refused(2, r, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                     "--at", at, msg=msg)
+
+    def at_stored(self, name, at, stored):
+        """A merge and a backout at this `--at` are each written with this time."""
+        self.merged(self.run_seq(f"m-{name}"), "--at", at)
+        self.assertEqual(self.log()[-1]["at"], stored, at)
+        self.backout(self.run_seq(f"b-{name}"), "reverted", "defect", "--at", at)
+        self.assertEqual(self.log()[-1]["at"], stored, at)
+
+    def test_digits_after_a_compact_time_or_offset_are_not_dropped(self):
+        # 3.12 read the first six digits of each run and dropped the rest, or took them for a fraction
+        a, b, c = self.run_seq("r1"), self.run_seq("r2"), self.run_seq("r3")
+        self.backout(a, "reverted", "defect", "--at", "2026-05-20T10:00:00Z")
+        self.at_refused(a, "2026-05-20T1000000000008")  # 800 ns after that backout: read as the same second
+        self.at_refused(b, NOW.strftime("%Y-%m-%dT%H%M%S") + "0000009")  # 900 ns ahead of the clock: read as now
+        self.at_refused(c, "2026-05-20T100000-05000050")  # read as -05:00:00 and half a second
+        self.assertEqual(self.counts()["merged"], 1)  # the backout, and none of the three
+
+    def test_a_compact_time_or_offset_takes_two_four_or_six_digits(self):
+        """Every length of digit run, as a time and as an offset: it is refused, or it is stored as
+        the time its pairs of digits spell, worked out here without `datetime.fromisoformat`."""
+        r = self.run_seq("r1")
+        day = datetime(2026, 5, 20, tzinfo=timezone.utc)
+
+        def clock(digits):
+            pairs = [int(digits[i:i + 2]) for i in range(0, len(digits), 2)] + [0, 0]
+            return timedelta(hours=pairs[0], minutes=pairs[1], seconds=pairs[2])
+
+        for n in range(1, 14):
+            digits = "1011121314151"[:n]
+            for tail, shift in (("", timedelta(0)), ("Z", timedelta(0)), ("+01:02", timedelta(hours=1, minutes=2))):
+                at = "2026-05-20T" + digits + tail
+                with self.subTest(at=at):
+                    if n not in (2, 4, 6):
+                        self.at_refused(r, at)
+                    elif sys.version_info >= (3, 11):  # 3.10 reads no compact time
+                        self.at_stored(f"t{n}{tail}", at, (day + clock(digits) - shift).isoformat())
+        for n in range(1, 10):
+            digits = "010203040"[:n]
+            for time, base in (("10:11:12", "101112"), ("101112", "101112"), ("10:11", "1011"), ("10", "10")):
+                for sign, way in (("+", -1), ("-", 1)):
+                    at = "2026-05-20T" + time + sign + digits
+                    with self.subTest(at=at):
+                        if n not in (2, 4, 6):
+                            self.at_refused(r, at)
+                        elif sys.version_info >= (3, 11):  # 3.10 reads +HH:MM alone
+                            self.at_stored(f"o{n}-{len(time)}{sign}", at, (day + clock(base) + way * clock(digits)).isoformat())
+        self.assertEqual(len(self.log()), self.log()[-1]["seq"])  # every event written is a whole event
+
+    def test_a_time_or_offset_is_all_colons_or_all_compact(self):
+        r = self.run_seq("r1")
+        for at in ("2026-05-20T10:1112", "2026-05-20T1011:12", "2026-05-20T10:11:1", "2026-05-20T1:11:12",
+                   "2026-05-20T10:1", "2026-05-20T10:", "2026-05-20T10:11:", "2026-05-20T:10",
+                   "2026-05-20T10:11:12+01:0203", "2026-05-20T10:11:12+0102:03", "2026-05-20T10:11:12+1:02",
+                   "2026-05-20T10:11:12+01:2", "2026-05-20T10:11:12+01:02:3", "2026-05-20T10:11:12+01:",
+                   "2026-05-20T101112-01:0203", "2026-05-20T101112-0102:03"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        if sys.version_info >= (3, 11):  # the time and the offset need not match each other, or the date
+            for i, (at, stored) in enumerate((("2026-05-20T101112+01:02", "2026-05-20T09:09:12+00:00"),
+                                              ("2026-05-20T10:11:12-0102", "2026-05-20T11:13:12+00:00"),
+                                              ("20260520T10:11:12+010203", "2026-05-20T09:09:09+00:00"),
+                                              ("2026-05-20T1011-01:02:03", "2026-05-20T11:13:03+00:00"))):
+                with self.subTest(at=at):
+                    self.at_stored(f"x{i}", at, stored)
+
+    def test_a_fraction_follows_the_seconds_and_nothing_else(self):
+        # 3.12 read a fraction of an hour or of a minute as a fraction of a second: 10.5 as 10:00:00.5
+        r = self.run_seq("r1")
+        for at in ("2026-05-20T10.5", "2026-05-20T10,5", "2026-05-20T1011.5", "2026-05-20T10:11.5",
+                   "2026-05-20T10:11,500000", "2026-05-20T.5", "2026-05-20T10:11:12.", "2026-05-20T101112,",
+                   "2026-05-20T10:11:12.5.5", "2026-05-20T10:11:12.5,5", "2026-05-20T10:11:12.-5",
+                   "2026-05-20T10:11:12.5Z5", "2026-05-20.5"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        self.at_stored("ext", "2026-05-20T10:11:12.500000", "2026-05-20T10:11:12.500000+00:00")
+        if sys.version_info >= (3, 11):
+            self.at_stored("basic", "2026-05-20T101112.5", "2026-05-20T10:11:12.500000+00:00")
+            self.at_stored("comma", "20260520T101112,123456-0102", "2026-05-20T11:13:12.123456+00:00")
+
+    def test_a_zone_follows_a_time_and_is_z_or_a_whole_offset(self):
+        r = self.run_seq("r1")
+        for at in ("2026-05-20Z", "2026-05-20T10:11:12ZZ", "2026-05-20T10:11:12Z+00:00", "2026-05-20T10:11:12+00:00Z",
+                   "2026-05-20T10:11:12+", "2026-05-20T10:11:12-", "2026-05-20T10:11:12++01", "2026-05-20T10:11:12+-01",
+                   "2026-05-20T10:11:12 +01:00", "2026-05-20T10:11:12 Z", "2026-05-20T10:11:12+01:02+03",
+                   "2026-05-20T10:11:12+00:99", "2026-05-20T10:11:12+0099", "2026-05-20T10:11:12+00:00:60",
+                   "2026-05-20T10:11:12+24", "2026-05-20T10:11:12-24:00", "2026-05-20T10:11:12UTC"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        for name, at in (("Z", "2026-05-20T10:11:12Z"), ("z", "2026-05-20T10:11:12z"), ("zero", "2026-05-20T10:11:12-00:00")):
+            self.at_stored(name, at, "2026-05-20T10:11:12+00:00")
+        self.at_stored("most", "2026-05-20T10:11:12+23:59:59", "2026-05-19T10:11:13+00:00")
+
+    def test_a_date_and_its_time_are_one_character_apart_that_is_not_a_digit(self):
+        r = self.run_seq("r1")
+        for at in ("202605201101112", "2026-05-20110:11:12",  # 3.12 took the digit after the date for the separator
+                   "2026-05-2010:11:12", "2026-05-20TT10:11:12", "2026-05-20T", "2026-05-20T ", "2026-05-20 T10",
+                   "2026W21310", "2026-W21-310:11", "2026-05-20T24:00:00", "2026-05-20T10:60", "2026-05-20T10:11:60",
+                   "2026-05-20T１０:11:12", "26-05-20T10:11:12", "2026-5-20", "2026-0520", "202605-20", "2026-W213",
+                   "2026W21-3", "2026-05-20T10:11:12 2026",
+                   "2026-05-20１10:11:12", "2026-05-20١10:11:12", "2026-05-20²10:11:12", "2026-05-20\u00a010:11:12"):
+            with self.subTest(at=at):
+                self.at_refused(r, at)
+        self.at_stored("padded", " 2026-05-20T10:11:12Z\n", "2026-05-20T10:11:12+00:00")  # as `parse_time` reads a log
+
+    def test_an_unsupported_policy_version_exits_3_and_writes_nothing(self):
+        r = self.run_seq("r1")
+        pol = Path(self._dir.name) / "p.yml"
+        pol.write_text("version: 2\nsteps: [a]\n")
+        before = (self.state / "ramp-log.yml").read_bytes()
+        code, _, _ = self.sc("postmerge", str(r), "--outcome", "merged", "--by", "ops", policy=pol)
+        self.assertEqual(code, 3)
+        self.assertEqual((self.state / "ramp-log.yml").read_bytes(), before)
+
+    def test_postmerge_events_do_not_move_the_ramp(self):
+        for i in range(3):
+            self.rec(f"t{i}")
+        r = self.run_seq("r1")
+        code, before_text, _ = self.sc("status")
+        before = self.status()
+        self.backout(r, "reverted", "defect")
+        after = self.status()
+        self.assertEqual(after.pop("postmerge")["defect"], 1)
+        self.assertEqual(after, before)
+        _, after_text, _ = self.sc("status")
+        self.assertEqual(after_text, before_text + "postmerge: 1 merged of 1 completed runs; backed out 1 (defect 1, deliberate 0)\n")
+
+    def test_status_is_unchanged_without_postmerge_events(self):
+        self.run_seq("r1")
+        code, out, _ = self.sc("status")
+        self.assertEqual(code, 0)
+        self.assertNotIn("postmerge", out)
+        self.assertNotIn("postmerge", self.status())
+        _, out_all, _ = self.sc("status", "--all")
+        self.assertNotIn("postmerge", out_all)
+
+    def test_status_all_carries_the_counts_in_the_global_block(self):
+        self.merged(self.run_seq("r1"))
+        code, out, _ = self.sc("status", "--all", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["global"]["postmerge"]["merged"], 1)
+        _, text, _ = self.sc("status", "--all")
+        self.assertIn("postmerge: 1 merged of 1 completed runs; backed out 0 (defect 0, deliberate 0)", text)
+
+    def test_a_voided_merged_can_be_recorded_again(self):
+        r = self.run_seq("r1")
+        ev = self.merged(r, "--at", days_ago(9))
+        self.pm_ok(r, "--void", str(ev), "--by", "ops", "--reason", "wrong date")
+        self.assertEqual(self.counts()["merged"], 0)
+        self.merged(r, "--at", days_ago(4))
+        self.assertEqual(self.merge_time(r), NOW - timedelta(days=4))
+        self.assertEqual(self.counts()["merged"], 1)
+
+    def test_the_target_status_is_read_with_amendments_applied(self):
+        failed, done = self.run_seq("r1", "--status", "failed"), self.run_seq("r2")
+        for seq, status in ((failed, "completed"), (done, "failed")):
+            code, _, err = self.sc("amend", str(seq), "--set", f"status={status}", "--reason", "misrecorded")
+            self.assertEqual(code, 0, err)
+        self.merged(failed)
+        self.refused(1, done, "--outcome", "merged", "--by", "ops", msg="failed run")
+        self.assertEqual(self.counts()["completed_runs"], 1)
+
+    def test_other_readers_of_the_log_accept_postmerge_events(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        self.merged(a, "--at", days_ago(12))
+        ev = self.backout(a, "reverted", "defect", "--at", days_ago(10))
+        self.backout(b, "rolled-back", "deliberate", "--at", days_ago(9))
+        self.pm_ok(a, "--void", str(ev), "--by", "ops", "--reason", "wrong run")
+        code, _, err = self.sc("init", "--model", "model-c", "--role", "implement.worker")
+        self.assertEqual(code, 0, err)
+        state = ("--state-dir", self.state)
+        garden = ("garden", *state, "--config", DEFAULT)
+        for args in (garden + ("--html", "-"),
+                     garden + ("--policy", FIXTURES / "garden-policy.yml", "--json"),
+                     garden + ("models",),
+                     ("bench", "status", *state),
+                     ("scorecard", "--policy", POLICY, *state, "status", "--model", "model-c", "--role", "implement.worker"),
+                     ("scorecard", "--policy", POLICY, *state, "promote", "--approved-by", "ops")):
+            code, out, err = run(*args)
+            self.assertNotIn("Traceback", err, args)
+            self.assertIn(code, (0, 1), f"{args}: {err}")
+
+
+class PostMergeSchema(unittest.TestCase):
+    def test_the_schema_holds_the_event_rules(self):
+        v = log_validator()
+        base = {"seq": 2, "ts": "2026-06-01T00:00:00+00:00", "kind": "postmerge", "target": 1, "by": "ops"}
+        good = ({"outcome": "merged"}, {"outcome": "merged", "at": "2026-05-01", "ref": "#1"},
+                {"outcome": "reverted", "cause": "defect", "reason": "x"},
+                {"outcome": "void", "voids": 3, "reason": "x"})
+        bad = ({"outcome": "merged", "cause": "defect"}, {"outcome": "merged", "reason": "x"},
+               {"outcome": "rolled-back", "cause": "defect"}, {"outcome": "rolled-back", "reason": "x"},
+               {"outcome": "reverted", "cause": "oops", "reason": "x"}, {"outcome": "void", "reason": "x"},
+               {"outcome": "void", "voids": 3}, {"outcome": "void", "voids": 3, "reason": "x", "cause": "defect"},
+               {"outcome": "merged", "ref": "x" * 201}, {"outcome": "landed"}, {"outcome": "merged", "extra": 1})
+        for extra in good:
+            self.assertEqual([e.message for e in v.iter_errors({**base, **extra})], [], extra)
+        for extra in bad:
+            self.assertTrue(list(v.iter_errors({**base, **extra})), extra)

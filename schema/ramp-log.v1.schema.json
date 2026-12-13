@@ -9,7 +9,8 @@
     {"$ref": "#/$defs/amend"},
     {"$ref": "#/$defs/improvement"},
     {"$ref": "#/$defs/improvementMark"},
-    {"$ref": "#/$defs/bench"}
+    {"$ref": "#/$defs/bench"},
+    {"$ref": "#/$defs/postmerge"}
   ],
   "$defs": {
     "seq": {"type": "integer", "minimum": 1},
@@ -223,6 +224,33 @@
         "factory_version": {"type": "string", "minLength": 1},
         "note": {"type": "string"}
       }
+    },
+    "postmerge": {
+      "description": "What happened to a run's change after the run ended, reported by a person or the orchestrator. `target` is the seq of a run record. A `void` cancels the postmerge event at `voids`.",
+      "type": "object",
+      "required": ["seq", "ts", "kind", "target", "outcome", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": {"$ref": "#/$defs/seq"},
+        "ts": {"$ref": "#/$defs/ts"},
+        "kind": {"const": "postmerge"},
+        "target": {"$ref": "#/$defs/seq"},
+        "outcome": {"enum": ["merged", "rolled-back", "reverted", "void"]},
+        "by": {"type": "string", "minLength": 1},
+        "at": {"description": "When it happened, ISO 8601 in UTC; without it `ts` is the time.", "type": "string", "minLength": 1},
+        "ref": {"description": "A commit, a pull request number, a deploy id.", "type": "string", "minLength": 1, "maxLength": 200},
+        "cause": {"enum": ["defect", "deliberate"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 200},
+        "voids": {"$ref": "#/$defs/seq"}
+      },
+      "allOf": [
+        {"if": {"properties": {"outcome": {"enum": ["rolled-back", "reverted"]}}},
+         "then": {"required": ["cause", "reason"], "not": {"required": ["voids"]}}},
+        {"if": {"properties": {"outcome": {"const": "merged"}}},
+         "then": {"not": {"anyOf": [{"required": ["cause"]}, {"required": ["reason"]}, {"required": ["voids"]}]}}},
+        {"if": {"properties": {"outcome": {"const": "void"}}},
+         "then": {"required": ["voids", "reason"], "not": {"anyOf": [{"required": ["cause"]}, {"required": ["at"]}, {"required": ["ref"]}]}}}
+      ]
     }
   }
 }

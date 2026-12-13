@@ -34,7 +34,7 @@ The parent flags (`--policy`, `--state-dir`, `--config`, `--json`) go before the
 - `--model M` (with optional `--role R`) on the base table filters run records to runs where `M`
   participated (or filled `R`), so live-run findings can be sliced by model post-integration.
 - `garden models [--role ROLE] [--model M ...]` compares live-run metrics (`runs`, `stop_rate`,
-  `fix_rounds`, `override_rate`, `wake_ups`, and finding count under `--policy`) across models;
+  `fix_rounds`, `override_rate`, `wake_ups`, `backout_rate`, and finding count under `--policy`) across models;
   when two `--model` flags are given (`incumbent` then `candidate`), it also prints their delta.
 - The table (`garden` with no subcommand) takes no lock and writes nothing. With no log it prints `no records`, exits 0, and the
   state dir is still absent afterwards. With a log that holds no run record for the project it
@@ -75,6 +75,7 @@ summed count and the value is `k / n`. A map key that is absent on a record coun
 | `run` `override_rate` | every run record | `overridden`, or `overridden` in any gate's outcomes |
 | `run` `stop_rate` | every run record | `status` is not `completed` |
 | `run` `spec_changed_rate` | every run record | `spec_changed` |
+| `run` `backout_rate` | settled runs (below) | backed out with `cause: defect` |
 | `gate/<g>` `override_rate` | `g` in `gates` | `overridden` in `gates[g]` |
 | `review/<c>` `review_category_recurs` | a stage in `stages` resolves to a `reviewer.*` role | `c` is a category in `review_findings`, once per run |
 
@@ -85,7 +86,7 @@ because `land` inherits the role of `implement`.
 There is one row per stage and kind, per role a stage resolves to (not `human`), per gate, and per
 stage with a `when` skip rule. Skip rules have no id, so two `when` rules on one stage share the
 `skip/<s>` row. A gate row's `n` counts records that hold the gate, not asks: a run that asked the
-gate twice counts once, and counts as a rejection if any ask was rejected. The default file gives 38 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule, plus one per review category.
+gate twice counts once, and counts as a rejection if any ask was rejected. The default file gives 39 rows: 8 stages × 4, 4 roles, 1 gate, 1 skip rule, the `run` `backout_rate` row, plus one per review category.
 
 Review rows come from the records, not the config: one per category that a run in the window
 names, after the config's rows, in name order, with the worst severity any of those runs gave it.
@@ -96,8 +97,42 @@ The cost: a run recorded before `--review-finding` existed counts as a clean rev
 the most recent `findings.window` runs with a review stage, so runs without one take no place in
 it. No improvement entry changes these rows, and `propose --finding` does not take them.
 
-The `run` metrics and `gate/<g>` `override_rate` have no row; `propose --metric` and the verify
-guards use them. As a metric, a gate's `never_rejects` row is `reject_rate` and a skip row's
+### Backout rate
+
+`run` `backout_rate` reads the `postmerge` events (see [`scorecard.md`](scorecard.md#after-the-run-merges-and-backouts)).
+It is the only `run` metric with a row, because no stage or role row can carry it: the change
+passed every stage.
+
+1. The settled runs are the completed runs whose state is merged or backed out and whose merge
+   time is at least `postmerge.min_age_days` old at the time of the call. A run amended to another
+   status leaves them.
+2. The row reads the most recent `findings.window` settled runs, ordered by merge time. `n` is
+   their count; `k` is how many were backed out for a defect. A deliberate backout is in `n` and
+   not in `k`.
+3. Under `postmerge.min_merged` settled runs it reads `not enough data`; otherwise it is a finding
+   when `k / n` is at or above `postmerge.backout_rate`.
+
+A run younger than the minimum age is left out even when it is already backed out: counting the
+young backouts without the young runs that have not been backed out yet would push the rate up.
+They are printed under the row instead, with the completed runs that have no merge recorded:
+
+```
+run   backout_rate   1/9   0.11   >= 0.10   finding
+      pending: 4 merged under 7 days, 1 of them backed out; 5 completed runs not marked merged
+```
+
+The rate is only as good as that marking. A project that never passes `record --merged` and never
+runs `scorecard postmerge` has no settled runs, and the row stays at `not enough data`. Without
+`--policy` every marked run is settled whatever its age, and the pending line gives only the
+unmarked count. In `--json` the row has a `pending` object: `young`, `young_backed_out`,
+`unmarked`, and `min_age_days` under a policy.
+
+`garden models` gives each model the backout rate over the settled runs it took part in, and
+prints `-` under the minimum. Like the columns beside it, that says the model took part in the
+run, not that its role caused the backout.
+
+The other `run` metrics and `gate/<g>` `override_rate` have no row; `propose --metric` and the
+verify guards use them. As a metric, a gate's `never_rejects` row is `reject_rate` and a skip row's
 `never_fires` is `skip_rate`. A metric is written `KEY:NAME`, e.g. `stage/verify:fail_rate` or
 `run:fix_rounds`.
 
@@ -108,8 +143,8 @@ state:
 
 | State | When |
 |---|---|
-| `not enough data (n < MIN)` | `n` is below the row's minimum: `min_runs` for stage and role rows, `gate_never_rejects_min_asks` for a gate, `skip_never_fires_min_runs` for a skip rule, `review_category.min_runs` for a review row |
-| `finding` | stage and role rows: the value is at or above its threshold (`stage_fail_rate`, `stage_stop_rate`, `stage_strike_rate`, `stage_wake_ups`, `role_fix_rounds`); gate and skip rows: `k` is 0; review rows: `k` is at least `review_category.min_runs_with` |
+| `not enough data (n < MIN)` | `n` is below the row's minimum: `min_runs` for stage and role rows, `gate_never_rejects_min_asks` for a gate, `skip_never_fires_min_runs` for a skip rule, `review_category.min_runs` for a review row, `postmerge.min_merged` for the backout row |
+| `finding` | stage and role rows: the value is at or above its threshold (`stage_fail_rate`, `stage_stop_rate`, `stage_strike_rate`, `stage_wake_ups`, `role_fix_rounds`); gate and skip rows: `k` is 0; review rows: `k` is at least `review_category.min_runs_with`; the backout row: the value is at or above `postmerge.backout_rate` |
 | `ok` | otherwise |
 
 A row's `n` never exceeds `findings.window`, so a minimum above the window keeps its rows at `not
@@ -117,7 +152,7 @@ enough data` for good. The table then prints one warning on stderr per such mini
 row kinds it holds back and both numbers:
 `factory: warning: findings.window 3 is below findings.min_runs 4: fail_rate, stop_rate,
 strike_rate, wake_ups and fix_rounds rows cannot leave "not enough data"`. `review_category.min_runs`
-above the window gets the same warning, and `review_category.min_runs_with` above it gets
+and `postmerge.min_merged` above the window get the same warning, and `review_category.min_runs_with` above it gets
 `... is below review_category.min_runs_with N: review_category_recurs rows can never be a finding`,
 since a row's `k` cannot exceed its `n`.
 
@@ -156,6 +191,10 @@ Schema: `schema/garden-policy.v1.schema.json`. Every key is required and the too
 for any of them. `findings` and `review_category` are read by the table, `verify` by `propose`,
 `mark kept|reverted` and `verify`.
 
+`postmerge` (`min_merged`, `min_age_days`, `backout_rate`) is required from 0.4.13. A policy
+written for 0.4.12 lacks it, so every `garden` command given that policy exits 2 with a line that
+names `postmerge`; paste in the three lines from the example below.
+
 `review_category` (`min_runs_with`, `min_runs`) is required from 0.4.4. A policy written for 0.4.3
 lacks it, so every `garden` command given that policy exits 2 until it is added; a policy that has
 it is refused by 0.4.3.
@@ -180,6 +219,10 @@ verify:
   min_baseline_runs: 8
   baseline_max: 20
   margin: {rate: 0.10, mean: 0.25}
+postmerge:
+  min_merged: 8                     # settled runs before the backout row leaves "not enough data"
+  min_age_days: 7                   # a merged run counts once it has had this long to be backed out
+  backout_rate: 0.10
 ```
 
 These are starter values, an example and not a recommendation; the tool ships none of them as a
@@ -189,6 +232,12 @@ needs about 30 runs before its `never_rejects` row can fire. A finding can be ch
 stage that truly fails a quarter of the time crosses the 0.40 fail-rate threshold in about 10% of
 logs. With `review_category` as above, a category fires once it comes up in 5 of the last 30 runs
 with a review stage, and no review row can fire before the tenth such run.
+
+With `postmerge` as above, one defect backout is a finding among 8 to 10 settled runs (1 of 8 is
+0.125, 1 of 10 is 0.10); among 11 to 20 it takes two, and among 21 to 30 three (3 of 30 is 0.10).
+A project that wants the row quieter early raises `min_merged`. Since a run settles only after 7
+days, the row reads `not enough data` for at least the first week after a project starts marking
+merges, however many runs it does.
 
 ## Improvements
 
@@ -213,7 +262,10 @@ nothing was changed. To apply: make the edit above in factory.yml, then run
 It exits 1, writing nothing, when the project and stage already have an open entry, when
 `--min-runs` is under `verify.min_runs_floor`, or when the baseline already meets the target. It
 exits 2 on an unknown stage, finding or metric id, a rate target outside 0..1, a mean target under
-0, or an `--edit-file` that is empty or not a regular file of at most 16 KB. A baseline under
+0, or an `--edit-file` that is empty or not a regular file of at most 16 KB. `--finding
+run:backout_rate` is accepted with any `--stage`, since the person decides which stage's
+instructions to change; `--metric run:backout_rate` takes `--direction down` only, and exits 2 with
+`up`. A baseline under
 `verify.min_baseline_runs` prints a warning and is still accepted.
 
 `--json` prints `{"id", "event", "baseline": {"k", "n", "value", "seq": [lo, hi]}, "warnings"}`:
@@ -249,7 +301,9 @@ The two windows hold run records of the project only:
   still carries the base hash ran the old `factory.yml`: it is left out and counted.
 
 The guards are `run:fix_rounds`, `run:wake_ups` and `run:override_rate`, minus the hypothesis
-metric, over the same two record sets. For all three, lower is better. A rate uses
+metric, over the same two record sets. `run:backout_rate` is not a guard: most runs in an after
+window are younger than `postmerge.min_age_days`, so it would read `not enough data` on nearly
+every verify. For all three, lower is better. A rate uses
 `verify.margin.rate`, a mean `verify.margin.mean`; values and margins compare exactly, as
 fractions.
 
