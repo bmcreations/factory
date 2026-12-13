@@ -1287,6 +1287,53 @@ class PostMerge(Card):
         self.merged(self.run_seq("whole"), "--at", "2026-05-20T10:00:30+00:00:30")  # whole seconds are exact
         self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00+00:00")
 
+    def test_an_at_with_a_fraction_on_a_short_utc_offset_exits_2(self):
+        # 3.12 reads each of these: it drops the fraction on a zero offset and applies it on any other
+        day = "2026-05-20T10:00:00"
+        ats = [day + offset for offset in (
+            "+00:00.5", "+00.5", "+0000,5",                   # the offset stops at the minute or the hour
+            "-00:00,5", "-00.500000", "-0000.5", "+000000,5",
+            "-05.5", "-05:30,25", "+0530.25", "+05:30:15.5",  # not zero
+            ".5+00.5", ",500000-00:00.5")]                    # a fraction on the time does not excuse one on the offset
+        ats += ["2026-05-20T10+00.5", "2026-05-20T10:00-00:00.5",              # the time stops at the hour or the minute
+                "2026-05-20 10:00:00+00.5", "2026-05-20-10:00:00-00.5",         # another separator after the date
+                "20260520T100000+00.5", "20260520T1000-0000,5",                 # no separators in the date or time
+                "2026-W21-3T10:00:00+00,5", "2026-W21T10:00:00+00.5", "2026W213T100000-0000.5", "2026W21T10+00.5"]
+        for i, at in enumerate(ats):
+            with self.subTest(at=at):  # nothing is written, so one run takes both
+                r = self.run_seq(f"r{i}")
+                self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", at,
+                             msg="a UTC offset takes no fraction")
+                self.refused(2, r, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                             "--at", at, msg="a UTC offset takes no fraction")
+
+    def test_a_fraction_on_the_time_is_kept_beside_a_whole_offset_or_none(self):
+        half = "2026-05-20T10:00:00.500000+00:00"
+        ats = [("2026-05-20T10:00:00.500000", half),
+               ("2026-05-20T10:00:00.500000+01:00", "2026-05-20T09:00:00.500000+00:00"),
+               ("2026-05-20T10:00:00.999999-05:30", "2026-05-20T15:30:00.999999+00:00"),
+               ("2026-05-20T10:00:00.500000+00:00:30", "2026-05-20T09:59:30.500000+00:00"),
+               # the character after the date separates it from the time, whatever it is: no offset here
+               ("2026-05-20-10:00:00.500000", half), ("2026-05-20+10:00:00.500000", half),
+               ("2026-05-20:10:00:00.500000", half), ("2026-05-20 10:00:00.500000", half)]
+        if sys.version_info >= (3, 11):  # 3.10 reads one date shape, a fraction of three or six digits, and +HH:MM
+            ats += [("2026-05-20T10:00:00.5+00:00", half), ("2026-05-20T10:00:00,5Z", half),
+                    ("2026-05-20T10:00:00.500000+05", "2026-05-20T05:00:00.500000+00:00"),
+                    ("2026-05-20T10:00:00.500000+0530", "2026-05-20T04:30:00.500000+00:00"),
+                    ("2026-05-20T10:00:00,500000-0530", "2026-05-20T15:30:00.500000+00:00"),
+                    ("2026-05-20T10:00:00.5-053015", "2026-05-20T15:30:15.500000+00:00"),
+                    ("20260520T100000.500000+0000", half), ("20260520T100000,5", half),
+                    ("2026-W21-3T10:00:00.5+00", half), ("2026-W21-3-10:00:00.5", half),
+                    ("2026W213T100000,5-00", half), ("2026W213-100000.5", half),
+                    ("2026-W21-10:00:00.500000", "2026-05-18T10:00:00.500000+00:00"),  # a week with no day is its Monday
+                    ("2026W21-10:00:00.500000", "2026-05-18T10:00:00.500000+00:00")]
+        for i, (at, stored) in enumerate(ats):
+            with self.subTest(at=at):
+                self.merged(self.run_seq(f"m{i}"), "--at", at)
+                self.assertEqual(self.log()[-1]["at"], stored)
+                self.backout(self.run_seq(f"b{i}"), "reverted", "defect", "--at", at)
+                self.assertEqual(self.log()[-1]["at"], stored)
+
     def test_a_backout_800_ns_before_the_merge_is_not_read_as_the_same_time(self):
         a, b = self.run_seq("r1"), self.run_seq("r2")
         early, late = "2026-05-20T10:00:00Z", "2026-05-20T10:00:00.0000008Z"

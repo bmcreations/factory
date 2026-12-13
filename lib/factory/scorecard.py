@@ -903,21 +903,51 @@ def check_text(flag: str, value: str | None, one_line: bool = False) -> None:
 
 
 AT_FRACTION = re.compile(r"[.,](\d+)")
-AT_OFFSET_FRACTION = re.compile(r"[+-]\d{2}:?\d{2}:?\d{2}[.,]\d+$")
+AT_DIGITS = re.compile(r"[0-9]*")
+AT_SIGN = re.compile(r"[+-]")
+
+
+def at_date_length(raw: str) -> int:
+    """How many characters of an `--at` are its date, as `datetime.fromisoformat` counts them: 10
+    for YYYY-MM-DD and YYYY-Www-D, 8 for YYYYMMDD, YYYY-Www and YYYYWwwD, 7 for YYYYWww. Where a
+    week date can be read two ways it takes the reading `fromisoformat` takes."""
+    if raw[4:5] == "-":
+        if raw[5:6] != "W":
+            return 10
+        # YYYY-Www-D, unless a digit follows the D: then that hyphen is the separator before the time
+        return 10 if raw[8:9] == "-" and not AT_DIGITS.match(raw, 10).group() else 8
+    if raw[4:5] != "W":
+        return 8
+    end = AT_DIGITS.match(raw, 7).end()  # YYYYWww and the digits after it: a day, a time, or both
+    if end < 9:
+        return end
+    return 7 if end % 2 == 0 else 8
+
+
+def at_offset(raw: str) -> str:
+    """The UTC offset an `--at` ends with, from its sign, or "" when it has none. The time is what
+    follows the date and the one character after it, which separates the two whatever it is, so
+    the `-` in `2026-05-20-10:00:00.5` is not a sign. The offset starts at the first sign in the
+    time, however much of the time is given and whether or not the time has a fraction of its own."""
+    time = raw[at_date_length(raw) + 1:]
+    sign = AT_SIGN.search(time)
+    return time[sign.start():] if sign else ""
 
 
 def check_at_precision(text: str) -> None:
     """Refuse an `--at` finer than a stored time. A date-time holds microseconds, and
     `datetime.fromisoformat` drops the digits past six without saying so, so a time 800 ns after
     another would be read as the same time. It reads a fraction on the UTC offset differently by
-    version (3.12 drops `+00:00:00.5`, 3.14 moves the time half a second), so that is refused at
-    any length. This checks what was typed; `parse_time` still reads what a log holds."""
+    version (3.12 drops `+00:00.5` and moves the time half a second for `-05.5`, 3.14 moves it for
+    `+00:00:00.5` and reads neither of the others), so that is refused at any length and on an
+    offset of any length. This checks what was typed; `parse_time` still reads what a log holds."""
     raw = text.strip()
     longest = max((len(d) for d in AT_FRACTION.findall(raw)), default=0)
     if longest > 6:
         raise FactoryError(f"--at {text!r}: a fraction of a second takes at most six digits ({longest} given); "
                            "round it to the microsecond")
-    if AT_OFFSET_FRACTION.search(raw):
+    offset = at_offset(raw)
+    if "." in offset or "," in offset:
         raise FactoryError(f"--at {text!r}: a UTC offset takes no fraction of a second; "
                            "give the offset in whole seconds, or the time in UTC")
 
