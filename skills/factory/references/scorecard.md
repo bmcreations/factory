@@ -33,7 +33,7 @@ stderr. Output and exit codes are unchanged. A write with a float in an integer 
 ```sh
 factory scorecard [--policy FILE] [--state-dir DIR] init [--step N] [--model M --role R [--require-bench]]
 factory scorecard ... record --task ID [--config PATH] [--status completed|failed|aborted]
-    [--findings N --worst none|nit|minor|major|blocker] [--overridden] [--stamp-file PATH ...]
+    [--findings N] [--worst none|nit|minor|major|blocker] [--overridden] [--stamp-file PATH ...]
     [--note TEXT]
     # task record
     --first-run pass|fail --fix-rounds N [--role ROLE] [--model M]
@@ -121,8 +121,10 @@ passes of the run from 1, so two passes stay apart. `category` is a free-form sl
 letters, digits, `-` and `_` (`correctness`, `test-coverage`, `simplification`). `severity` is `nit`,
 `minor`, `major` or `blocker`, the same words `--worst` takes without `none`. `count` is a whole
 number of 1 or more. A pass, category and severity given twice, or a flag that does not split into
-four parts, exits 2. It adds no counter: `findings`, `worst` and `fix_rounds` still come from their
-own flags, and the tool does not check that they agree with the list. `garden` reads it for its
+four parts, exits 2. When `--findings` or `--worst` is omitted, `findings` is derived as the sum of
+counts across `review_findings` and `worst` as the highest severity present
+(`blocker > major > minor > nit > none`); explicit `--findings` and `--worst` still take precedence,
+and `fix_rounds` still comes from `--loop`. `garden` reads it for its
 `review_category_recurs` rows (see [`garden.md`](garden.md)).
 
 ### Stage lines
@@ -160,7 +162,8 @@ a state dir once run records are in it.
 `role` and `model`. On a run record it also takes `stages`, `skipped`, `spec_changed`,
 `gates.<id>` (comma-separated outcomes), `loops.<stage>`, `strikes.<stage>`, `wake_ups.<stage>`
 (0 removes the key), `models.<role>` and `review_findings` (comma-separated `PASS:CATEGORY:SEVERITY:COUNT`
-entries that replace the whole list; an empty value clears it).
+entries that replace the whole list; an empty value clears it; leaves `findings` and `worst`
+unchanged unless they are also amended).
 
 - `project`, `factory_sha256`, `factory_version` and `stage_reached` are not amendable;
   `stage_reached` follows `stages`.
