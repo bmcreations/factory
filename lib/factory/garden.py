@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import timedelta
 from fractions import Fraction
 from pathlib import Path
 
@@ -198,13 +197,16 @@ def settled_runs(records: list[dict], events: list[dict], policy: dict | None) -
     sorted oldest first; and what is pending: runs marked but younger than that, and completed runs
     with no live postmerge event. With no policy every marked run is settled, whatever its age."""
     states = postmerge_states(events)
-    cutoff = sc.now() - timedelta(days=policy["postmerge"]["min_age_days"]) if policy else None
+    # whole days of age against min_age_days, not a cutoff date: any schema-valid minimum, however
+    # large, compares without leaving the calendar
+    min_age = policy["postmerge"]["min_age_days"] if policy else None
+    clock = sc.now()
     settled, young, young_out, unmarked = [], 0, 0, 0
     for r in completed_runs(records):
         st = states.get(r["seq"])
         if st is None or st["merge_time"] is None:
             unmarked += 1
-        elif cutoff is not None and st["merge_time"] > cutoff:
+        elif min_age is not None and (clock - st["merge_time"]).days < min_age:
             young += 1
             young_out += st["state"] != "merged"
         else:

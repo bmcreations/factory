@@ -166,7 +166,7 @@ to the change afterwards, against the run record's `seq`.
 | `outcome` | `merged`; `rolled-back` (the change is still in the history and was taken out of service); `reverted` (the change was undone in the history); `void`. |
 | `cause` | Required on a backout, refused on `merged`. `defect`: the change was wrong. `deliberate`: backed out for another reason, such as a planned rollback, a decision to pull the feature, or a revert that unblocks unrelated work. |
 | `reason` | One line of at most 200 characters. Required on a backout and on a void, refused on `merged`. |
-| `at` | When it happened, for an outcome recorded late; `ts` stands in when it is absent. ISO 8601; a time with no zone, or a bare date, is read as UTC. A time in the future exits 2. |
+| `at` | When it happened, for an outcome recorded late; `ts` stands in when it is absent. ISO 8601; a time with no zone, or a bare date, is read as UTC. A time in the future, or one that has no UTC date-time (`0001-01-01T00:00:00+01:00`), exits 2. A fraction of a second is kept, and a `postmerge` event's `ts` keeps one too, so two events in one second order as they happened. |
 | `ref` | Free text of at most 200 characters: a commit, a pull request number, a deploy id. |
 | `voids` | The `seq` of the `postmerge` event a `void` cancels. A `void` takes no `cause`, `at` or `ref`. |
 

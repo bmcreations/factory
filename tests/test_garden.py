@@ -780,6 +780,17 @@ class Backouts(Garden):
         _, out, _ = self.garden(policy=None)
         self.assertRegex(out, r"\n {24}pending: 1 completed run not marked merged\n")
 
+    def test_a_minimum_age_past_the_calendar_leaves_every_run_pending(self):
+        self.settled(8)
+        for days in (1_000_000, 10**12):
+            with self.subTest(min_age_days=days):
+                pol = self.pm_policy(name=f"age-{days}.yml", min_age_days=days)
+                row = self.row("run", "backout_rate", policy=pol)
+                self.assertEqual((row["n"], row["state"]), (0, "not enough data (n < 8)"))
+                self.assertEqual(row["pending"]["young"], 8)
+                code, out, err = self.garden("models", policy=pol)
+                self.assertEqual(code, 0, err)
+
     def test_models_prints_a_dash_under_the_minimum(self):
         self.settled(7, defects=1)
         code, out, err = self.garden("models", policy=self.pol)

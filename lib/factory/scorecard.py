@@ -132,15 +132,23 @@ def plugin_version() -> str | None:
 
 def now() -> datetime:
     """The time every write and age check reads: one seam, so a test can fix it."""
-    return datetime.now(timezone.utc).replace(microsecond=0)
+    return datetime.now(timezone.utc)
 
 
 def iso(t: datetime) -> str:
+    """A stamp to the second, as every event but a postmerge one has always been written."""
     return t.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+def iso_exact(t: datetime) -> str:
+    """A postmerge time: to the second when that is exact, else with its fraction, so two times in
+    one second still order the way they happened."""
+    return t.astimezone(timezone.utc).isoformat()
+
+
 def parse_time(text: str) -> datetime | None:
-    """An ISO 8601 date or date-time; no zone means UTC. None when it does not parse."""
+    """An ISO 8601 date or date-time; no zone means UTC. None when it does not parse, or names a
+    time outside what a UTC date-time can hold (0001-01-01T00:00:00+01:00)."""
     if not isinstance(text, str) or not text.strip():
         return None
     raw = text.strip()
@@ -148,9 +156,9 @@ def parse_time(text: str) -> datetime | None:
         raw = raw[:-1] + "+00:00"
     try:
         t = datetime.fromisoformat(raw)
-    except ValueError:
+        return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
 
 
 def default_state_dir() -> Path:
@@ -883,11 +891,13 @@ def _maybe_auto_demote_candidate(ramp: Ramp, policy: dict | None, rec: dict) -> 
         change_step(ramp, policy, cstate["step"] - 1, "demote (policy)", "factory", model=m, role=r)
 
 
-def check_text(flag: str, value: str | None) -> None:
+def check_text(flag: str, value: str | None, one_line: bool = False) -> None:
     if value is None:
         return
     if not value.strip():
         raise FactoryError(f"{flag}: expected text")
+    if one_line and value.splitlines() != [value]:
+        raise FactoryError(f"{flag}: expected one line")
     if len(value) > POSTMERGE_TEXT_MAX:
         raise FactoryError(f"{flag}: at most {POSTMERGE_TEXT_MAX} characters ({len(value)} given)")
 
@@ -896,7 +906,7 @@ def postmerge_event(args) -> dict:
     """The postmerge event the flags describe, checked before the lock: usage errors exit 2."""
     if not args.by.strip():
         raise FactoryError("--by: expected a name")
-    check_text("--reason", args.reason)
+    check_text("--reason", args.reason, one_line=True)
     check_text("--ref", args.ref)
     if args.void is not None:
         extra = [f for f, v in (("--cause", args.cause), ("--ref", args.ref), ("--at", args.at)) if v is not None]
@@ -920,7 +930,7 @@ def postmerge_event(args) -> dict:
             raise FactoryError(f"--at {args.at!r}: expected an ISO 8601 date or time")
         if at > now():
             raise FactoryError(f"--at {args.at!r} is in the future")
-        ev["at"] = iso(at)
+        ev["at"] = iso_exact(at)
     for key in ("ref", "cause", "reason"):
         if getattr(args, key) is not None:
             ev[key] = getattr(args, key)
@@ -966,13 +976,15 @@ def check_postmerge(events: list[dict], target: int, ev: dict, at_given: bool) -
         if state["merged"] is not None:
             raise FactoryError(f"run seq {target} already has a merged event (seq {state['merged']['seq']})", FINDINGS)
         first = min((event_time(e) for e in state["backouts"]), default=None)
-        if first is not None and when > first:
+        # without --at the merge is dated when it is reported, which is after the backout was
+        # reported, even when both land in the same instant; with --at it may equal the backout
+        if first is not None and (when > first or not at_given):
             hint = "" if at_given else "; pass --at with the time it merged"
-            raise FactoryError(f"run seq {target}: merged at {iso(when)}, after its first backout at {iso(first)}{hint}", FINDINGS)
+            raise FactoryError(f"run seq {target}: merged at {iso_exact(when)}, after its first backout at {iso_exact(first)}{hint}", FINDINGS)
     elif state["merged"] is not None:
         merged_at = event_time(state["merged"])
         if when < merged_at:
-            raise FactoryError(f"run seq {target}: {ev['outcome']} at {iso(when)}, before it merged at {iso(merged_at)}", FINDINGS)
+            raise FactoryError(f"run seq {target}: {ev['outcome']} at {iso_exact(when)}, before it merged at {iso_exact(merged_at)}", FINDINGS)
 
 
 def cmd_scorecard(args) -> int:
@@ -999,7 +1011,7 @@ def cmd_scorecard(args) -> int:
             events = ramp.events()
             rec = postmerge_target(events, args)
             ev = {"kind": "postmerge", "target": rec["seq"], **pm}
-            ev.setdefault("ts", iso(now()))  # the time the checks compare is the time stored
+            ev.setdefault("ts", iso_exact(now()))  # the time the checks compare is the time stored
             check_postmerge(events, rec["seq"], ev, at_given=args.at is not None)
             out = ramp.append(ev)
             what = f"voids seq {out['voids']}" if out["outcome"] == "void" else out["outcome"]
@@ -1047,7 +1059,9 @@ def cmd_scorecard(args) -> int:
             ensure_started(ramp, start_step(policy))
             if args.merged:
                 seq = len(ramp.events()) + 1
-                merged = {"kind": "postmerge", "target": seq, "outcome": "merged", "by": "factory"}
+                # its own exact ts, so a backout in the same second is checked against the real merge time
+                merged = {"kind": "postmerge", "target": seq, "outcome": "merged", "by": "factory",
+                          "ts": iso_exact(now())}
                 if args.merge_ref is not None:
                     merged["ref"] = args.merge_ref
                 ev, pm_ev = ramp.append_many([rec, merged])

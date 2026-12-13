@@ -990,6 +990,7 @@ class ReviewFindings(Card):
 
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+REAL_NOW = __import__("factory.scorecard", fromlist=["now"]).now  # before any test patches it
 
 
 def days_ago(n):
@@ -1204,6 +1205,78 @@ class PostMerge(Card):
         self.merged(b, "--at", "2026-05-20")
         self.assertEqual([e["at"] for e in self.log() if e["kind"] == "postmerge"],
                          ["2026-05-20T10:30:00+00:00", "2026-05-20T00:00:00+00:00"])
+
+    def test_a_fractional_at_keeps_its_fraction_in_either_report_order(self):
+        a, b = self.run_seq("r1"), self.run_seq("r2")
+        early, late = "2026-05-20T10:00:00Z", "2026-05-20T10:00:00.800Z"
+        self.merged(a, "--at", late)
+        self.assertEqual(self.log()[-1]["at"], "2026-05-20T10:00:00.800000+00:00")
+        self.refused(1, a, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                     "--at", early, msg="before it merged at 2026-05-20T10:00:00.800000+00:00")
+        self.backout(b, "reverted", "defect", "--at", early)
+        self.refused(1, b, "--outcome", "merged", "--by", "ops", "--at", late,
+                     msg="merged at 2026-05-20T10:00:00.800000+00:00, after its first backout")
+
+    def test_a_merged_without_at_in_the_same_second_as_a_backout_is_refused(self):
+        r = self.run_seq("r1")
+        self.backout(r, "reverted", "defect")  # ts NOW, as the merged below would be
+        self.refused(1, r, "--outcome", "merged", "--by", "ops", msg="pass --at")
+        self.merged(r, "--at", NOW.isoformat())  # the same time, given on purpose, is not after it
+
+    def test_an_implicit_time_keeps_its_fraction(self):
+        clock = NOW.replace(microsecond=900000)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.astimezone(tz)
+
+        r = self.run_seq("r1")
+        with mock.patch("factory.scorecard.now", REAL_NOW), mock.patch("factory.scorecard.datetime", Clock):
+            self.merged(r, "--at", NOW.replace(microsecond=500000).isoformat())  # earlier in this second
+            self.backout(r, "reverted", "defect")  # now, 400 ms after the merge
+        self.assertEqual([e.get("at", e["ts"]) for e in self.log() if e["kind"] == "postmerge"],
+                         ["2026-06-01T12:00:00.500000+00:00", "2026-06-01T12:00:00.900000+00:00"])
+
+    def test_record_merged_keeps_the_fraction_of_its_merge_time(self):
+        clock = NOW.replace(microsecond=900000)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.astimezone(tz)
+
+        with mock.patch("factory.scorecard.now", REAL_NOW), mock.patch("factory.scorecard.datetime", Clock):
+            code, out, err = self.run_rec("r1", *ALL_ROLES, "--merged")
+            self.assertEqual(code, 0, err)
+            rec_ev, pm_ev = self.log()[-2:]
+            self.assertEqual((rec_ev["ts"], pm_ev["ts"]), ("2026-06-01T12:00:00+00:00", "2026-06-01T12:00:00.900000+00:00"))
+            self.refused(1, rec_ev["seq"], "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", "x",
+                         "--at", NOW.replace(microsecond=500000).isoformat(), msg="before it merged")
+
+    def test_a_reason_is_one_line(self):
+        r = self.run_seq("r1")
+        ev = self.merged(r)
+        for reason in ("broke\nit", "broke it\n", "broke\rit", "broke it"):
+            with self.subTest(reason=reason):
+                self.refused(2, r, "--outcome", "reverted", "--by", "ops", "--cause", "defect", "--reason", reason,
+                             msg="one line")
+                self.refused(2, r, "--void", str(ev), "--by", "ops", "--reason", reason, msg="one line")
+
+    def test_an_at_outside_the_utc_range_exits_2(self):
+        r = self.run_seq("r1")
+        for at in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            with self.subTest(at=at):
+                self.refused(2, r, "--outcome", "merged", "--by", "ops", "--at", at, msg="--at")
+
+    def test_an_unsupported_policy_version_exits_3_and_writes_nothing(self):
+        r = self.run_seq("r1")
+        pol = Path(self._dir.name) / "p.yml"
+        pol.write_text("version: 2\nsteps: [a]\n")
+        before = (self.state / "ramp-log.yml").read_bytes()
+        code, _, _ = self.sc("postmerge", str(r), "--outcome", "merged", "--by", "ops", policy=pol)
+        self.assertEqual(code, 3)
+        self.assertEqual((self.state / "ramp-log.yml").read_bytes(), before)
 
     def test_postmerge_events_do_not_move_the_ramp(self):
         for i in range(3):
