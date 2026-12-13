@@ -19,3 +19,7 @@ verify:
   min_baseline_runs: 4
   baseline_max: 10
   margin: {rate: 0.10, mean: 0.25}
+postmerge:
+  min_merged: 4
+  min_age_days: 7
+  backout_rate: 0.25

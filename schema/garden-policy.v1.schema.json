@@ -4,7 +4,7 @@
   "title": "factory garden policy, version 1",
   "description": "Thresholds for `factory garden`. The tool ships no policy and has no default for any key: a project supplies this file with --policy.",
   "type": "object",
-  "required": ["version", "findings", "review_category", "verify"],
+  "required": ["version", "findings", "review_category", "postmerge", "verify"],
   "additionalProperties": false,
   "patternProperties": {"^x-": {}},
   "properties": {
@@ -34,6 +34,17 @@
       "properties": {
         "min_runs_with": {"description": "A category in at least this many of those runs is a finding.", "type": "integer", "minimum": 1},
         "min_runs": {"description": "Below this many runs with a review stage a review_category_recurs row prints \"not enough data\".", "type": "integer", "minimum": 1}
+      }
+    },
+    "postmerge": {
+      "description": "The run backout_rate row: of the settled runs (merged, or backed out, at least min_age_days ago) among the most recent findings.window, the share backed out for a defect.",
+      "type": "object",
+      "required": ["min_merged", "min_age_days", "backout_rate"],
+      "additionalProperties": false,
+      "properties": {
+        "min_merged": {"description": "Below this many settled runs the row prints \"not enough data\".", "type": "integer", "minimum": 1},
+        "min_age_days": {"description": "A merged run is settled once its merge time is at least this many days old.", "type": "integer", "minimum": 0},
+        "backout_rate": {"description": "A share of settled runs backed out for a defect at or above this is a finding.", "type": "number", "minimum": 0, "maximum": 1}
       }
     },
     "verify": {

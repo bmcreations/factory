@@ -2,12 +2,16 @@ import json
 import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 import yaml
 from jsonschema import Draft202012Validator
 
-from tests.helpers import DEFAULT, FIXTURES, REPO, run
+from tests.helpers import DEFAULT, FIXTURES, REPO, _cli_main, run
+
+_cli_main()  # puts lib/ on sys.path, so mock.patch can name factory.scorecard
 
 POLICY = FIXTURES / "garden-policy.yml"
 POLICY_SCHEMA = REPO / "schema" / "garden-policy.v1.schema.json"
@@ -193,7 +197,8 @@ class Rows(Garden):
         self.assertEqual(code, 1)
         lines = out.splitlines()
         start = next(i for i, l in enumerate(lines) if l.startswith("key "))
-        body = [l for l in lines[start + 1:] if not l.startswith(("findings:", "ids in records"))]
+        body = [l for l in lines[start + 1:] if not l.startswith(("findings:", "ids in records"))
+                and not l.lstrip().startswith("pending:")]
         parsed = []
         for line in body:
             m = ROW_RE.match(line)
@@ -201,8 +206,8 @@ class Rows(Garden):
             parsed.append((m[1], m[2], int(m[3]), int(m[4]), m[7]))
         _, data = self.report()
         self.assertEqual(parsed, [(r["key"], r["kind"], r["k"], r["n"], r["state"]) for r in data["rows"]])
-        # the default file: 8 stages x 4 kinds, 4 roles, 1 gate, 1 skip rule
-        self.assertEqual(len(parsed), 38)
+        # the default file: 8 stages x 4 kinds, 4 roles, 1 gate, 1 skip rule, and run backout_rate
+        self.assertEqual(len(parsed), 39)
         self.assertRegex(out, r"findings: \d+\s+not enough data: \d+\s+open improvements: 0")
         self.assertEqual(data["open"], [])
 
@@ -600,3 +605,213 @@ class GardenHtml(Garden):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+ROLE_MODEL = ("--role-model", "orchestrator=m-a", "--role-model", "implementer.first=m-a")
+
+
+def days_ago(n):
+    return (NOW - timedelta(days=n)).isoformat()
+
+
+class Backouts(Garden):
+    """The run backout_rate row under min_merged 8, min_age_days 7, backout_rate 0.10, window 30.
+    The clock is fixed at NOW, so the ages below do not move."""
+
+    def setUp(self):
+        super().setUp()
+        clock = mock.patch("factory.scorecard.now", return_value=NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.pol = self.pm_policy()
+        self.n = 0
+
+    def pm_policy(self, window=30, name="pm-policy.yml", **postmerge):
+        data = yaml.safe_load(POLICY.read_text())
+        data["findings"]["window"] = window
+        data["postmerge"] = {"min_merged": 8, "min_age_days": 7, "backout_rate": 0.10, **postmerge}
+        return self.write(name, yaml.safe_dump(data))
+
+    def pm(self, seq, *args):
+        code, _, err = run("scorecard", "--state-dir", self.state, "postmerge", str(seq), "--by", "ops", *args)
+        self.assertEqual(code, 0, err)
+
+    def run_(self, *extra):
+        self.n += 1
+        return self.rec(f"r{self.n}", *extra)
+
+    def settled(self, count, defects=0, deliberate=0, merged_days=10, back_days=9):
+        """`count` runs merged `merged_days` ago; the first `defects` then reverted as defects, the next
+        `deliberate` rolled back on purpose, `back_days` ago."""
+        seqs = []
+        for i in range(count):
+            seq = self.run_(*ROLE_MODEL)
+            self.pm(seq, "--outcome", "merged", "--at", days_ago(merged_days))
+            if i < defects + deliberate:
+                cause = "defect" if i < defects else "deliberate"
+                self.pm(seq, "--outcome", "reverted", "--cause", cause, "--reason", "x", "--at", days_ago(back_days))
+            seqs.append(seq)
+        return seqs
+
+    def backout(self):
+        return self.row("run", "backout_rate", policy=self.pol)
+
+    def test_the_row_against_the_spec_numbers(self):
+        cases = ((7, 1, None, "not enough data (n < 8)"), (8, 1, 0.125, "finding"), (10, 1, 0.10, "finding"),
+                 (11, 1, 1 / 11, "ok"), (30, 2, 2 / 30, "ok"), (30, 3, 0.10, "finding"))
+        for n, k, value, state in cases:
+            with self.subTest(n=n, k=k):
+                self.state = self.root / f"state-{n}-{k}"
+                self.settled(n, defects=k)
+                row = self.backout()
+                self.assertEqual((row["k"], row["n"], row["value"], row["threshold"], row["state"]),
+                                 (k, n, value, 0.10, state))
+                code, _ = self.report(policy=self.pol)
+                self.assertEqual(code, 1 if state == "finding" else 0)
+
+    def test_only_the_last_window_of_settled_runs_counts(self):
+        pol = self.pm_policy(window=10, name="small.yml")
+        self.settled(2, defects=2, merged_days=20, back_days=19)  # the oldest two drop out of the window
+        self.settled(10)
+        row = self.row("run", "backout_rate", policy=pol)
+        self.assertEqual((row["k"], row["n"], row["state"]), (0, 10, "ok"))
+
+    def test_a_young_backout_is_pending_and_not_in_the_rate(self):
+        self.settled(8)
+        young = self.run_()
+        self.pm(young, "--outcome", "merged", "--at", days_ago(3))
+        self.pm(young, "--outcome", "rolled-back", "--cause", "defect", "--reason", "x", "--at", days_ago(2))
+        self.run_()  # completed, never marked
+        self.run_("--status", "failed")  # not a completed run: in neither count
+        row = self.backout()
+        self.assertEqual((row["k"], row["n"], row["state"]), (0, 8, "ok"))
+        self.assertEqual(row["pending"], {"young": 1, "young_backed_out": 1, "unmarked": 1, "min_age_days": 7})
+        code, out, err = self.garden(policy=self.pol)
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        at = next(i for i, line in enumerate(lines) if re.match(r"run\s+backout_rate\s", line))
+        self.assertRegex(lines[at], r"^run\s+backout_rate\s+0/8\s+0\.00\s+>= 0\.10\s+ok$")
+        self.assertEqual(lines[at + 1].strip(),
+                         "pending: 1 merged under 7 days, 1 of them backed out; 1 completed run not marked merged")
+
+    def test_the_age_boundary_is_inclusive(self):
+        self.settled(8, merged_days=7)  # exactly min_age_days old: settled
+        self.assertEqual(self.backout()["n"], 8)
+
+    def test_a_deliberate_backout_is_in_n_and_not_in_k(self):
+        self.settled(8, defects=0, deliberate=2)
+        row = self.backout()
+        self.assertEqual((row["k"], row["n"], row["state"]), (0, 8, "ok"))
+
+    def test_a_backout_with_no_merged_event_is_settled_at_its_own_time(self):
+        self.settled(7)
+        seq = self.run_()
+        self.pm(seq, "--outcome", "reverted", "--cause", "defect", "--reason", "x", "--at", days_ago(9))
+        row = self.backout()
+        self.assertEqual((row["k"], row["n"], row["state"]), (1, 8, "finding"))
+
+    def test_a_run_amended_to_failed_leaves_the_settled_runs(self):
+        seqs = self.settled(8, defects=1)
+        self.amend(seqs[0], "status=failed")
+        row = self.backout()
+        self.assertEqual((row["k"], row["n"]), (0, 7))
+        self.assertEqual(row["state"], "not enough data (n < 8)")
+
+    def test_report_order_does_not_change_the_row(self):
+        rows = []
+        for order in ("merged-first", "backout-first"):
+            self.state = self.root / order
+            self.settled(7)
+            seq = self.run_()
+            merged = ("--outcome", "merged", "--at", days_ago(10))
+            back = ("--outcome", "reverted", "--cause", "defect", "--reason", "x", "--at", days_ago(6))
+            for args in ((merged, back) if order == "merged-first" else (back, merged)):
+                self.pm(seq, *args)
+            rows.append(self.backout())
+        self.assertEqual(rows[0], rows[1])
+        self.assertEqual((rows[0]["k"], rows[0]["n"], rows[0]["pending"]["young"]), (1, 8, 0))
+
+    def test_voiding_the_merge_moves_the_run_to_its_backout_time(self):
+        self.settled(7)
+        seq = self.run_()
+        self.pm(seq, "--outcome", "merged", "--at", days_ago(10))
+        self.pm(seq, "--outcome", "reverted", "--cause", "defect", "--reason", "x", "--at", days_ago(3))
+        merged_ev = len(yaml.safe_load((self.state / "ramp-log.yml").read_text())) - 1
+        self.assertEqual(self.backout()["n"], 8)
+        self.pm(seq, "--void", str(merged_ev), "--reason", "wrong run")
+        row = self.backout()
+        self.assertEqual((row["k"], row["n"], row["pending"]["young_backed_out"]), (0, 7, 1))
+
+    def test_a_policy_without_the_postmerge_block_exits_2(self):
+        data = yaml.safe_load(POLICY.read_text())
+        del data["postmerge"]
+        self.rec("r1")
+        code, _, err = self.garden(policy=self.write("old-policy.yml", yaml.safe_dump(data)))
+        self.assertEqual(code, 2)
+        self.assertIn("postmerge", err)
+
+    def test_no_policy_settles_every_marked_run(self):
+        self.settled(2, defects=1, merged_days=1, back_days=0)
+        self.run_()
+        row = self.row("run", "backout_rate", policy=None)
+        self.assertEqual((row["k"], row["n"], row["value"], row["threshold"], row["state"]),
+                         (1, 2, 0.5, None, "no policy"))
+        self.assertEqual(row["pending"], {"young": 0, "young_backed_out": 0, "unmarked": 1})
+        _, out, _ = self.garden(policy=None)
+        self.assertRegex(out, r"\n {24}pending: 1 completed run not marked merged\n")
+
+    def test_models_prints_a_dash_under_the_minimum(self):
+        self.settled(7, defects=1)
+        code, out, err = self.garden("models", policy=self.pol)
+        self.assertEqual(code, 0, err)
+        header, row = out.splitlines()[1:3]
+        cols = header.split()
+        self.assertEqual(cols[6], "backout_rate")
+        self.assertRegex(row, r"^m-a\s+7\s+.*\s-\s+0$")
+        code, out, _ = self.garden("--json", "models", policy=self.pol)
+        self.assertEqual(json.loads(out)["models"][0]["backout_rate"], {"k": 1, "n": 7, "value": None})
+
+    def test_models_shows_the_rate_at_the_minimum(self):
+        self.settled(8, defects=1)
+        code, out, err = self.garden("--json", "models", policy=self.pol)
+        self.assertEqual(code, 1, err)
+        model = json.loads(out)["models"][0]
+        self.assertEqual(model["backout_rate"], {"k": 1, "n": 8, "value": 0.125})
+        self.assertEqual(model["findings"], 1)
+        _, text, _ = self.garden("models", policy=self.pol)
+        self.assertIn("0.12 (1/8)", text)
+
+    def propose(self, *args, cfg, json_out=False):
+        return run("garden", *(("--json",) if json_out else ()), "--policy", self.pol, "--state-dir", self.state,
+                   "--config", cfg, "propose",
+                   "--edit-file", self.write("edit.diff", "-    on_fail: implement\n+    on_fail: spec\n"),
+                   "--target", "0.05", "--min-runs", "8", "--by", "tester", *args)
+
+    def test_propose_takes_the_backout_row(self):
+        cfg = self.write("factory.yml", DEFAULT.read_text())
+        for i in range(8):
+            self.n += 1
+            seq = self.rec(f"r{self.n}", "--loop", "verify=1", config=cfg)
+            self.pm(seq, "--outcome", "merged", "--at", days_ago(10))
+            if i < 2:
+                self.pm(seq, "--outcome", "reverted", "--cause", "defect", "--reason", "x", "--at", days_ago(9))
+        backout = ("--finding", "run:backout_rate", "--metric", "run:backout_rate")
+        code, _, err = self.propose("--stage", "verify", *backout, "--direction", "up", cfg=cfg)
+        self.assertEqual(code, 2)
+        self.assertIn("--direction down", err)
+        # the finding is accepted with any stage, here one the row does not name
+        code, _, err = self.propose("--stage", "implement", "--finding", "run:backout_rate",
+                                    "--metric", "stage/verify:fail_rate", "--direction", "down", cfg=cfg)
+        self.assertEqual(code, 0, err)
+        code, out, err = self.propose("--stage", "verify", *backout, "--direction", "down", cfg=cfg, json_out=True)
+        self.assertEqual(code, 0, err)
+        entry = json.loads(out)
+        cfg.write_text(cfg.read_text() + "# edit\n")
+        code, _, err = run("garden", "--policy", self.pol, "--state-dir", self.state, "--config", cfg,
+                           "mark", str(entry["id"]), "applied", "--by", "tester")
+        self.assertEqual(code, 0, err)
+        code, out, err = run("garden", "--json", "--policy", self.pol, "--state-dir", self.state, "--config", cfg,
+                             "verify", str(entry["id"]))
+        self.assertIn(code, (0, 1), err)
+        self.assertIn("verdict", json.loads(out))

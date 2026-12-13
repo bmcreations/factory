@@ -48,7 +48,11 @@ RUN_MAPS = ("gates", *COUNT_MAPS, "models")
 # run-record flags: (argparse dest, flag)
 RUN_FLAGS = (("skipped", "--skipped"), ("spec_changed", "--spec-changed"), ("gate", "--gate"), ("loop", "--loop"),
              ("strike", "--strike"), ("wake", "--wake"), ("role_model", "--role-model"), ("stage_lines", "--stage-lines"),
-             ("review_finding", "--review-finding"))
+             ("review_finding", "--review-finding"), ("merged", "--merged"), ("merge_ref", "--merge-ref"))
+POSTMERGE_OUTCOMES = ("merged", "rolled-back", "reverted")
+BACKOUTS = ("rolled-back", "reverted")
+CAUSES = ("defect", "deliberate")
+POSTMERGE_TEXT_MAX = 200  # characters in a postmerge --reason or --ref
 POLICY_SCHEMA = "ramp-policy.v1.schema.json"
 LOG_SCHEMA = "ramp-log.v1.schema.json"
 _log_validator = None
@@ -126,6 +130,29 @@ def plugin_version() -> str | None:
     return version if isinstance(version, str) and version else None
 
 
+def now() -> datetime:
+    """The time every write and age check reads: one seam, so a test can fix it."""
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def parse_time(text: str) -> datetime | None:
+    """An ISO 8601 date or date-time; no zone means UTC. None when it does not parse."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    raw = text.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        t = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
 def default_state_dir() -> Path:
     env = os.environ.get("FACTORY_STATE_DIR")
     return Path(env) if env else Path.home() / ".claude" / "state" / "factory"
@@ -170,17 +197,25 @@ class Ramp:
         return data
 
     def append(self, event: dict) -> dict:
+        return self.append_many([event])[0]
+
+    def append_many(self, batch: list[dict]) -> list[dict]:
+        """Number, stamp and check every event, then write them all in one write: all or none."""
         events = self.events()
-        event = {"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **event}
-        check_event(event)
+        ts = iso(now())
+        out = []
+        for i, event in enumerate(batch):
+            event = {"seq": len(events) + 1 + i, "ts": ts, **event}
+            check_event(event)
+            out.append(event)
         try:
             with open(self.log_path, "a", encoding="utf-8") as fh:
-                fh.write("- " + json.dumps(event, sort_keys=False) + "\n")
+                fh.write("".join("- " + json.dumps(e, sort_keys=False) + "\n" for e in out))
                 fh.flush()
                 os.fsync(fh.fileno())
         except OSError as exc:
             raise FactoryError(f"cannot write {self.log_path}: {exc.strerror}") from exc
-        return event
+        return out
 
     def step(self) -> dict | None:
         if not self.step_path.exists():
@@ -237,6 +272,62 @@ def effective_records(events: list[dict], since_seq: int = 0) -> list[dict]:
         elif e.get("kind") == "amend" and e.get("target") in by_seq:
             by_seq[e["target"]].update(e.get("set", {}))
     return [r for s, r in sorted(by_seq.items()) if s > since_seq]
+
+
+def event_time(event: dict) -> datetime | None:
+    """When a postmerge event happened: its `at`, else its `ts`."""
+    return parse_time(event.get("at") or event.get("ts"))
+
+
+def live_postmerge(events: list[dict]) -> list[dict]:
+    """The merged and backout events no void cancels, in log order."""
+    voided = {e.get("voids") for e in events if e.get("kind") == "postmerge" and e.get("outcome") == "void"}
+    return [e for e in events if e.get("kind") == "postmerge" and e.get("outcome") in POSTMERGE_OUTCOMES
+            and e.get("seq") not in voided]
+
+
+def postmerge_states(events: list[dict]) -> dict[int, dict]:
+    """Per run-record seq that has a live postmerge event: its state (`merged`, `defect` or
+    `deliberate`), its merge time, its merged event and its backouts. The merge time is the merged
+    event's time, else the earliest backout's, whatever order they were reported in. A run with no
+    entry is unknown. Callers decide which records count (a completed run record)."""
+    by: dict[int, list[dict]] = {}
+    for e in live_postmerge(events):
+        by.setdefault(e.get("target"), []).append(e)
+    out = {}
+    for target, evs in by.items():
+        merged = next((e for e in evs if e["outcome"] == "merged"), None)
+        backouts = [e for e in evs if e["outcome"] in BACKOUTS]
+        if backouts:
+            state = "defect" if any(e.get("cause") == "defect" for e in backouts) else "deliberate"
+        else:
+            state = "merged"
+        times = [t for t in (event_time(e) for e in backouts) if t is not None]
+        merge_time = event_time(merged) if merged else (min(times) if times else None)
+        out[target] = {"state": state, "merge_time": merge_time, "merged": merged, "backouts": backouts}
+    return out
+
+
+def completed_runs(records: list[dict]) -> list[dict]:
+    return [r for r in records if "stages" in r and r.get("status", "completed") == "completed"]
+
+
+def postmerge_counts(events: list[dict]) -> dict | None:
+    """The status counts over completed run records, or None while the log holds no postmerge event.
+    `merged` counts every run known to have merged, the backed-out ones included."""
+    if not any(e.get("kind") == "postmerge" for e in events):
+        return None
+    runs = completed_runs(effective_records(events))
+    states = postmerge_states(events)
+    seen = [states[r["seq"]]["state"] for r in runs if r["seq"] in states]
+    return {"completed_runs": len(runs), "merged": len(seen),
+            "backed_out": sum(s != "merged" for s in seen),
+            "defect": seen.count("defect"), "deliberate": seen.count("deliberate")}
+
+
+def postmerge_line(c: dict) -> str:
+    return (f"postmerge: {c['merged']} merged of {c['completed_runs']} completed runs; backed out "
+            f"{c['backed_out']} (defect {c['defect']}, deliberate {c['deliberate']})")
 
 
 def counted(records: list[dict]) -> list[dict]:
@@ -647,6 +738,12 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
     if args.note:
         rec["note"] = args.note
     check_record(rec)
+    if getattr(args, "merge_ref", None) is not None and not args.merged:
+        raise FactoryError("--merge-ref goes with --merged")
+    if getattr(args, "merged", False):
+        if rec.get("status", "completed") != "completed":
+            raise FactoryError(f"--merged: a {rec['status']} run did not merge; record it without --merged")
+        check_text("--merge-ref", args.merge_ref)
     return rec, ((found[0], found[1]) if found else None), warnings
 
 
@@ -786,6 +883,98 @@ def _maybe_auto_demote_candidate(ramp: Ramp, policy: dict | None, rec: dict) -> 
         change_step(ramp, policy, cstate["step"] - 1, "demote (policy)", "factory", model=m, role=r)
 
 
+def check_text(flag: str, value: str | None) -> None:
+    if value is None:
+        return
+    if not value.strip():
+        raise FactoryError(f"{flag}: expected text")
+    if len(value) > POSTMERGE_TEXT_MAX:
+        raise FactoryError(f"{flag}: at most {POSTMERGE_TEXT_MAX} characters ({len(value)} given)")
+
+
+def postmerge_event(args) -> dict:
+    """The postmerge event the flags describe, checked before the lock: usage errors exit 2."""
+    if not args.by.strip():
+        raise FactoryError("--by: expected a name")
+    check_text("--reason", args.reason)
+    check_text("--ref", args.ref)
+    if args.void is not None:
+        extra = [f for f, v in (("--cause", args.cause), ("--ref", args.ref), ("--at", args.at)) if v is not None]
+        if extra:
+            raise FactoryError(f"{', '.join(extra)}: --void takes only --reason")
+        if args.reason is None:
+            raise FactoryError("--void needs --reason")
+        return {"kind": "postmerge", "outcome": "void", "by": args.by, "voids": args.void, "reason": args.reason}
+    if args.outcome == "merged":
+        extra = [f for f, v in (("--cause", args.cause), ("--reason", args.reason)) if v is not None]
+        if extra:
+            raise FactoryError(f"{', '.join(extra)}: only a rolled-back or reverted outcome takes {'these' if len(extra) > 1 else 'this'}")
+    else:
+        missing = [f for f, v in (("--cause", args.cause), ("--reason", args.reason)) if v is None]
+        if missing:
+            raise FactoryError(f"--outcome {args.outcome} needs {' and '.join(missing)}")
+    ev: dict = {"kind": "postmerge", "outcome": args.outcome, "by": args.by}
+    if args.at is not None:
+        at = parse_time(args.at)
+        if at is None:
+            raise FactoryError(f"--at {args.at!r}: expected an ISO 8601 date or time")
+        if at > now():
+            raise FactoryError(f"--at {args.at!r} is in the future")
+        ev["at"] = iso(at)
+    for key in ("ref", "cause", "reason"):
+        if getattr(args, key) is not None:
+            ev[key] = getattr(args, key)
+    return ev
+
+
+def postmerge_target(events: list[dict], args) -> dict:
+    """The run record a postmerge event is about, amendments applied."""
+    records = effective_records(events)
+    if args.task is not None:
+        runs = [r for r in records if r.get("task") == args.task and "stages" in r]
+        if not runs:
+            raise FactoryError(f"--task {args.task!r}: no run record has this task id")
+        rec = runs[-1]
+    else:
+        rec = next((r for r in records if r["seq"] == args.seq), None)
+        if rec is None:
+            raise FactoryError(f"seq {args.seq} is not a record", FINDINGS)
+        if "stages" not in rec:
+            raise FactoryError(f"seq {args.seq} is a task record; postmerge is for run records", FINDINGS)
+    status = rec.get("status", "completed")
+    if status != "completed":
+        raise FactoryError(f"seq {rec['seq']} is a {status} run; only a completed run can merge", FINDINGS)
+    return rec
+
+
+def check_postmerge(events: list[dict], target: int, ev: dict, at_given: bool) -> None:
+    """Refuse an event that contradicts the run's live events (exit 1)."""
+    if ev["outcome"] == "void":
+        victim = next((e for e in events if e["seq"] == ev["voids"]), None)
+        if victim is None or victim.get("kind") != "postmerge" or victim.get("target") != target:
+            raise FactoryError(f"--void {ev['voids']}: not a postmerge event of run seq {target}", FINDINGS)
+        if victim.get("outcome") == "void":
+            raise FactoryError(f"--void {ev['voids']}: that event is a void; a void cannot be voided", FINDINGS)
+        if any(e.get("kind") == "postmerge" and e.get("outcome") == "void" and e.get("voids") == victim["seq"] for e in events):
+            raise FactoryError(f"--void {ev['voids']}: that event is already voided", FINDINGS)
+        return
+    state = postmerge_states(events).get(target)
+    when = event_time(ev)
+    if state is None:
+        return
+    if ev["outcome"] == "merged":
+        if state["merged"] is not None:
+            raise FactoryError(f"run seq {target} already has a merged event (seq {state['merged']['seq']})", FINDINGS)
+        first = min((event_time(e) for e in state["backouts"]), default=None)
+        if first is not None and when > first:
+            hint = "" if at_given else "; pass --at with the time it merged"
+            raise FactoryError(f"run seq {target}: merged at {iso(when)}, after its first backout at {iso(first)}{hint}", FINDINGS)
+    elif state["merged"] is not None:
+        merged_at = event_time(state["merged"])
+        if when < merged_at:
+            raise FactoryError(f"run seq {target}: {ev['outcome']} at {iso(when)}, before it merged at {iso(merged_at)}", FINDINGS)
+
+
 def cmd_scorecard(args) -> int:
     policy = load_policy(args.policy)
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
@@ -804,7 +993,18 @@ def cmd_scorecard(args) -> int:
                 return OK
             return report_and_apply(ramp, policy, apply=False, as_json=args.json, ckey=ckey)
     built = build_record(args) if sub == "record" else None  # every check before the lock, so a refusal writes nothing
+    pm = postmerge_event(args) if sub == "postmerge" else None
     with ramp:
+        if sub == "postmerge":
+            events = ramp.events()
+            rec = postmerge_target(events, args)
+            ev = {"kind": "postmerge", "target": rec["seq"], **pm}
+            ev.setdefault("ts", iso(now()))  # the time the checks compare is the time stored
+            check_postmerge(events, rec["seq"], ev, at_given=args.at is not None)
+            out = ramp.append(ev)
+            what = f"voids seq {out['voids']}" if out["outcome"] == "void" else out["outcome"]
+            sys.stdout.write(f"recorded postmerge seq {out['seq']}: run seq {rec['seq']} ({rec['task']}) {what}\n")
+            return OK
         if sub == "init":
             ckey = candidate_key(args)
             if args.require_bench and not ckey:
@@ -843,15 +1043,24 @@ def cmd_scorecard(args) -> int:
             for e in events:
                 if e.get("kind") == "record" and e.get("task") == args.task:
                     raise FactoryError(f"task {args.task!r} is already recorded (seq {e['seq']}); use `scorecard amend {e['seq']}`")
-            check_event({"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **rec})
+            check_event({"seq": len(events) + 1, "ts": iso(now()), **rec})
             ensure_started(ramp, start_step(policy))
-            ev = ramp.append(rec)
+            if args.merged:
+                seq = len(ramp.events()) + 1
+                merged = {"kind": "postmerge", "target": seq, "outcome": "merged", "by": "factory"}
+                if args.merge_ref is not None:
+                    merged["ref"] = args.merge_ref
+                ev, pm_ev = ramp.append_many([rec, merged])
+            else:
+                ev = ramp.append(rec)
             warn(warnings)
             if stamp:
                 sys.stdout.write(f"factory.yml: {stamp[0]} {stamp[1][:12]}\n")
             for name, digest in (rec.get("stamps") or {}).items():
                 sys.stdout.write(f"stamp: {name} {digest[:12]}\n")
             sys.stdout.write(f"recorded seq {ev['seq']}: {args.task}\n")
+            if args.merged:
+                sys.stdout.write(f"recorded postmerge seq {pm_ev['seq']}: run seq {ev['seq']} ({args.task}) merged\n")
             _maybe_auto_demote_candidate(ramp, policy, ev)
             return report_and_apply(ramp, policy, apply=True)
         if sub == "amend":
@@ -900,32 +1109,38 @@ def cmd_scorecard(args) -> int:
                 g = derive(ramp, policy)
                 cands = [derive(ramp, policy, model=m, role=r) for m, r in all_candidate_keys(events)]
                 warn(ramp.read_warnings)
+                counts = postmerge_counts(events)
                 if args.json:
+                    if counts is not None:
+                        g["postmerge"] = counts
                     sys.stdout.write(json.dumps({"global": g, "candidates": cands}) + "\n")
                 else:
-                    blocks = ["\n".join(_format_status(g, policy))]
+                    blocks = ["\n".join(_format_status(g, policy) + ([postmerge_line(counts)] if counts else []))]
                     for c in cands:
                         blocks.append("\n".join(_format_status(c, policy)))
                     sys.stdout.write("\n\n".join(blocks) + "\n")
                 return OK
             ckey = candidate_key(args)
-            code = report_and_apply(ramp, policy, apply=False, as_json=args.json, ckey=ckey)
+            code = report_and_apply(ramp, policy, apply=False, as_json=args.json, ckey=ckey, postmerge=ckey is None)
             warn(ramp.read_warnings)
             return code
     return USAGE  # pragma: no cover
 
 
 def report_and_apply(ramp: Ramp, policy: dict | None, apply: bool, as_json: bool = False,
-                     ckey: tuple[str, str] | None = None) -> int:
+                     ckey: tuple[str, str] | None = None, postmerge: bool = False) -> int:
     model, role = ckey if ckey else (None, None)
     state = derive(ramp, policy, model=model, role=role)
     if apply and policy and state["demote_eligible"] and not policy["demote"]["needs_human"]:
         change_step(ramp, policy, state["step"] - 1, "demote (policy)", "factory", model=model, role=role)
         state = derive(ramp, policy, model=model, role=role)
+    counts = postmerge_counts(ramp.events()) if postmerge else None
     if as_json:
+        if counts is not None:
+            state = {**state, "postmerge": counts}
         sys.stdout.write(json.dumps(state) + "\n")
         return OK
-    sys.stdout.write("\n".join(_format_status(state, policy)) + "\n")
+    sys.stdout.write("\n".join(_format_status(state, policy) + ([postmerge_line(counts)] if counts else [])) + "\n")
     return OK
 
 
