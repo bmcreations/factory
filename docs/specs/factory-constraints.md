@@ -18,9 +18,11 @@ the spec, and the pieces the work is split into.
   rewritten.
 - `factory constraints match --paths P ...` prints the active constraints whose globs can overlap
   the given paths or globs.
-- `factory plan` reads the file and, for each task of a stage marked `constraints: true`, attaches
-  the matching constraints, at most `limits.constraints.per_brief` of them, to the plan text and to
-  the `--board-file` entry.
+- `factory plan` reads the file and, for each stage marked `constraints: true`, prints the matching
+  constraints in the plan text, at most `limits.constraints.per_brief` of them, and attaches them to
+  the stage's `--board-file` entries when it has any.
+- A marked stage with `plan_task: false`, such as `spec` in the default file, has no board entry.
+  It gets the plan line, and `factory constraints list ID ...` prints the text for the brief.
 - With no constraints file, `plan` prints what 0.4.12 prints and writes the same board file.
 - `factory constraints check` reports a glob that matches no file, a glob so broad it matches every
   brief, and a constraint older than `limits.constraints.max_age_days`.
@@ -116,7 +118,7 @@ factory constraints add --id ID --text TEXT --paths GLOB [GLOB ...] --by NAME
                         [--constraints FILE] [--config PATH] [--state-dir DIR]
 factory constraints renew ID --by NAME (--from-run SEQ | --from-review CATEGORY --policy FILE)
 factory constraints retire ID --by NAME --reason TEXT
-factory constraints list [--all] [--json]
+factory constraints list [ID ...] [--all] [--json]
 factory constraints match --paths P [P ...] [--json]
 factory constraints check [--root DIR]
 ```
@@ -149,7 +151,9 @@ one withheld where it applies costs the failure it was written after.
 factory plan --ask ID [--fact ...] [--platforms A,B] [--constraints FILE] [--touch PATH ...]
 ```
 
-A stage takes a new optional key, `constraints: true`. For each task of such a stage:
+A stage takes a new optional key, `constraints: true`. Each marked stage that the plan keeps gets
+one list, or one per platform when it is a per-platform stage and platforms were given. For each
+list:
 
 1. Candidates are the active constraints that match `--touch`, or every active constraint when
    `--touch` is not given.
@@ -158,16 +162,23 @@ A stage takes a new optional key, `constraints: true`. For each task of such a s
 3. The candidates are ordered by longest literal prefix, then newest, and cut at
    `limits.constraints.per_brief`.
 
-The plan text gains one line per task that has any, and a line that identifies the file:
+The plan text gains one line per list that is not empty, and a line that identifies the file:
 
 ```
+constraints: spec beta-report-dates, shared-ids, alpha-cache-keys
 constraints: implement-beta beta-report-dates, shared-ids (+2 more)
 constraints-file: constraints.jsonl 3f9c2a71d0be
 ```
 
-The board entry gains `"constraints": [{"id", "text", "paths"}]` and, when the cap cut any,
-`"constraints_more": ["id", ...]`. `SKILL.md` gets the recipe: include each constraint's text and
-paths in that task's brief, and name the ids in `constraints_more`.
+`build_plan` makes no board entry for a stage with `plan_task: false`, and prints its `uses` in the
+plan text all the same. Constraints follow that: the default file's `spec` stage gets the plan line
+and nothing in the board file, and `factory constraints list ID ...` prints the text and paths of
+the ids on that line. A stage with a plan task also gets, on each of its board entries,
+`"constraints": [{"id", "text", "paths"}]` and, when the cap cut any,
+`"constraints_more": ["id", ...]`.
+
+`SKILL.md` gets the recipe: include each constraint's text and paths in the brief for that stage or
+task, taken from the board entry or from `constraints list`, and name the ids that the cap left out.
 
 The core has no splitter stage: the orchestrator splits work under the slices rule and gives each
 slice its owned paths. Two recipe lines cover it. The spec stage is marked, so whoever draws the
@@ -192,15 +203,15 @@ slice boundaries sees the constraints first. After the split, `factory constrain
 |---|---|---|---|---|
 | 0 | appended | printed, including an empty result | no finding | as today |
 | 1 | refused: the evidence does not hold, or the id is not active | | findings | as today |
-| 2 | usage; a duplicate id; a glob that does not compile; a file that fails its schema | the same | the same | a constraints file that fails its schema |
+| 2 | usage; a duplicate id; a glob that does not compile; a file that fails its schema | the same; `list` with an id that names no constraint | the same | a constraints file that fails its schema |
 | 3 | a `v` other than 1 | the same | the same | the same |
 
 ## Numbers
 
 - The default file has no `platforms` block. With no `--touch`, every active constraint is a
-  candidate for its `spec` and `implement` tasks, so the cap is the only limit: 12 active
-  constraints give 10 in the brief and 2 listed by id. A new project has 0, and its plan output is
-  unchanged.
+  candidate for `spec` (a plan line only, since it has `plan_task: false`) and for the `implement`
+  task, so the cap is the only limit: 12 active constraints give 10 in the brief and 2 listed by
+  id. A new project has 0, and its plan output is unchanged.
 - The cap bounds a brief at 10 × 300 = 3,000 characters of constraint text.
 - A run-sourced constraint needs one completed run record. That bar is one run, on purpose low:
   what limits the list is the person who writes the line and the cap, not the evidence rule.
@@ -231,7 +242,8 @@ slice boundaries sees the constraints first. After the split, `factory constrain
   overlaps by rule though no file matches both.
 - `plan`: no file gives byte-identical output and board file on every existing fixture; `--touch`
   narrows; a per-platform task keeps only its platform's constraints on a two-platform fixture
-  (`alpha`, `beta`); the cap and `constraints_more`; an unmarked stage gets none.
+  (`alpha`, `beta`); the cap and `constraints_more`; an unmarked stage gets none; a marked stage
+  with `plan_task: false` gets a plan line and no board entry.
 - `check`: each of the three findings, and a clean file.
 - `validate`: the default file passes `--strict` with the new keys.
 

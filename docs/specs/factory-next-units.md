@@ -82,7 +82,7 @@ this one do not touch `next_cmd.py` or the run-log schema, so the order among th
 ## Owned paths
 
 - `schema/run-log.v2.schema.json` (new)
-- `lib/factory/next_cmd.py`
+- `lib/factory/next_cmd.py`, and the `next` parser in `lib/factory/cli.py`
 - `tests/` for the new cases, and the existing replay fixtures untouched
 - `skills/factory/references/next.md`, `skills/factory/SKILL.md`, `docs/cli.md`
 - `docs/specs/factory-next.md`: one line under "Changes after approval" that points here from open

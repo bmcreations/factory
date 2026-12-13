@@ -19,7 +19,8 @@ of the runs that merged, how many were backed out for a defect.
   target exits 1 and nothing is written.
 - `scorecard postmerge --void EVENT_SEQ` cancels a mistaken event by appending another; no event is
   ever rewritten.
-- `scorecard status` prints the counts: merged, backed out for a defect, backed out deliberately.
+- Once the log holds a `postmerge` event, `scorecard status` prints the counts: merged, backed out
+  for a defect, backed out deliberately.
 - `garden` gains a `run` `backout_rate` row, read under a new `postmerge` block of the garden
   policy; `garden models` gains a `backout_rate` column; `propose --metric` takes
   `run:backout_rate`.
@@ -130,7 +131,8 @@ factory scorecard ... record --task ID ... [--merged [--merge-ref TEXT]]
 - `SKILL.md` gains the recipe: pass `--merged` when the run's change merged before the run ended;
   when it merges later, or is backed out, whoever learns of it runs `scorecard postmerge`.
 
-`scorecard status` gains one line, and the same object under `--json`:
+Once the log holds a `postmerge` event, `scorecard status` prints one more line, and the same
+counts as an object under `--json`. With none, its output is what 0.4.12 prints.
 
 ```
 postmerge: 14 merged of 19 completed runs; backed out 2 (defect 1, deliberate 1)
