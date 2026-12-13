@@ -838,12 +838,78 @@ class ReviewFindings(Card):
 
     def test_a_record_without_review_findings_has_no_key_and_the_ramp_is_unchanged(self):
         self.run_rec("r1", *ALL_ROLES)
-        self.assertNotIn("review_findings", self.last_record())
+        r1 = self.last_record()
+        self.assertNotIn("review_findings", r1)
+        self.assertEqual((r1["findings"], r1["worst"]), (0, "none"))
         before = self.status()
         self.run_rec("r2", "--review-finding", "1:correctness:blocker:3", *ALL_ROLES)
         rec = self.last_record()
-        self.assertEqual((rec["findings"], rec["worst"], rec["fix_rounds"], rec["first_run_pass"]), (0, "none", 0, True))
+        self.assertEqual((rec["findings"], rec["worst"], rec["fix_rounds"], rec["first_run_pass"]), (3, "blocker", 0, True))
         self.assertEqual(self.status(), before)
+
+    def test_run_record_derives_findings_and_worst_from_review_findings(self):
+        # single pass, mixed severities
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:major:1",
+                                    "--review-finding", "1:style:minor:1", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"]), (2, "major"))
+
+        # multi-pass, highest severity in pass 1
+        code, _, err = self.run_rec("r2", "--review-finding", "1:correctness:major:2",
+                                    "--review-finding", "1:test-coverage:minor:1",
+                                    "--review-finding", "2:style:nit:3", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"]), (6, "major"))
+
+        # multi-pass, highest severity in pass 2 (blocker > major > minor > nit)
+        code, _, err = self.run_rec("r3", "--review-finding", "1:style:nit:1",
+                                    "--review-finding", "2:security:blocker:2",
+                                    "--review-finding", "2:correctness:major:1", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"]), (4, "blocker"))
+
+    def test_explicit_findings_and_worst_override_review_findings(self):
+        # both explicit
+        code, _, err = self.run_rec("r1", "--review-finding", "1:correctness:minor:1",
+                                    "--findings", "5", "--worst", "blocker", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"]), (5, "blocker"))
+
+        # explicit 0/none override
+        code, _, err = self.run_rec("r2", "--review-finding", "1:style:nit:2",
+                                    "--findings", "0", "--worst", "none", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"]), (0, "none"))
+
+        # partial explicit: --findings only derives --worst; --worst only derives --findings
+        code, _, err = self.run_rec("r3", "--review-finding", "1:correctness:minor:2",
+                                    "--findings", "4", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.last_record()["findings"], self.last_record()["worst"]), (4, "minor"))
+
+        code, _, err = self.run_rec("r4", "--review-finding", "1:correctness:minor:2",
+                                    "--worst", "major", *ALL_ROLES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.last_record()["findings"], self.last_record()["worst"]), (2, "major"))
+
+        # inconsistent partial overrides are refused and write nothing
+        before = (self.state / "ramp-log.yml").read_bytes()
+        for extra in (("--findings", "0"), ("--worst", "none")):
+            code, _, err = self.run_rec("r-bad", "--review-finding", "1:correctness:minor:1", *extra, *ALL_ROLES)
+            self.assertEqual(code, 2, f"{extra}: {err}")
+            self.assertIn("--findings and --worst disagree", err)
+        self.assertEqual((self.state / "ramp-log.yml").read_bytes(), before)
+
+    def test_task_record_defaults_findings_and_worst_when_omitted(self):
+        code, _, err = self.sc("record", "--task", "t1", "--first-run", "pass", "--fix-rounds", "0")
+        self.assertEqual(code, 0, err)
+        rec = self.last_record()
+        self.assertEqual((rec["findings"], rec["worst"]), (0, "none"))
 
     def test_a_task_record_refuses_review_findings(self):
         code, _, err = self.rec("t1", 0, "pass", 0, "none", "--review-finding", "1:correctness:major:1")

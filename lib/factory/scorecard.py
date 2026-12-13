@@ -435,6 +435,13 @@ def review_findings(items: list[str], what: str) -> list[dict]:
     return out
 
 
+def summarize_review_findings(items: list[dict]) -> tuple[int, str]:
+    """Derive summary (findings, worst) from parsed review_findings entries."""
+    if not items:
+        return 0, "none"
+    return sum(e["count"] for e in items), max((e["severity"] for e in items), key=SEVERITIES.index)
+
+
 def bool_value(raw: str, what: str) -> bool:
     if raw not in ("true", "false"):
         raise FactoryError(f"{what}: expected true or false")
@@ -615,10 +622,15 @@ def build_record(args) -> tuple[dict, tuple[Path, str] | None]:
     if run:
         fields = run_fields(args, found[2], Path(args.stage_lines) if args.stage_lines is not None else None)
         warnings = fields.pop("warnings")
-        rec.update(first_run_pass=fields.pop("first_run_pass"), findings=args.findings, worst=args.worst,
+        derived_findings, derived_worst = summarize_review_findings(fields.get("review_findings") or [])
+        findings = args.findings if args.findings is not None else derived_findings
+        worst = args.worst if args.worst is not None else derived_worst
+        rec.update(first_run_pass=fields.pop("first_run_pass"), findings=findings, worst=worst,
                    fix_rounds=fields.pop("fix_rounds"), overridden=args.overridden, status=args.status, **fields)
     else:
-        rec.update(first_run_pass=args.first_run == "pass", findings=args.findings, worst=args.worst,
+        findings = args.findings if args.findings is not None else 0
+        worst = args.worst if args.worst is not None else "none"
+        rec.update(first_run_pass=args.first_run == "pass", findings=findings, worst=worst,
                    fix_rounds=args.fix_rounds, overridden=args.overridden, status=args.status)
         if args.role:
             rec["role"] = args.role
