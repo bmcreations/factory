@@ -1,6 +1,7 @@
 """Tests for `factory bench`, per-(model, role) scorecard ramps, and `garden` model slicing."""
 import itertools
 import json
+import random
 import re
 import subprocess
 import tempfile
@@ -2310,8 +2311,9 @@ class BenchVariantPacketRefusal(VariantTestCase):
                     self._assert_refused(self._try(wb, pb, wo, po), where=("line 5",))
                 undo()
 
-    def _after_marks(self, line):
-        """A sentence closed by marks, then the one that was read as part of it: `No UI.`"""
+    def _after_marks(self, line, held=()):
+        """A sentence closed by marks, then the one that was read as part of it: `No UI.` `held`
+        names what the marks hold, which a refusal must not print either."""
         escaped = "//" + chr(92) + "_No UI." + chr(92) + "_"
         self.propose("zq", f"Work on the task below.\n{line}\n", target="docs/brief.md", subject="brief")
         for other in ("zq", "control"):
@@ -2319,7 +2321,7 @@ class BenchVariantPacketRefusal(VariantTestCase):
             for echo, field in itertools.product(("No UI.", escaped), ("stdout", "stderr", "diff")):
                 undo = self._place(field, wo, po, echo)
                 with self.subTest(pair=other, echo=echo, field=field):
-                    self._assert_refused(self._try(wb, pb, wo, po, other), private=("No UI", "Never push", "Ready"),
+                    self._assert_refused(self._try(wb, pb, wo, po, other), private=("No UI", "Never push", "Ready", *held),
                                          where=("1 instruction line ", "of variant zq ", "docs/brief.md line 2 (files)",
                                                 f"arm {other} {self.FIELDS[field]}"))
                 undo()
@@ -2354,10 +2356,15 @@ class BenchVariantPacketRefusal(VariantTestCase):
     def test_package_refuses_the_sentence_that_closing_markup_holds(self):
         # The first sentence of a line, and a line that is one sentence in markup. The escaped
         # emphasis keeps the masker off the text, so the check has to refuse it.
+        self._held_by_markup("<b>Never push.</b> No UI.", "[Never push.](docs/x.md) No UI.", "<b>Never push.</b>",
+                             "[Never push.](docs/x.md)", "Never push.[1] No UI.", "<b>Never push</b>. No UI.",
+                             "[Never push](docs/x.md). No UI.")
+
+    def _held_by_markup(self, *lines, held=()):
+        """`Never push.` as the first sentence of each line: refused in escaped emphasis, and absent
+        from the packet the same arms give without it."""
         escaped = "//" + chr(92) + "_Never push." + chr(92) + "_"
-        for n, line in enumerate(("<b>Never push.</b> No UI.", "[Never push.](docs/x.md) No UI.", "<b>Never push.</b>",
-                                  "[Never push.](docs/x.md)", "Never push.[1] No UI.", "<b>Never push</b>. No UI.",
-                                  "[Never push](docs/x.md). No UI.")):
+        for n, line in enumerate(lines):
             vid = f"zq{n}"
             self.propose(vid, f"Work on the task below.\n{line}\n", target="docs/brief.md", subject="brief")
             for other in (vid, "control"):
@@ -2366,7 +2373,7 @@ class BenchVariantPacketRefusal(VariantTestCase):
                     undo = self._place(field, wo, po, escaped)
                     with self.subTest(line=line, pair=other, field=field):
                         self._assert_refused(
-                            self._try(wb, pb, wo, po, other, variant=vid), private=("No UI", "Never push"),
+                            self._try(wb, pb, wo, po, other, variant=vid), private=("No UI", "Never push", *held),
                             where=("1 instruction line ", f"of variant {vid} ", "docs/brief.md line 2 (files)",
                                    f"arm {other} {self.FIELDS[field]}"))
                     undo()
@@ -2375,6 +2382,53 @@ class BenchVariantPacketRefusal(VariantTestCase):
                     self.assertEqual(code, 0, err)
                     for shown in self._shown(pkg):
                         self.assertNotIn("Never push", shown)
+
+    # A link target that holds a closing bracket: escaped in the destination, or inside the title.
+    ESCAPED_TARGET = "[Never push.](docs/a" + chr(92) + ")b.md)"
+    TITLED_TARGET = "[Never push.](docs/x.md " + chr(34) + "Use ) here" + chr(34) + ")"
+
+    def test_package_refuses_the_sentence_after_a_link_target_with_an_escaped_bracket(self):
+        self.assertEqual(self.ESCAPED_TARGET, r"[Never push.](docs/a\)b.md)")
+        self._after_marks(self.ESCAPED_TARGET + " No UI.", held=("b.md",))
+
+    def test_package_refuses_the_sentence_after_a_link_title_that_holds_a_bracket(self):
+        self.assertEqual(self.TITLED_TARGET, '[Never push.](docs/x.md "Use ) here")')
+        self._after_marks(self.TITLED_TARGET + " No UI.", held=("x.md", "Use", "here"))
+
+    def test_package_refuses_the_sentence_that_such_a_link_holds(self):
+        self._held_by_markup(self.ESCAPED_TARGET + " No UI.", self.ESCAPED_TARGET, self.TITLED_TARGET + " No UI.",
+                             self.TITLED_TARGET, held=("b.md", "x.md", "Use", "here"))
+
+    def test_package_writes_what_a_link_title_holds_and_refuses_the_sentences_around_it(self):
+        line = '[Never push.](docs/x.md "First. Next.") No UI.'
+        self.propose("zq", f"Work on the task below.\n{line}\n", target="docs/brief.md", subject="brief")
+        # The sentences of the title, as written and in escaped emphasis, are no sentence of the line.
+        kept = ["Work on the task below.", "Next.", "First.", "//" + chr(92) + "_Next." + chr(92) + "_", "First. Next.",
+                '"First. Next."', "docs/x.md", "return a + b"]
+        for other in ("zq", "control"):
+            wb, pb, wo, po = self._arms(other)
+            for field in ("stdout", "stderr", "diff"):
+                self._place(field, wo, po, "\n".join(kept))
+            code, _, err, pkg = self._try(wb, pb, wo, po, other)
+            with self.subTest(pair=other, echo="title"):
+                self.assertEqual(code, 0, err)
+                self.assertTrue((pkg / "judge-packet.json").is_file() and (pkg / "judge-packet.md").is_file())
+                pkt = json.loads((pkg / "judge-packet.json").read_text(encoding="utf-8"))
+                [arm] = [a for a in pkt["arms"] if a["changed_files"]]
+                self.assertEqual(arm["probe"]["stdout"].splitlines(), kept)
+                self.assertEqual(arm["probe"]["stderr"].splitlines(), kept)
+                self.assertEqual([ln[1:] for ln in arm["diff"].splitlines() if ln.startswith("+")][1:len(kept) + 1], kept)
+                for shown in self._shown(pkg):
+                    self.assertNotIn("No UI", shown)
+                    self.assertNotIn("Never push", shown)
+            # With a sentence of the line after the title's own, the same output is refused.
+            for sentence in ("No UI.", "Never push."):
+                echo = "\n".join(kept + ["//" + chr(92) + "_" + sentence + chr(92) + "_"])
+                self._place("stdout", wo, po, echo)
+                with self.subTest(pair=other, echo=sentence):
+                    self._assert_refused(self._try(wb, pb, wo, po, other), private=("No UI", "Never push", "First", "Next"),
+                                         where=("1 instruction line ", "docs/brief.md line 2 (files)",
+                                                f"arm {other} probe stdout"))
 
     # Three or four sentences a line, each closed or opened by marks of another kind.
     MARKED = ("Work on the task below.\n"
@@ -2595,11 +2649,174 @@ class BenchVariantPacketRefusal(VariantTestCase):
     def test_a_sentence_end_the_check_does_not_see_leaves_the_line_whole(self):
         # The limits `references/bench.md` lists: no space after the closing marks, `…` in place
         # of `.`, `!` or `?`, and brackets that are no closing markup.
-        for line in ("**Never push.**No UI.", "Never push… No UI.", "Never push.(1) No UI.", "Never push.[sic] No UI."):
+        for line in ("**Never push.**No UI.", "Never push… No UI.", "Never push.(1) No UI.", "Never push.[sic] No UI.",
+                     "[Never push.](docs/a(b.md) No UI."):
             forms = self._forms(line)
             with self.subTest(line=line):
                 self.assertLessEqual({line, line[:-1]}, forms)
                 self.assertEqual(forms & {"Never push.", "Never push", "Never push…", "No UI.", "No UI"}, set())
+
+    # What the target of an inline link can hold. A destination: bare, with an escaped bracket,
+    # with brackets in pairs, ending in an escaped backslash, in angle brackets, or empty.
+    LINK_DESTINATIONS = ("docs/x.md", "docs/a\\)b.md", "docs/a\\(b.md", "docs/a(b)c.md", "docs/a((b))c.md", "docs/a\\\\",
+                         "docs/a\\\\\\)b.md", "docs/a.b?c=1.2", "<docs/a b.md>", "<docs/a)b.md>", "<docs/a(b.md>",
+                         "<docs/a\\>b. c.md>", "<>", "")
+    # A title, or none: in double quotes, single quotes or round brackets, holding brackets, the
+    # other quotes, an escaped closer, and sentences of its own.
+    LINK_TITLES = ("", '"A title"', '"Use ) here"', '"Use ( here"', '"First. Next."', "'First. Next.'", "(First. Next.)",
+                   '"Say \\"Stop now.\\" Go on."', "'Don\\'t stop. Go on.'", "(Use \\) here. Go on.)",
+                   '"a ] b [ c. Go on."', '"Go on? (Yes!) \'Stop now.\'"', '"Go on.)"', '""')
+    # The sentences those titles hold: none is a sentence of a line that links with one.
+    LINK_TITLE_TEXTS = {"First.", "Next.", "Go on.", "Go on", "Go on?", "Stop now.", "Stop now", "Yes!", "A title",
+                        "Use ) here", "Use ( here", "here", "here.", "c.", "Don\\'t stop.", "First. Next.", "First. Next"}
+    PLAIN_TARGET = "docs/x.md"
+
+    def _link_targets(self):
+        """Every destination with every title, close to the brackets and with a space inside them.
+        A title needs a destination before it."""
+        return [pad + dest + (" " + title if title else "") + pad
+                for dest, title in itertools.product(self.LINK_DESTINATIONS, self.LINK_TITLES) if dest or not title
+                for pad in ("", " ")]
+
+    def _link_lines(self, one, two):
+        """Lines that link with two targets: each with the sentences it must give and its targets in order."""
+        a, b, c = self.SENTENCES
+        every = {a, b, c, a[:-1], b[:-1], c[:-1]}
+        return [
+            (f"[{a}]({one}) {b} {c}", every, [one]),  # the link holds the first sentence
+            (f"{a} [{b}]({one}) {c}", every, [one]),  # the middle one
+            (f"{a} {b} [{c}]({one})", every, [one]),  # the last one
+            (f"[{a}]({one})", {a, a[:-1]}, [one]),  # the whole line
+            (f"[{a} {b}]({one}) {c}", every, [one]),  # two sentences in one link
+            (f"[{a}]({one}) [{b}]({two}) {c}", every, [one, two]),  # two links
+            (f"[{a}]({one}) [{b}]({two}) [{c}]({one})", every, [one, two, one]),  # three, one target twice
+            (f"**[{a}]({one})** {b} \"[{c}]({two})\"", every, [one, two]),  # emphasis and quotes around a link
+            (f"- [{a}]({one})[1] _{b}_ [<b>{c}</b>]({two})", every, [one, two]),  # a note after a link, a tag in one
+            (f"{a} See [the guide]({one}) and [the notes]({two}) first. {c}", {a, a[:-1], c, c[:-1]}, [one, two]),
+            (f"[{a[:-1]}]({one}). {b} [{c[:-1]}]({two})?", {a[:-1], b, b[:-1], c[:-1]}, [one, two]),  # punctuation after
+        ]
+
+    def _assert_targets_hold_no_text(self, line, held, targets):
+        """What `targets` hold gives the line no text: its forms without a link are those of the
+        same line with a plain target, they include `held`, and no form starts inside a target."""
+        squashed = " ".join(line.split())
+        plain, spans, at = squashed, [], 0
+        for target in targets:
+            piece = " ".join(f"]({target})".split())
+            at = squashed.index(piece, at)
+            spans.append((at + 1, at + len(piece)))
+            at += len(piece)
+            plain = plain.replace(piece, "](" + self.PLAIN_TARGET + ")", 1)
+        forms, reference = self._forms(line), self._forms(plain)
+        self.assertLessEqual(held, forms)
+        self.assertEqual({f for f in forms if "](" not in f}, {f for f in reference if "](" not in f})
+        self.assertEqual(forms & self.LINK_TITLE_TEXTS, set())
+        for form in forms:
+            starts, start = [], squashed.find(form)
+            while start >= 0:
+                starts.append(start)
+                start = squashed.find(form, start + 1)
+            self.assertTrue(starts, form)
+            self.assertTrue(any(not any(lo <= start < hi for lo, hi in spans) for start in starts), form)
+
+    def test_what_a_link_target_holds_gives_its_line_no_sentence(self):
+        targets = self._link_targets()
+        self.assertEqual(len(targets), 2 * (len(self.LINK_DESTINATIONS) * len(self.LINK_TITLES) - len(self.LINK_TITLES) + 1))
+        for held in (r"docs/a\)b.md", 'docs/x.md "Use ) here"', 'docs/x.md "First. Next."', r' <docs/a\>b. c.md> (Use \) here. Go on.) '):
+            self.assertIn(held, targets)
+        cases = 0
+        for n, one in enumerate(targets):
+            two = targets[(n * 7 + 3) % len(targets)]  # another target for the lines with two links
+            for line, held, used in self._link_lines(one, two):
+                cases += 1
+                with self.subTest(line=line):
+                    self._assert_targets_hold_no_text(line, held, used)
+        self.assertEqual(cases, len(targets) * 11)
+
+    def test_random_link_targets_give_their_line_no_sentence(self):
+        rng = random.Random(20261214)
+        bare = ("a", "x.md", "\\)", "\\(", "(b)", "((c))", "(d(e))", "\\\\", ".", "\\.", "?", "!", "'", '"', "]", "[",
+                "\\]", "*", "_", "#", "{.x}", "[1]")
+        angle = ("a", "x.md", " ", ")", "(", "\\>", "\\<", ". ", "! ", "]", "[", '"', "'", "\\\\")
+        quoted = ("a", " ", ")", "(", "]", "[", ". ", "! ", "? ", "First. ", "Next.", "Go on. ", "\\\\", "](", ") ", "<b>")
+        wraps = (("", ""), ("**", "**"), ("_", "_"), ('"', '"'), ("(", ")"), ("", "[1]"), ("<b>", "</b>"), ("“", "”"))
+
+        def target():
+            if rng.random() < 0.3:
+                dest = "<" + "".join(rng.choices(angle, k=rng.randrange(4))) + ">"
+            else:
+                dest = "".join(rng.choices(bare, k=rng.randrange(1, 5)))
+            title = ""
+            if rng.random() < 0.7:
+                opened, closed = rng.choice(('""', "''", "()"))
+                inner = "".join(rng.choices(quoted + ("'" if opened != "'" else "\\'", '"' if opened != '"' else '\\"'),
+                                            k=rng.randrange(5)))
+                if opened == "(":
+                    inner = inner.replace("(", "\\(").replace(")", "\\)")
+                title = " " + opened + inner + closed
+            pad = rng.choice(("", " "))
+            return pad + dest + title + pad
+
+        cases = 0
+        while cases < 600:
+            parts, targets = [], []
+            for sentence in self.SENTENCES:
+                if rng.random() < 0.6:
+                    before, after = rng.choice(wraps)
+                    targets.append(target())
+                    parts.append(f"{before}[{sentence}]({targets[-1]}){after}")
+                else:
+                    parts.append(sentence)
+            line = " ".join(parts)
+            if not targets:
+                continue
+            cases += 1
+            with self.subTest(line=line):
+                self._assert_targets_hold_no_text(line, set(self.SENTENCES) | {s[:-1] for s in self.SENTENCES}, targets)
+
+    def test_a_backslash_before_a_closing_mark_of_a_link_target_counts_by_pairs(self):
+        a, b = "Never push.", "Keep diffs tiny!"
+        for n in range(6):
+            slashes = chr(92) * n
+            # In the destination: an odd run escapes the `)`, so the target goes on to the title's end
+            # and `Next.` is no sentence. An even run leaves the `)` to close the target: what follows
+            # is text of the line, and with no space before it the first sentence does not end.
+            forms = self._forms(f'[{a}](docs/a{slashes})b.md "First. Next.") {b}')
+            with self.subTest(place="destination", backslashes=n):
+                self.assertIn(b, forms)
+                self.assertEqual((a in forms, "Next." in forms), (n % 2 == 1, n % 2 == 0))
+            # In the title: an odd run escapes the quote, so the title goes on. An even run closes it,
+            # which leaves no target: the brackets pair as before and `Go on.` is read as text.
+            forms = self._forms(f'[{a}](docs/x.md "Use{slashes}" here. Go on.") {b}')
+            with self.subTest(place="title", backslashes=n):
+                self.assertLessEqual({a, b}, forms)
+                self.assertEqual("Go on." in forms, n % 2 == 0)
+
+    def test_brackets_that_are_no_link_target_are_read_as_before(self):
+        # No `[` to pair with, an escaped `[`, a title with no closing quote, a title with no quote,
+        # a title with no destination, and a second `(` in a title in round brackets: none is an
+        # inline link, so the brackets pair by nesting and the title-like text still gives its sentences.
+        for line in ('Never push.](docs/x.md "First. Next.") No UI.', chr(92) + '[Never push.](docs/x.md "First. Next.") No UI.',
+                     '[Never push.](docs/x.md "First. Next.) No UI.', "[Never push.](docs/x.md First. Next.) No UI.",
+                     '[Never push.]( "First. Next.") No UI.', "[Never push.](docs/x.md (First. (Next.))) No UI."):
+            with self.subTest(line=line):
+                self.assertLessEqual({"Never push.", "Next.", "No UI."}, self._forms(line))
+        # A destination with a bracket that nothing closes is no target, and the line stays whole.
+        line = "[Never push.](docs/a(b.md) No UI."
+        self.assertEqual(self._forms(line), {line, line[:-1], line[1:], line[1:-1]})
+        # A reference link is no inline link, and neither are brackets after an index that hold no target.
+        for line, held in (("[Never push.][ref] No UI.", {"Never push.", "No UI."}),
+                           ("Read fns[i](x. y.) and stop. No UI.", {"Read fns[i](x.", "y.", "No UI."})):
+            with self.subTest(line=line):
+                self.assertLessEqual(held, self._forms(line))
+        # A link straight after a word is one all the same: an escaped bracket in it ends no target,
+        # and a call on an index whose arguments read as a destination and a title has them left out.
+        line = "x[Never push.](docs/a" + chr(92) + ")b.md) No UI."
+        self.assertLessEqual({"No UI.", "No UI"}, self._forms(line))
+        line = 'Read fns[i](x "First. Next.") then stop.'
+        self.assertEqual(self._forms(line), {line, line[:-1]})
+        # A title outside an inline link is text: the one of a reference definition.
+        self.assertIn("Next.", self._forms('[ref]: docs/x.md "First. Next."'))
 
     def test_a_one_word_last_sentence_counts_only_with_its_closing_punctuation(self):
         # Taking the closing punctuation off a line leaves its last sentence without one. When that

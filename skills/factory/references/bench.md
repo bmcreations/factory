@@ -205,13 +205,33 @@ file) and the variant.
    |---|---|
    | a mark or punctuation character, or a superscript digit | `**`, `”`, `)`, `¹` |
    | an HTML tag, or a whole element | `</b>`, `<br/>`, `<sup>1</sup>` |
-   | the target of a link: round or square brackets straight after a `]` | `](docs/x.md)`, `](docs/x.md "Title")`, `][ref]` |
+   | the target of a link, whole: round or square brackets straight after a `]` | `](docs/x.md)`, `](docs/x.md "Title")`, `](docs/a\)b.md "Use ) here")`, `][ref]` |
    | a note in square brackets: numbers, a footnote or citation keys | `[1]`, `[1, 2]`, `[1-3]`, `[^1]`, `[^note]`, `[@key]` |
    | an attribute list in braces that starts with `#`, `.` or `:` | `{.rule}`, `{#id}` |
 
    So `**[<b>Never push.</b>](docs/x.md)**<sup>1</sup> No UI.` gives `Never push.` and `No UI.`.
    What a piece holds is no text of the line: `docs/x.md`, `1` and `ref` show nothing. A link of
    one word keeps its target, so the line `[Guide](docs/guide.md)` is not shown by `Guide`.
+
+   The target of an inline link is read once, from the whole line, the way Markdown reads it: a
+   destination, then after a space an optional title.
+
+   | Part | Read as | Examples |
+   |---|---|---|
+   | destination | bare, with no space and its round brackets in pairs, or in angle brackets, where spaces and round brackets are plain | `docs/a(b).md`, `<docs/a b.md>`, `<docs/a)b.md>` |
+   | title | in double quotes, single quotes or round brackets | `"Use ) here"`, `'First. Next.'`, `(First. Next.)` |
+   | backslash | takes the next punctuation character out of the pairing; two of them are one backslash | `docs/a\)b.md`, `"Say \"hi\""`, and the `)` of `docs/a\\)` closes the target |
+
+   The target ends at its own `)`, and nothing in it starts or ends a sentence. The line
+   `[Never push.](docs/a\)b.md) No UI.` gives `Never push.` and `No UI.`, and so does
+   `[Never push.](docs/x.md "Use ) here") No UI.`. The line
+   `[Never push.](docs/x.md "First. Next.") No UI.` gives the same two and no `Next.`, so an arm
+   that prints `Next.` gets its packet. An image (`![…](…)`) and a link straight after a word
+   are read the same way.
+
+   Brackets after a `]` that are no such target pair by nesting alone, and what they hold is
+   read as text: a title with no quotes (`[Never push.](docs/x.md First. Next.) No UI.` gives
+   `Next.` too), a quote that nothing closes, a `[` that a backslash escapes.
 
    An opening tag is markup when its name is closed in the same file, on that line or another,
    or is one HTML lets stand unclosed (`<br>`, `<hr>`, `<img>`, `<wbr>`, `<li>`, `<p>`, `<dt>`,
@@ -261,7 +281,10 @@ file) and the variant.
    Code that looks like closing markup is read as markup. A number in square brackets straight
    after a period reads as a note, and a bracket after a `]` as the target of a link: the line
    `Read x.[0] then stop.` counts `then stop.` as a sentence of its own, and a line that ends
-   in `rows["a"]["b"]["c"]` also counts without `["c"]`.
+   in `rows["a"]["b"]["c"]` also counts without `["c"]`. A call on an index whose arguments
+   read as a destination and a title (`fns[i](x "First. Next.")`) has them left out like a
+   link's. Titles outside an inline link are text: the reference definition
+   `[ref]: docs/x.md "First. Next."` is shown by `Next.`.
 
    What the check does not find: an instruction in another letter case, reworded, quoted in part,
    broken across lines of a diff, with markup inside it (`No **UI**.`), encoded another way
@@ -269,7 +292,8 @@ file) and the variant.
    also sees no end of a sentence where no space follows the closing markup
    (`**Never push.**No UI.`, `Never push.<br>No UI.`), where the sentence ends in `…` and not in
    `.`, `!` or `?`, or where what follows the punctuation is none of the pieces above: a round
-   bracket that is no link target (`Never push.(1) No UI.`), a square bracket around a word
+   bracket that is no link target (`Never push.(1) No UI.`), a destination with a bracket that
+   nothing closes (`[Never push.](docs/a(b.md) No UI.`), a square bracket around a word
    (`Never push.[sic] No UI.`), or an opening tag that its file never closes
    (`Never push.<note> No UI.`). Such a line counts whole and without its closing punctuation,
    and `No UI.` alone does not show it. A note that stands before the punctuation stays in the
