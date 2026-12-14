@@ -202,9 +202,15 @@ class AddInputs(Constraints):
 class ReadFile(Constraints):
     def test_an_unsupported_version_exits_3(self):
         self.lines(event("a-rule", ["src/**"]), dict(event("b-rule", ["src/**"]), v=2))
-        code, _, err = self.c("list", config=None)
-        self.assertEqual(code, 3)
-        self.assertIn(":2: unsupported constraints version 2", err)
+        before = Path(self.file).read_bytes()
+        for args in (("list",), ("match", "--paths", "src/x"), ("check",),
+                     ("add", "--id", "c-rule", "--text", "t", "--paths", "src/**", "--by", "t", "--from-run", "1"),
+                     ("renew", "a-rule", "--by", "t", "--from-run", "1"),
+                     ("retire", "a-rule", "--by", "t", "--reason", "r")):
+            code, _, err = self.c(*args, config=DEFAULT if args[0] == "check" else None)
+            self.assertEqual(code, 3, args)
+            self.assertIn(":2: unsupported constraints version 2", err)
+        self.assertEqual(Path(self.file).read_bytes(), before)
 
     def test_a_schema_failure_bad_json_or_bad_order_exits_2(self):
         cases = [
