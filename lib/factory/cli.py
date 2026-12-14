@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .bench import BENCH_VERDICTS, cmd_bench
 from .common import FactoryError, USAGE, resolve_config
+from .constraints import cmd_constraints
 from .derive import cmd_derive
 from .garden import cmd_garden
 from .guard_cmd import cmd_guard
@@ -82,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="decide a fact; repeatable")
     pl.add_argument("--platforms", help="comma-separated platforms the task touches")
     pl.add_argument("--board-file", metavar="OUT.json", help="write a `vercel board tasks create --file` payload")
+    pl.add_argument("--constraints", metavar="FILE", help="the constraints file (default: constraints.jsonl beside factory.yml)")
+    pl.add_argument("--touch", nargs="+", metavar="PATH", help="paths or globs the task will change; only constraints that "
+                    "overlap them are attached")
     sc = sub.add_parser("scorecard", help="keep an append-only ramp log and derive streaks from it")
     sc.add_argument("--policy", help="a ramp policy file (schema/ramp-policy.v1.schema.json); without one only counters are shown")
     sc.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
@@ -176,6 +180,38 @@ def build_parser() -> argparse.ArgumentParser:
     gm.add_argument("--note")
     gv = gsub.add_parser("verify", help="compare the runs before and after an entry's edit; writes nothing")
     gv.add_argument("id", type=int_arg, metavar="ID", help="the seq of the improvement event")
+    co = sub.add_parser("constraints", help="keep rules about paths, learned from past runs, that plan attaches to "
+                        "the briefs of marked stages")
+    cosub = co.add_subparsers(dest="constraints_cmd", required=True, parser_class=Parser)
+    cfile = Parser(add_help=False)
+    cfile.add_argument("--constraints", metavar="FILE", help="the constraints file (default: constraints.jsonl beside factory.yml)")
+    cfile.add_argument("--config", help="factory.yml (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
+    cev = Parser(add_help=False)
+    cev.add_argument("--by", required=True, metavar="NAME")
+    cev.add_argument("--state-dir", help="where the ramp log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    cev.add_argument("--policy", help="the garden policy --from-review is judged under (schema/garden-policy.v1.schema.json)")
+    cevsrc = cev.add_mutually_exclusive_group(required=True)
+    cevsrc.add_argument("--from-run", type=positive_int_arg, metavar="SEQ", help="a completed run record of this project")
+    cevsrc.add_argument("--from-review", metavar="CATEGORY", help="a review category the garden reports as a finding")
+    ca = cosub.add_parser("add", parents=[cfile, cev], help="append a constraint, citing the evidence for it")
+    ca.add_argument("--id", required=True, help="lowercase letters, digits and '-', at most 40 characters")
+    ca.add_argument("--text", required=True, help="one line of at most 300 characters, an instruction a worker can follow")
+    ca.add_argument("--paths", required=True, nargs="+", metavar="GLOB", help="1 to 8 globs the constraint applies to")
+    cr = cosub.add_parser("renew", parents=[cfile, cev], help="restart a constraint's age with fresh evidence")
+    cr.add_argument("id", metavar="ID")
+    ct = cosub.add_parser("retire", parents=[cfile], help="end a constraint")
+    ct.add_argument("id", metavar="ID")
+    ct.add_argument("--by", required=True, metavar="NAME")
+    ct.add_argument("--reason", required=True, help="one line of at most 200 characters")
+    cl = cosub.add_parser("list", parents=[cfile], help="print the active constraints, or the ones named")
+    cl.add_argument("ids", nargs="*", metavar="ID")
+    cl.add_argument("--all", action="store_true", help="include retired constraints")
+    cl.add_argument("--json", action="store_true")
+    cm = cosub.add_parser("match", parents=[cfile], help="print the active constraints whose globs overlap the inputs")
+    cm.add_argument("--paths", required=True, nargs="+", metavar="P", help="paths or globs")
+    cm.add_argument("--json", action="store_true")
+    cc = cosub.add_parser("check", parents=[cfile], help="report broad, stale and, with --root, dead constraint globs")
+    cc.add_argument("--root", metavar="DIR", help="the checkout the globs are relative to; checks that each matches a file")
     pf = sub.add_parser(
         "preflight",
         help="check that a spec opens with GOAL, DONE MEANS, NEVER and OWNER, and that each check of a gate has its input",
@@ -363,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_scorecard(args)
         if args.cmd == "garden":
             return cmd_garden(args)
+        if args.cmd == "constraints":
+            return cmd_constraints(args)
         if args.cmd == "migrate":
             return cmd_migrate(args)
         if args.cmd == "preflight":

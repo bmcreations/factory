@@ -174,6 +174,33 @@ def glob_match(glob: str, path: str) -> bool:
     return g is not None and g.match(path)
 
 
+def literal_prefix(g: Glob) -> list[str]:
+    """The leading segments of a compiled glob that hold no wildcard, as text."""
+    out = []
+    for seg in g.segs:
+        if seg is _DSTAR or any(tok[0] != "c" for tok in seg):
+            break
+        out.append("".join(tok[1] for tok in seg))
+    return out
+
+
+def is_literal(g: Glob) -> bool:
+    """Whether a compiled glob holds no wildcard, so it names one path."""
+    return len(literal_prefix(g)) == len(g.segs)
+
+
+def globs_overlap(a: Glob, b: Glob) -> bool:
+    """Whether two globs may match one path: one literal prefix is a segment-wise
+    prefix of the other. A glob with no wildcard is a path, matched against the other."""
+    if is_literal(b):
+        return a.match("/".join(literal_prefix(b)))
+    if is_literal(a):
+        return b.match("/".join(literal_prefix(a)))
+    pa, pb = literal_prefix(a), literal_prefix(b)
+    n = min(len(pa), len(pb))
+    return pa[:n] == pb[:n]
+
+
 def glob_homes(data: dict):
     """(where, glob, home) for every glob a config holds, where `home` is
     ("hotspots", platform), ("platforms", platform) or ("fact", name). x- keys are skipped."""
@@ -274,9 +301,12 @@ def _is_dir(path: Path) -> bool:
         return False
 
 
-def glob_dead_checks(data: dict, report: Report, root: Path) -> None:
-    """[glob-dead]: a glob that matches no file of the repos under the root."""
-    homes = [(where, glob) for where, glob, _ in glob_homes(data)]
+def glob_dead_checks(data: dict, report: Report, root: Path, homes: list[tuple[str, str]] | None = None,
+                     tag: str = "glob-dead") -> None:
+    """[glob-dead]: a glob that matches no file of the repos under the root. `homes`, as
+    (where, glob) pairs, replaces the config's own globs; `tag` names the finding."""
+    if homes is None:
+        homes = [(where, glob) for where, glob, _ in glob_homes(data)]
     if not homes:
         return
     if not _is_dir(root):
@@ -327,7 +357,7 @@ def glob_dead_checks(data: dict, report: Report, root: Path) -> None:
         if hidden:
             unlisted[hidden[0]] += 1
             continue
-        report.warn(where, f"[glob-dead] {glob} matches no file under {root}")
+        report.warn(where, f"[{tag}] {glob} matches no file under {root}")
     for rel in sorted(unchecked, key=order.index):
         repo, why = blocked[rel]
         report.note(f"repo {repo.get('id')} ({repo.get('path')}) {why}; {unchecked[rel]} glob(s) not checked")

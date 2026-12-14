@@ -198,5 +198,53 @@ class SemanticRules(unittest.TestCase):
         self.assertIn("vectors/parser.json does not exist", err)
 
 
+class ConstraintKeys(unittest.TestCase):
+    check = SemanticRules.check
+
+    def unmark(self, d):
+        for s in d["stages"]:
+            s.pop("constraints", None)
+
+    def test_the_default_marks_spec_and_implement_and_passes_strict(self):
+        data = yaml.safe_load(DEFAULT.read_text())
+        self.assertEqual([s["id"] for s in data["stages"] if s.get("constraints")], ["spec", "implement"])
+        self.assertEqual(data["limits"]["constraints"], {"per_brief": 10, "max_age_days": 180})
+        self.assertEqual(run("validate", DEFAULT, "--strict")[0], 0)
+
+    def test_limits_with_no_marked_stage_warns_constraints_unused(self):
+        code, _, err = self.check(self.unmark)
+        self.assertEqual(code, 0)
+        self.assertIn("limits.constraints: [constraints-unused] no stage has constraints: true", err)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = yaml.safe_load(DEFAULT.read_text())
+            self.unmark(data)
+            path = Path(tmp, "factory.yml")
+            path.write_text(yaml.safe_dump(data))
+            self.assertEqual(run("validate", path, "--strict")[0], 1)
+
+    def test_no_limits_block_and_no_marks_is_clean(self):
+        def both(d):
+            self.unmark(d)
+            del d["limits"]["constraints"]
+        code, _, err = self.check(both)
+        self.assertEqual(code, 0)
+        self.assertNotIn("constraints", err)
+
+    def test_the_schema_rejects_bad_constraint_keys(self):
+        cases = [
+            lambda d: d["limits"]["constraints"].update(per_brief=0),
+            lambda d: d["limits"]["constraints"].update(max_age_days=0),
+            lambda d: d["limits"]["constraints"].update(extra=1),
+            lambda d: d["limits"]["constraints"].pop("max_age_days"),
+            lambda d: d["limits"]["constraints"].pop("per_brief"),
+            lambda d: d["stages"][1].update(constraints="yes"),
+        ]
+        for mutate in cases:
+            code, _, err = self.check(mutate)
+            self.assertNotEqual(code, 0, err)
+            self.assertIn("constraints", err)
+        self.assertEqual(self.check(lambda d: d["limits"]["constraints"].update({"x-note": "kept"}))[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
