@@ -13,6 +13,7 @@ bin/factory migrate [PATH] [--write | --check]
 bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|postmerge|status|promote|demote
 bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--model M [--role R]] [--json | --html PATH] [propose|mark|verify|models]
 bin/factory bench validate|prepare|audit|probe|package|score|record|status ...
+bin/factory bench variant propose|record|compose|status ...
 bin/factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...]
                            [--input CHECK=PATH ...] [--files FILE] [--strict] [--json]
 bin/factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] [--config PATH]
@@ -55,7 +56,7 @@ bin/factory sync-tools --target claude|codex|cursor|antigravity|t3 [--manifest P
 | `guard` | Validates the file as `validate` does, then prints `guard: N rules from <file>` and one line per rule the [guard hook](guard.md) enforces: `never-edit` and `never-read` per repo that declares `never`, `checkout` per `kind: orchestrator` repo. `--json` prints the object the hook caches. It runs no git; the only paths it resolves are the repo folders for `[guard-same-folder]`. Exits 1 when the file does not validate. |
 | `doctor` | Reads a portable, secret-free MCP & skill manifest (`factory/mcps.{yml,json}` against `../schema/mcps.v1.schema.json`) and reports skill symlink status, `factory` skill presence, T3 Antigravity config links (`rules`, `skills.json`), stdio binary availability, and MCP registration across Claude Code, Codex CLI, Cursor, and Antigravity. Exits 1 when any `required: true` MCP, declared skill symlink, or T3 Antigravity link is missing, 2 on IO/schema/secret errors, 3 on unsupported `version`. |
 | `sync-tools` | Non-destructively merges declared MCPs from `factory/mcps.{yml,json}` (filtered by `platforms`) into project-local (default) or `--scope user` configs for `claude`, `codex` (TOML-aware), `cursor`, `antigravity` (`.agents/mcp_config.json` or `~/.gemini/config/mcp_config.json`, plus symlinking `~/.gemini/config/{rules,skills.json}` into T3 Antigravity userdata `config/` when `--scope user`), or prints `t3_mcp_server_update` JSON payloads for `t3`. Dry-run by default; pass `--write` to modify files. |
-| `bench` | Manifest-driven historical replay bake-offs for pre-integration model evaluation (`../schema/bench-manifest.v1.schema.json`). `validate` checks the manifest, repos and prompt leaks; `prepare` materializes a clean `git archive` checkout at `parent_sha`; `audit` checks isolation, scope, limits and contamination; `probe` runs deterministic verification commands; `package` and `score` build and unblind cross-lab judge packets; `record` and `status` log and inspect benchmark verdicts in `ramp-log.yml`. See [`bench.md`](../skills/factory/references/bench.md). |
+| `bench` | Manifest-driven historical replay bake-offs for pre-integration model evaluation (`../schema/bench-manifest.v1.schema.json`). `validate` checks the manifest, repos and prompt leaks; `prepare` materializes a clean `git archive` checkout at `parent_sha`; `audit` checks isolation, scope, limits and contamination; `probe` runs deterministic verification commands; `package` and `score` build and unblind cross-lab judge packets; `record` and `status` log and inspect benchmark verdicts in `ramp-log.yml`. `probe --repeat N` runs the probe N times and adds `runs` and `flaky` (`passed` only when every run passed). `package --variants DIR --model M` builds a variant pair packet: exactly two arms, one named `baseline`, a `--probe-file` with `runs` and `flaky` for each, and `--variant ID` when the other arm is `control`; it masks stored instruction paths and lines, refuses a probe file of another task and a variant id that is a word of the task prompt or rubric, and exits 1 with `[instruction-visible]`, writing nothing, when the finished packet still shows a line that is in only one stored copy of an instruction file. `score` on that packet exits 1 with `[judge-same-lab]` when the judge and the model share a lab, and sets `judge_lab_checked: false` when either lab is unknown. `variant propose|record|compose|status` (`../schema/bench-variant.v1.schema.json`) store an instruction-file edit outside the work tree, append a `bench-variant` event (refusals: `[variant-changed]`, `[variant-mixed]`, `[no-score]`, `[duplicate-task]`, `[judge-same-lab]`, and for `--verdict pass` `[no-comparison]`, `[no-control]`, `[judge-unchecked]`), combine passed variants of different files (`[compose-unproven]`, `[compose-overlap]`, `[compose-mixed]`) and list them. A `bench-variant` event never counts toward `--require-bench`. See [`bench.md`](../skills/factory/references/bench.md#variants). |
 
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
@@ -65,6 +66,13 @@ not validate or is not the file the run started with; 3 for a version 1 file or 
 `log_version` is not 1 or 2. `start` writes `log_version: 2`; a run on `log_version: 1` refuses `--units` and
 `--unit` with exit 1.
 `constraints add`, `renew` and `retire` exit 1 when the evidence does not hold or the id is not active, and 2 on a duplicate id, a glob that cannot match a path, or a line that fails the schema; `list` and `match` exit 0 on an empty result and `list` exits 2 on an unknown id; `plan` exits 2 when the constraints file fails its schema. A line whose `v` is not 1 exits 3.
+
+## Upgrading to 0.4.16
+
+`bench variant record` appends a new event kind, `bench-variant`, to `ramp-log.yml`. Move every
+reader of a shared log to 0.4.16 before recording a variant. The bench, scorecard and garden
+readers filter on `kind` and skip the new kind, but not every 0.4.15 read path was checked command
+by command.
 
 ## Upgrading to 0.4.15
 
