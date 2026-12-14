@@ -157,7 +157,7 @@ result needs the first three, and a log line that lacks one does not replay.
 candidates whose `scope` matches one of the paths (`routed=scope`); with no `--scope`, or no match,
 every candidate (`routed=all`). Each target's `fails` goes up by one and keeps the failure. Each
 target and every unit behind it becomes not passed and not running, and their stages' gates lose
-`cleared`. A raised gate keeps waiting unless every unit of its stage went back. Every other unit
+`cleared`. A raised gate keeps waiting while a unit of its stage outside the set still runs. Every other unit
 keeps its state, running ones included. A sent-back unit that was
 running has its later result refused until it starts again. Strikes count per unit, so
 `record --rescope T --unit X` is accepted when `X`'s action is `rescope`.

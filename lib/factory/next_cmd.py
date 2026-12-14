@@ -706,8 +706,8 @@ class RunState:
     def unit_send_back(self, sources: dict[str, str], routed: str, failure: dict | None) -> None:
         """Each target unit (a key of `sources`) and every unit behind it is not passed and not
         running, and the gates of their stages are asked again. Every other unit keeps its state.
-        A raised gate still waits for its answer unless every unit of its stage went back: it is
-        not keyed by unit, so a unit outside the set may be the one it holds."""
+        A raised gate still waits for its answer while a unit of its stage outside the set runs:
+        it is not keyed by unit, so that unit may be the one it holds."""
         graph = self.graph()
         targets = set(sources)
         back = [u for u in graph if u in targets or targets & set(self.ancestors(u))]
@@ -720,7 +720,7 @@ class RunState:
         for gid, g in self.gates.items():
             if g["stage"] in stages:
                 self.cleared.discard(gid)
-                if all(u in back for u in self.units_of(g["stage"])):
+                if not any(u in self.active for u in self.units_of(g["stage"])):
                     self.raised.discard(gid)
         for t, src in sources.items():
             if t != src:

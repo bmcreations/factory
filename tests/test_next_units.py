@@ -490,6 +490,23 @@ class Gates(Units):
         self.unit_is("audit-1", "hold stage=audit unit=audit-1 needs=check-1")
         self.assertEqual(self.unit_json("build-s0")["action"], "loop")
 
+    def test_a_raised_gate_goes_when_no_unit_of_its_stage_still_runs(self):
+        self.start("change", "needs_audit=true", "risky=true")
+        self.declare(AUDITS + [{"id": "check-1b", "stage": "check", "needs": ["build-s1"]}])
+        for u in ("build-s0", "build-s1", "build-s2"):
+            self.go("build", u, "started", "passed")
+        self.go("check", "check-1", "started", "passed")
+        self.go("check", "check-2", "started", "passed")
+        self.go("audit", "audit-2", "started", "passed")
+        self.go("check", "check-1b", "started")
+        self.go("audit", "audit-1", "started")
+        self.assertEqual(self.record("--gate", "audit-findings=raised")[0], 0)
+        self.flunk("check", "check-1b", "src/alpha/core.py")  # sends back build-s1 and every unit behind it
+        state = self.state()
+        self.assertIn("audit-2", state.passed)  # outside the set, keeps its state
+        self.assertEqual(state.raised, set())
+        self.unit_is("audit-1", "hold stage=audit unit=audit-1 needs=check-1")
+
     def test_unit_with_any_answer_to_a_before_gate_is_refused(self):
         self.variant(CHECK_BEFORE)
         self.start("change", "needs_audit=true")
