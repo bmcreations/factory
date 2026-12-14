@@ -191,13 +191,25 @@ file) and the variant.
    |---|---|
    | the line as stored | `- Never push. Ask before any merge!` |
    | the line without its leading list, heading or quote markers | `Never push. Ask before any merge!` |
-   | that text without the emphasis or quote marks around it (`*`, `_`, `~`, a backtick, `"`, `'`) | a line `**Never push.**` gives `Never push.` |
-   | each sentence of it, split after `.`, `!` or `?` | `Never push.`, `Ask before any merge!` |
+   | that text without the marks at its ends, however many there are: emphasis and code marks (`*`, `_`, `~`, `=`, a backtick), the backslash that escapes one, quotes (`"`, `'`, `“ ”`, `‘ ’`, `„ ‚`, `« »`, `‹ ›`) and brackets (`( )`, `[ ]`, `{ }`, `< >`) | a line `**Never push.**` gives `Never push.`, and so does `(**“Never push.”**)` |
+   | each sentence of it, without the marks at its ends. A sentence ends at `.`, `!` or `?` when a space or the end of the text follows, directly or after closing marks and punctuation | `Never push.`, `Ask before any merge!`. A line `**Never push.** No UI.` gives `Never push.` and `No UI.`, and `Say "Ready." No UI.` gives `Say "Ready.` and `No UI.` |
    | each of these that has two or more words, without its closing `.`, `!`, `?`, `;`, `:` or `,` | `Never push`, `Ask before any merge` |
 
+   The rows apply again to what they give, so marks inside marks and sentences inside marks come
+   apart too. A period inside a name, a version or a path ends no sentence: `Use v1.2 of
+   calc.py now.` is one sentence.
+
    A text of one word counts only as written: the line `Stop.` is shown by `Stop.` and not by
-   `Stop now`. Where a text holds an arm name or the variant id, the name in any letter case and
-   `<arm>` both count, so a line whose name alone was masked is still found.
+   `Stop now`. That holds for a one-word sentence anywhere in a line. `Go on. Stop.` is shown by
+   `Stop.` and by `Go on. Stop`, and not by `Stop now`: the last row takes the closing period
+   off the whole line, and the word left at its end is no text of its own. Where a text holds an
+   arm name or the variant id, the name in any letter case and `<arm>` both count, so a line
+   whose name alone was masked is still found.
+
+   The masker splits a line into sentences more narrowly than this check: it ends a sentence
+   only where a space follows the punctuation directly. For the line `**Never push.** No UI.`
+   it takes no sentence `No UI.`, so an arm that prints `No UI.` has that text left in place,
+   and the check refuses the packet.
 
    When the packet shows one, `package` exits 1 and writes no file and no output directory. The
    message names where each line is stored and which field shows it, never the text:
@@ -224,6 +236,11 @@ file) and the variant.
    What the check does not find: an instruction in another letter case, reworded, quoted in part,
    broken across lines of a diff, with markup inside it (`No **UI**.`), encoded another way
    (`%20`, a zero-width character), or partly replaced by a token for another line or a path. It
+   also sees no end of a sentence where what closes the sentence holds a letter or a digit
+   (`<b>Never push.</b> No UI.`, `[Never push.](docs/x.md) No UI.`, `Never push.[1] No UI.`),
+   where no space follows the closing marks (`**Never push.**No UI.`), or where the sentence
+   ends in `…` and not in `.`, `!` or `?`. Such a line counts whole and without its closing
+   punctuation, and `No UI.` alone does not show it. It
    checks the two packet files only. `blinding-key.json` and the summary on stdout hold the
    variant id by design, and the variant id and the `--variants` path have no check of their own
    beyond the masks above.

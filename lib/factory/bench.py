@@ -704,34 +704,63 @@ def _variant_masker(vdir: Path, vid: str, variant: dict, arm_dirs: dict[str, Pat
 # --------------------------------------------------------------------------
 
 _PRIVATE_MARKERS_RE = re.compile(r"(?:(?:[-*+>#]+|\d+[.)])\s+)+")  # leading list, heading and quote markers
-_PRIVATE_MARKS = "*_~`\"'"  # emphasis and quote marks, when one opens the text and one closes it
+# Marks that open or close a text: emphasis and code marks and the backslash that escapes one,
+# quotes straight and curly, and brackets. Any number of them comes off either end of a text.
+_PRIVATE_MARKS = "*_~=`\\\"'“”‘’„‚«»‹›()[]{}<>"
 _PRIVATE_CLOSERS = ".!?;:,"
+# The end of a sentence: its `.`, `!` or `?`, then whatever marks and punctuation close it
+# (`push.** No`, `Ready.”) No`), then a space or the end of the text. `calc.py` and `v1.2` end none.
+_PRIVATE_SENTENCE_END_RE = re.compile(r"([.!?]+)(?:[^\w\s]|_)*(?:\s|$)")
 
 
 def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _private_sentences(form: str) -> list[str]:
+    """The sentences of a text, each up to its closing punctuation: the marks that follow that
+    punctuation belong to neither sentence, and the marks that open the next one stay on it."""
+    sentences, start = [], 0
+    for end in _PRIVATE_SENTENCE_END_RE.finditer(form):
+        sentences.append(form[start:end.end(1)])
+        start = end.end()
+    return sentences + [form[start:]]
+
+
 def _private_forms(line: str) -> set[str]:
     """The texts that count as one private line when a packet shows them: the line; the line
-    without its leading markers; either without the emphasis or quote marks around it; each
-    sentence of these; and each of two or more words without its closing punctuation. A one-word
-    text such as `Stop.` counts only as written."""
+    without its leading markers; either without the marks at its ends; each sentence of these,
+    without the marks at its ends; and each of two or more words without its closing punctuation.
+    The steps repeat on what they give, so marks inside marks and sentences inside marks come
+    apart too. A one-word text such as `Stop.` counts only as written: once a text has lost its
+    closing punctuation, what the steps give from its end counts only with two or more words, so
+    `Go on. Stop.` gives `Go on. Stop` and never the bare `Stop`."""
     whole = _squash(line)
     marked = _PRIVATE_MARKERS_RE.match(whole)
-    forms = {whole} if marked and _LETTER_OR_DIGIT_RE.search(whole) else set()
-    todo = [whole[marked.end():] if marked else whole]
+    # Each text with whether its end has lost closing punctuation that the line has there.
+    forms = {whole: False} if marked and _LETTER_OR_DIGIT_RE.search(whole) else {}
+    todo = [(whole[marked.end():] if marked else whole, False)]
     while todo:
-        form = todo.pop()
-        if form in forms or not _LETTER_OR_DIGIT_RE.search(form):
+        form, cut = todo.pop()
+        if not _LETTER_OR_DIGIT_RE.search(form) or (cut and len(form.split()) < 2):
             continue
-        forms.add(form)
-        if len(form) > 1 and form[0] in _PRIVATE_MARKS and form[-1] in _PRIVATE_MARKS:
-            todo.append(form[1:-1].strip())
-        todo += re.split(r"(?<=[.!?])\s", form)
+        if form in forms and forms[form] <= cut:  # seen cut and reached as written: again, for its end
+            continue
+        forms[form] = cut
+        bare = form.strip(_PRIVATE_MARKS + " ")
+        # `[ ] Stop` has lost its period already: taking the mark off too would leave the bare word.
+        # One word comes out of marks that a space sets off from it only with its closing
+        # punctuation (`[ ] Stop.`) or from between two marks (`" Stop "`).
+        if (" " in bare or " " not in form or bare[-1] in _PRIVATE_CLOSERS
+                or (form[0] in _PRIVATE_MARKS and form[-1] in _PRIVATE_MARKS)):
+            todo.append((bare, cut))
+        # Every sentence but the last ends in punctuation of its own; the last ends where the text does.
+        *sentences, last = _private_sentences(form)
+        todo += [(sentence, False) for sentence in sentences] + [(last, cut)]
         if len(form.split()) >= 2:
-            todo.append(form.rstrip(_PRIVATE_CLOSERS).rstrip())
-    return forms
+            shorter = form.rstrip(_PRIVATE_CLOSERS).rstrip()
+            todo.append((shorter, cut or shorter != form))
+    return set(forms)
 
 
 def _private_finder(form: str, names: list[str]):

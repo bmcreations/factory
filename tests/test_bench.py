@@ -2186,13 +2186,13 @@ class BenchVariantPacketRefusal(VariantTestCase):
         self.propose("zq", self.BRIEF if brief is None else brief, target="docs/brief.md", subject="brief")
         return self._arms(other)
 
-    def _try(self, wb, pb, wo, po, other="zq", manifest=None, extra=()):
+    def _try(self, wb, pb, wo, po, other="zq", manifest=None, extra=(), variant="zq"):
         pkg = self.root / f"pkg-{self._next()}"
         args = ["bench", "package", manifest or self.vmanifest, "--task", "t1", "--arm", f"baseline={wb}",
                 "--arm", f"{other}={wo}", "--probe-file", f"baseline={pb}", "--probe-file", f"{other}={po}",
                 "--variants", self.vdir, "--model", self.MODEL, "--seed", "7", "--out", pkg, *extra]
         if other == "control":
-            args += ["--variant", "zq"]
+            args += ["--variant", variant]
         code, out, err = run(*args)
         return code, out, err, pkg
 
@@ -2309,6 +2309,241 @@ class BenchVariantPacketRefusal(VariantTestCase):
                 with self.subTest(echo=echo, field=field):
                     self._assert_refused(self._try(wb, pb, wo, po), where=("line 5",))
                 undo()
+
+    def _after_marks(self, line):
+        """A sentence closed by marks, then the one that was read as part of it: `No UI.`"""
+        escaped = "//" + chr(92) + "_No UI." + chr(92) + "_"
+        self.propose("zq", f"Work on the task below.\n{line}\n", target="docs/brief.md", subject="brief")
+        for other in ("zq", "control"):
+            wb, pb, wo, po = self._arms(other)
+            for echo, field in itertools.product(("No UI.", escaped), ("stdout", "stderr", "diff")):
+                undo = self._place(field, wo, po, echo)
+                with self.subTest(pair=other, echo=echo, field=field):
+                    self._assert_refused(self._try(wb, pb, wo, po, other), private=("No UI", "Never push", "Ready"),
+                                         where=("1 instruction line ", "of variant zq ", "docs/brief.md line 2 (files)",
+                                                f"arm {other} {self.FIELDS[field]}"))
+                undo()
+            code, _, err, pkg = self._try(wb, pb, wo, po, other)  # the same arms without the echo
+            with self.subTest(pair=other, echo=None):
+                self.assertEqual(code, 0, err)
+                self.assertTrue((pkg / "judge-packet.json").is_file() and (pkg / "judge-packet.md").is_file())
+                for shown in self._shown(pkg):
+                    self.assertNotIn("No UI", shown)
+
+    def test_package_refuses_the_sentence_after_one_that_emphasis_closes(self):
+        self._after_marks("**Never push.** No UI.")
+
+    def test_package_refuses_the_sentence_after_one_that_a_quote_closes(self):
+        self._after_marks("Say " + chr(34) + "Ready." + chr(34) + " No UI.")
+
+    # Three or four sentences a line, each closed or opened by marks of another kind.
+    MARKED = ("Work on the task below.\n"
+              '**Never push.** No UI. "Ask the owner first."\n'
+              "Say “Ready.” Keep diffs tiny! (Skip the changelog?) Then rest.\n"
+              "[Run lint.] _Check types._ `Tag nothing.`\n"
+              "**Use tabs. Wrap at eighty.** Sort imports.\n"
+              "(“Name the reviewer.”) **_Cite the ticket._** Log nothing.\n"
+              "**Halt.** ‘Breathe.’ Then go on.\n")
+    MARKED_SENTENCES = {
+        2: ("Never push.", "No UI.", "Ask the owner first."),
+        3: ("Say “Ready.”", "Keep diffs tiny!", "Skip the changelog?", "Then rest."),
+        4: ("Run lint.", "Check types.", "Tag nothing."),
+        5: ("Use tabs.", "Wrap at eighty.", "Sort imports."),
+        6: ("Name the reviewer.", "Cite the ticket.", "Log nothing."),
+        7: ("Halt.", "Breathe.", "Then go on."),
+    }
+
+    def test_package_shows_no_first_middle_or_last_sentence_of_a_marked_line(self):
+        self.assertEqual(self.MARKED.splitlines()[1], "**Never push.** No UI. " + chr(34) + "Ask the owner first." + chr(34))
+        private = tuple(s.rstrip(".!?”") for group in self.MARKED_SENTENCES.values() for s in group)
+        self.propose("zq", self.MARKED, target="docs/brief.md", subject="brief")
+        for other in ("zq", "control"):
+            wb, pb, wo, po = self._arms(other)
+            for number, group in self.MARKED_SENTENCES.items():
+                where = ("1 instruction line ", f"docs/brief.md line {number} (files)", f"arm {other} probe stdout")
+                for sentence in group:
+                    # Escaped emphasis around the sentence: the masker leaves it, so the check must refuse.
+                    undo = self._place("stdout", wo, po, "//" + chr(92) + "_" + sentence + chr(92) + "_")
+                    with self.subTest(pair=other, line=number, sentence=sentence, echo="escaped"):
+                        self._assert_refused(self._try(wb, pb, wo, po, other), private=private, where=where)
+                    undo()
+                    # As written, and inside other text without its closing punctuation: refused, or
+                    # written with the sentence masked.
+                    echoes = [sentence]
+                    if len(sentence.split()) > 1 and not sentence.endswith("”"):
+                        echoes.append("x" + sentence[:-1] + "y")
+                    for echo in echoes if other == "zq" else ():
+                        undo = self._place("stdout", wo, po, echo)
+                        with self.subTest(pair=other, line=number, sentence=sentence, echo=echo):
+                            result = self._try(wb, pb, wo, po, other)
+                            if result[0] == 0:
+                                for shown in self._shown(result[3]):
+                                    self.assertNotIn(echo.strip("xy"), shown)
+                            else:
+                                self._assert_refused(result, private=private, where=where)
+                        undo()
+
+    def test_package_still_writes_text_that_is_no_whole_sentence_of_a_marked_line(self):
+        self.propose("zq", self.MARKED, target="docs/brief.md", subject="brief")
+        # A line of both copies, a quoted word of a sentence, the end of one sentence with the start of
+        # the next, part of a sentence, a one-word sentence without its period, and another letter case.
+        # The check reads a field as one run of words, so no two neighbours here make up a sentence.
+        kept = ["Work on the task below.", "Ready.", "“Ready.”", "push. No", "the owner first", "UI. Ask", "Keep diffs",
+                "Halt now", "tiny!", "Breathe in", "Then go", "types. Tag", "Wrap at", "say ready", "never push."]
+        sentences = [s for group in self.MARKED_SENTENCES.values() for s in group]
+        for other in ("zq", "control"):
+            wb, pb, wo, po = self._arms(other)
+            for field in ("stdout", "stderr", "diff"):
+                self._place(field, wo, po, "\n".join(kept))
+            code, _, err, pkg = self._try(wb, pb, wo, po, other)
+            self.assertEqual(code, 0, err)
+            pkt = json.loads((pkg / "judge-packet.json").read_text(encoding="utf-8"))
+            [arm] = [a for a in pkt["arms"] if a["changed_files"]]
+            self.assertEqual(arm["probe"]["stdout"].splitlines(), kept)
+            self.assertEqual(arm["probe"]["stderr"].splitlines(), kept)
+            self.assertEqual([ln[1:] for ln in arm["diff"].splitlines() if ln.startswith("+")][1:len(kept) + 1], kept)
+            for shown in self._shown(pkg):
+                for sentence in sentences:
+                    self.assertNotIn(sentence, shown)
+
+    def _forms(self, line):
+        from tests.helpers import _cli_main
+        _cli_main()  # puts lib/ on sys.path
+        from factory.bench import _private_forms
+        return _private_forms(line)
+
+    # Marks that open and close a text: emphasis, quotes straight and curly, brackets, and nestings.
+    WRAPS = [("**", "**"), ("*", "*"), ("_", "_"), ("__", "__"), ("~~", "~~"), ("==", "=="), ("`", "`"), ('"', '"'),
+             ("'", "'"), ("“", "”"), ("‘", "’"), ("„", "“"), ("«", "»"), ("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"),
+             ('**"', '"**'), ('("', '")'), ("_**", "**_"), ("**(“", "”)**"), ("[**_‘", "’_**]"), ("`'", "'`")]
+    SENTENCES = ("Never push.", "Keep diffs tiny!", "Ask first?")
+
+    def test_each_sentence_counts_whatever_marks_close_it_or_its_neighbours(self):
+        plain = set(self.SENTENCES) | {s[:-1] for s in self.SENTENCES}
+        spans = [(i, j) for i in range(3) for j in range(i, 3)]  # the marks hold one sentence, two or all three
+        cases = 0
+        for (before, after), (i, j), gap in itertools.product(self.WRAPS, spans, (" ", "  ", "\t", " ")):
+            parts = list(self.SENTENCES)
+            parts[i] = before + parts[i]
+            parts[j] += after
+            line = gap.join(parts)
+            cases += 1
+            with self.subTest(line=line):
+                self.assertLessEqual(plain, self._forms(line))
+        self.assertEqual(cases, len(self.WRAPS) * 6 * 4)
+        # Marks on one side only, and the closing punctuation outside the marks or on both sides.
+        for line in ('Never push.) Keep diffs tiny!" Ask first?', '(Never push. "Keep diffs tiny! **Ask first?',
+                     "(Never push.). Keep diffs tiny!” Ask first?»", "- **Never push.**) Keep diffs tiny!_ ] Ask first?"):
+            with self.subTest(line=line):
+                self.assertLessEqual(plain, self._forms(line))
+        with self.subTest(line="punctuation after the marks"):
+            self.assertLessEqual({s[:-1] for s in self.SENTENCES},
+                                 self._forms('"Never push". (Keep diffs tiny)! **Ask first**?'))
+
+    def test_marks_around_a_sentence_add_no_text_from_inside_it(self):
+        cases = [
+            ('Say "Ready." No UI.', ['Say "Ready.', "No UI.", "No UI"], ["Ready.", "Ready", '"Ready."', "Say", "UI.", "No"]),
+            ("**Never push.** No UI.", ["Never push.", "Never push", "No UI.", "No UI"], ["Never", "push.", "UI", "No"]),
+            # A text of one word counts only as written, with its closing punctuation.
+            ("(Stop.) Go on.", ["Stop.", "Go on.", "Go on"], ["Stop", "Go", "on."]),
+            ("- [ ] Stop.", ["Stop.", "[ ] Stop."], ["Stop"]),
+            ("** Stop. ** Go on.", ["Stop.", "Go on."], ["Stop", "Go"]),
+            ("( Stop. ) “Go.”", ["Stop.", "Go."], ["Stop", "Go"]),
+            ("Wait... Then go?! Fine.", ["Wait...", "Then go?!", "Then go", "Fine."], ["Wait", "Fine", "Then"]),
+        ]
+        for line, held, absent in cases:
+            forms = self._forms(line)
+            with self.subTest(line=line):
+                self.assertLessEqual(set(held), forms)
+                self.assertEqual(forms & set(absent), set())
+        # A period inside a name, a version or a path ends no sentence, with marks after it or not.
+        for line in ("Use v1.2 of calc.py (see a.b) now.", "Call obj.run() and x.y[0] then stop."):
+            with self.subTest(line=line):
+                self.assertEqual(self._forms(line), {line, line[:-1]})
+
+    def test_a_sentence_end_the_check_does_not_see_leaves_the_line_whole(self):
+        # The limits `references/bench.md` lists: a closer that holds a letter or a digit, no space
+        # after the closing marks, and `…` in place of `.`, `!` or `?`.
+        for line in ("<b>Never push.</b> No UI.", "[Never push.](docs/x.md) No UI.", "Never push.[1] No UI.",
+                     "**Never push.**No UI.", "Never push… No UI."):
+            forms = self._forms(line)
+            with self.subTest(line=line):
+                self.assertLessEqual({line, line[:-1]}, forms)
+                self.assertEqual(forms & {"Never push.", "Never push", "Never push…", "No UI.", "No UI"}, set())
+
+    def test_a_one_word_last_sentence_counts_only_with_its_closing_punctuation(self):
+        # Taking the closing punctuation off a line leaves its last sentence without one. When that
+        # sentence is one word, the bare word is no text of the line, in marks or out of them.
+        cases = [
+            ("Go on. Stop.", ["Go on.", "Go on", "Stop.", "Go on. Stop"], ["Stop", "Go", "on."]),
+            ("Keep diffs tiny. Done!", ["Keep diffs tiny.", "Keep diffs tiny", "Done!"], ["Done"]),
+            ("Go on. Fine,", ["Go on.", "Fine,", "Go on. Fine"], ["Fine"]),
+            ('"Go on. Fine".', ["Go on.", "Go on", 'Fine".', "Go on. Fine"], ["Fine", 'Fine"']),
+            ("**Go on. Fine**.", ["Go on.", "Go on", "Fine**.", "Go on. Fine"], ["Fine", "Fine**"]),
+            ("Go on. **Fine**.", ["Go on.", "**Fine**.", "Go on. **Fine**"], ["Fine", "**Fine**"]),
+            ("Go on. ( Fine ).", ["Go on.", "( Fine ).", "( Fine )"], ["Fine"]),
+            ('"Stop" .', ['"Stop" .'], ["Stop", '"Stop"']),
+            ("- Go on. Stop.", ["- Go on. Stop.", "Go on.", "Stop."], ["Stop"]),
+        ]
+        for line, held, absent in cases:
+            forms = self._forms(line)
+            with self.subTest(line=line):
+                self.assertLessEqual(set(held), forms)
+                self.assertEqual(forms & set(absent), set())
+        # A last sentence of two or more words still counts without its closing punctuation, and a
+        # last word that the line stores without any counts as stored.
+        for line, held in (("Go on. Stop now.", ["Stop now.", "Stop now"]), ("Never push. Stop", ["Never push.", "Stop"]),
+                           ("Go on. Fine. Go on. Fine", ["Fine.", "Fine"]), ("Go on. “Stop now”.", ["Stop now"])):
+            with self.subTest(line=line):
+                self.assertLessEqual(set(held), self._forms(line))
+
+    def test_package_writes_the_last_word_of_a_line_without_its_period(self):
+        self.propose("zq", "Work on the task below.\nKeep diffs tiny. Done.\n", target="docs/brief.md", subject="brief")
+        kept = ["Done with the task", "Not Done yet", "Done"]
+        for other in ("zq", "control"):
+            wb, pb, wo, po = self._arms(other)
+            for field in ("stdout", "stderr", "diff"):
+                self._place(field, wo, po, "\n".join(kept))
+            code, _, err, pkg = self._try(wb, pb, wo, po, other)
+            with self.subTest(pair=other, echo="the word without its period"):
+                self.assertEqual(code, 0, err)
+                pkt = json.loads((pkg / "judge-packet.json").read_text(encoding="utf-8"))
+                [arm] = [a for a in pkt["arms"] if a["changed_files"]]
+                self.assertEqual(arm["probe"]["stdout"].splitlines(), kept)
+                self.assertEqual(arm["probe"]["stderr"].splitlines(), kept)
+                self.assertEqual([ln[1:] for ln in arm["diff"].splitlines() if ln.startswith("+")][1:len(kept) + 1], kept)
+            # The word with its period is the sentence: behind escaped emphasis the masker leaves it,
+            # so the check refuses.
+            for field in ("stdout", "stderr", "diff"):
+                undo = self._place(field, wo, po, "//" + chr(92) + "_Done." + chr(92) + "_")
+                with self.subTest(pair=other, echo="the sentence", field=field):
+                    self._assert_refused(self._try(wb, pb, wo, po, other), private=("Done", "Keep diffs"),
+                                         where=("1 instruction line ", "docs/brief.md line 2 (files)",
+                                                f"arm {other} {self.FIELDS[field]}"))
+                undo()
+
+    def test_every_text_that_showed_a_line_before_still_shows_it(self):
+        # The texts the check took from each line before a sentence could end in marks. One kind of
+        # text is left out on purpose: the bare last word of a line that ends in a one-word sentence
+        # (`Stop` from `Go on. Stop.`), which the test above keeps out.
+        before = {
+            "- Never push. Ask before any merge!": ["- Never push. Ask before any merge!", "Never push. Ask before any merge!",
+                                                    "Never push. Ask before any merge", "Never push.", "Never push",
+                                                    "Ask before any merge!", "Ask before any merge"],
+            "**Never push.**": ["**Never push.**", "*Never push.*", "Never push.", "Never push"],
+            '"Stop."': ['"Stop."', "Stop."],
+            "& Stop.": ["& Stop.", "& Stop"],
+            "- [ ] Stop.": ["- [ ] Stop.", "[ ] Stop.", "[ ] Stop"],
+            "( Stop.": ["( Stop.", "( Stop"],
+            "__init__": ["__init__", "_init_", "init"],
+            'No "x" names.': ['No "x" names.', 'No "x" names'],
+            "terse": ["terse"],
+        }
+        for line, texts in before.items():
+            forms = self._forms(line)
+            for text in texts:
+                with self.subTest(line=line, text=text):
+                    self.assertTrue(any(form in text for form in forms))
 
     def test_package_refuses_an_instruction_whose_arm_name_alone_is_masked(self):
         # The masker replaces a name in any letter case, so a line may hold it in a case of its own.
