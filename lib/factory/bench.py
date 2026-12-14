@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import bisect
 import io
 import json
 import os
@@ -708,34 +709,183 @@ _PRIVATE_MARKERS_RE = re.compile(r"(?:(?:[-*+>#]+|\d+[.)])\s+)+")  # leading lis
 # quotes straight and curly, and brackets. Any number of them comes off either end of a text.
 _PRIVATE_MARKS = "*_~=`\\\"'“”‘’„‚«»‹›()[]{}<>"
 _PRIVATE_CLOSERS = ".!?;:,"
-# The end of a sentence: its `.`, `!` or `?`, then whatever marks and punctuation close it
-# (`push.** No`, `Ready.”) No`), then a space or the end of the text. `calc.py` and `v1.2` end none.
-_PRIVATE_SENTENCE_END_RE = re.compile(r"([.!?]+)(?:[^\w\s]|_)*(?:\s|$)")
+_PRIVATE_PUNCTUATION_RE = re.compile(r"[.!?]+")
+_PRIVATE_MARK_RE = re.compile(r"[^\w\s]|_")  # one mark or punctuation character
+_PRIVATE_SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+_PRIVATE_BRACKETS = {")": "(", "]": "[", "}": "{"}
+# An HTML tag: `<b>`, `</b>`, `<br/>`, `<a href="x.md">`. Its groups are the `/` of a closing
+# tag, the name, and the `/` of a self-closing one.
+_PRIVATE_TAG_RE = re.compile(r"<(/?)([A-Za-z][\w:-]*)(?:\s[^<>]*?)?(/?)>")
+_PRIVATE_LAST_TAG_RE = re.compile(_PRIVATE_TAG_RE.pattern + r"\Z")
+# The tags HTML lets stand with no closing tag: the empty elements and those whose end is implied.
+_PRIVATE_OPEN_TAGS = frozenset({"br", "hr", "img", "wbr", "li", "p", "dt", "dd", "tr", "td", "th"})
+# A note in square brackets: numbers (`[1]`, `[1, 2]`, `[1-3]`), a footnote (`[^1]`, `[^note]`)
+# or citation keys (`[@key]`). A slice (`[0:2]`) and a word (`[sic]`, `[ch]`) are none.
+_PRIVATE_NOTE_RE = re.compile(r"\[(?:\d[\d\s,;–-]*|\^[\w-]+|@[^\[\]]*)\]")
 
 
 def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _private_sentences(form: str) -> list[str]:
-    """The sentences of a text, each up to its closing punctuation: the marks that follow that
-    punctuation belong to neither sentence, and the marks that open the next one stay on it."""
-    sentences, start = [], 0
-    for end in _PRIVATE_SENTENCE_END_RE.finditer(form):
-        sentences.append(form[start:end.end(1)])
-        start = end.end()
-    return sentences + [form[start:]]
+def _private_tag_names(text: str) -> set[str]:
+    """The names whose opening tag is markup in a text: those the text both opens and closes
+    (`b` in `<b>Never push.</b>`), and those HTML lets stand unclosed (`<br>`, `<li>`)."""
+    names: dict[bool, set[str]] = {False: set(), True: set()}
+    for tag in _PRIVATE_TAG_RE.finditer(text):
+        names[bool(tag[1])].add(tag[2].lower())
+    return names[False] & names[True] | _PRIVATE_OPEN_TAGS
 
 
-def _private_forms(line: str) -> set[str]:
+def _private_is_markup(tag: re.Match, names: set[str]) -> bool:
+    """Whether a tag is markup: a closing tag, a self-closing one, or an opening one of a name
+    that its line or its file closes or that HTML lets stand unclosed. Any other opening tag is
+    text, as the placeholders `<model>` and `<arm>` are."""
+    return bool(tag[1] or tag[3]) or tag[2].lower() in names
+
+
+def _private_closing_steps(form: str, names: set[str]) -> dict[int, set[int]]:
+    """For each place in a text, where the pieces of closing markup that start there end. A piece
+    is one mark or superscript digit; a tag (`</b>`) or a whole element (`<sup>1</sup>`); a note
+    in square brackets (`[1]`, `[^1]`, `[@key]`); the target of a link, in round or square
+    brackets straight after a `]` (`](docs/x.md)`, `][ref]`); or an attribute list (`{.rule}`,
+    `{#id}`, `{: .rule}`). Brackets of the same kind nest."""
+    steps: dict[int, set[int]] = {}
+    opened: dict[str, list[int]] = {"(": [], "[": [], "{": []}
+    for at, char in enumerate(form):
+        if char in _PRIVATE_SUPERSCRIPTS or _PRIVATE_MARK_RE.match(char):
+            steps.setdefault(at, set()).add(at + 1)
+        if char in opened:
+            opened[char].append(at)
+        elif char in _PRIVATE_BRACKETS and opened[_PRIVATE_BRACKETS[char]]:
+            first = opened[_PRIVATE_BRACKETS[char]].pop()
+            inside, before = form[first + 1], form[first - 1] if first else ""
+            if (before == "]" and char in ")]") or (char == "]" and _PRIVATE_NOTE_RE.fullmatch(form, first, at + 1)) \
+                    or (char == "}" and inside in "#.:"):
+                steps[first].add(at + 1)
+    unclosed: dict[str, list[int]] = {}
+    for tag in _PRIVATE_TAG_RE.finditer(form):
+        if not _private_is_markup(tag, names):
+            continue
+        steps[tag.start()].add(tag.end())
+        if tag[1]:
+            if unclosed.get(tag[2].lower()):
+                steps[unclosed[tag[2].lower()].pop()].add(tag.end())
+        elif not tag[3]:
+            unclosed.setdefault(tag[2].lower(), []).append(tag.start())
+    return steps
+
+
+def _private_sentences(form: str, names: set[str]) -> tuple[list[str], list[str]]:
+    """The sentences of a text, and what follows its last one. A sentence ends at its `.`, `!`
+    or `?` when closing markup, of any number of pieces, leads from there to a space or to the end
+    of the text (`push.** No`, `Ready.”) No`, `push.</b> No`, `push.](docs/x.md)**[1] No`);
+    `calc.py` and `v1.2` end none. The markup belongs to neither sentence, and what opens the next
+    one stays on it. Markup that holds a letter or a digit closes a sentence only when a letter or
+    a digit stands before the punctuation in the same word and no backslash escapes the
+    punctuation, so `'.[0]'` and the pattern `v[0-9]+\\.[0-9]+` end none."""
+    runs = list(_PRIVATE_PUNCTUATION_RE.finditer(form))
+    if not runs:
+        return [], [form]
+    size = len(form)
+    steps = _private_closing_steps(form, names)
+    # From each place: whether closing markup reaches a space or the end, and where marks alone do.
+    reaches, marks = [False] * size + [True], [-1] * size + [size]
+    for at in range(size - 1, -1, -1):
+        if form[at] == " ":
+            reaches[at], marks[at] = True, at
+        else:
+            reaches[at] = any(reaches[to] for to in steps.get(at, ()))
+            marks[at] = marks[at + 1] if _PRIVATE_MARK_RE.match(form[at]) else -1
+    ends, starts, live = [], {0}, set()
+    for run in runs:
+        at = run.end()
+        worded = form[run.start() - 1:run.start()] != "\\" and _LETTER_OR_DIGIT_RE.search(
+            form, form.rfind(" ", 0, run.start()) + 1, run.start())
+        if worded and reaches[at]:
+            live.add(at)
+        elif marks[at] >= 0:
+            starts.add(marks[at] + 1)
+        else:
+            continue
+        ends.append(at)
+    for at in range(size + 1):  # every reading of the markup counts: each place it ends starts a sentence
+        if at in live:
+            if at == size or form[at] == " ":
+                starts.add(at + 1)
+            else:
+                live |= steps.get(at, set())
+    closed, rest = [], []
+    for start in sorted(starts):
+        nxt = bisect.bisect_right(ends, start)
+        if nxt < len(ends):
+            closed.append(form[start:ends[nxt]])
+        else:
+            rest.append(form[start:])
+    return closed, rest
+
+
+def _private_link_target(form: str) -> int | None:
+    """Where the target of a link that ends a text starts: the `(` of `[Never push](docs/x.md)`,
+    the second `[` of `[Never push][ref]`. None when the text ends in no link: `fns[i](x)` is a
+    call, since its first bracket follows a letter."""
+    def opener(close: int) -> int | None:
+        depth = 0
+        for at in range(close, -1, -1):
+            if form[at] == form[close]:
+                depth += 1
+            elif form[at] == _PRIVATE_BRACKETS[form[close]]:
+                depth -= 1
+                if not depth:
+                    return at
+        return None
+    if form[-1] not in ")]":
+        return None
+    target = opener(len(form) - 1)
+    if not target or form[target - 1] != "]":
+        return None
+    text = opener(target - 1)
+    if text is None or (text and _LETTER_OR_DIGIT_RE.match(form[text - 1])):
+        return None
+    return target
+
+
+def _private_bare(form: str, names: set[str]) -> str:
+    """A text without the marks and the tags at its ends, however many there are, and without the
+    target of a link that ends it when two or more words are left: a one-word link keeps its
+    target, so `[Guide](docs/guide.md)` is not shown by `Guide` alone."""
+    while True:
+        form = form.strip(" ")
+        tag = _PRIVATE_TAG_RE.match(form)
+        if tag and _private_is_markup(tag, names) and _LETTER_OR_DIGIT_RE.search(form, tag.end()):
+            form = form[tag.end():]
+            continue
+        tag = _PRIVATE_LAST_TAG_RE.search(form)
+        if tag and _private_is_markup(tag, names) and _LETTER_OR_DIGIT_RE.search(form, 0, tag.start()):
+            form = form[:tag.start()]
+            continue
+        target = _private_link_target(form)
+        if target and len(form[:target].split()) >= 2 and _LETTER_OR_DIGIT_RE.search(form, 0, target):
+            form = form[:target]
+        elif form[-1] in _PRIVATE_MARKS:  # the end first: a link target needs its `[` still in place
+            form = form[:-1]
+        elif form[0] in _PRIVATE_MARKS:
+            form = form[1:]
+        else:
+            return form
+
+
+def _private_forms(line: str, tags: frozenset[str] | set[str] = frozenset()) -> set[str]:
     """The texts that count as one private line when a packet shows them: the line; the line
-    without its leading markers; either without the marks at its ends; each sentence of these,
-    without the marks at its ends; and each of two or more words without its closing punctuation.
-    The steps repeat on what they give, so marks inside marks and sentences inside marks come
-    apart too. A one-word text such as `Stop.` counts only as written: once a text has lost its
-    closing punctuation, what the steps give from its end counts only with two or more words, so
-    `Go on. Stop.` gives `Go on. Stop` and never the bare `Stop`."""
+    without its leading markers; either without the marks and tags at its ends; each sentence of
+    these, without the marks and tags at its ends; and each of two or more words without its
+    closing punctuation. The steps repeat on what they give, so marks inside marks and sentences
+    inside marks come apart too. A one-word text such as `Stop.` counts only as written: once a
+    text has lost its closing punctuation, what the steps give from its end counts only with two
+    or more words, so `Go on. Stop.` gives `Go on. Stop` and never the bare `Stop`. `tags` names
+    the tags that the line's file closes, on this line or on another."""
     whole = _squash(line)
+    names = _private_tag_names(whole) | tags
     marked = _PRIVATE_MARKERS_RE.match(whole)
     # Each text with whether its end has lost closing punctuation that the line has there.
     forms = {whole: False} if marked and _LETTER_OR_DIGIT_RE.search(whole) else {}
@@ -747,16 +897,16 @@ def _private_forms(line: str) -> set[str]:
         if form in forms and forms[form] <= cut:  # seen cut and reached as written: again, for its end
             continue
         forms[form] = cut
-        bare = form.strip(_PRIVATE_MARKS + " ")
+        bare = _private_bare(form, names)
         # `[ ] Stop` has lost its period already: taking the mark off too would leave the bare word.
         # One word comes out of marks that a space sets off from it only with its closing
         # punctuation (`[ ] Stop.`) or from between two marks (`" Stop "`).
         if (" " in bare or " " not in form or bare[-1] in _PRIVATE_CLOSERS
                 or (form[0] in _PRIVATE_MARKS and form[-1] in _PRIVATE_MARKS)):
             todo.append((bare, cut))
-        # Every sentence but the last ends in punctuation of its own; the last ends where the text does.
-        *sentences, last = _private_sentences(form)
-        todo += [(sentence, False) for sentence in sentences] + [(last, cut)]
+        # Every sentence ends in punctuation of its own; what follows the last ends where the text does.
+        closed, rest = _private_sentences(form, names)
+        todo += [(sentence, False) for sentence in closed] + [(last, cut) for last in rest]
         if len(form.split()) >= 2:
             shorter = form.rstrip(_PRIVATE_CLOSERS).rstrip()
             todo.append((shorter, cut or shorter != form))
@@ -783,6 +933,7 @@ def _private_instructions(vdir: Path, vid: str, variant: dict, names: list[str])
     found: list[dict] = []
     for entry in variant["entries"]:
         copies: dict[str, dict[str, int]] = {}
+        tags: dict[str, set[str]] = {}
         for copy in ("files", "baseline"):
             path = vdir / vid / copy / entry["target"]
             try:
@@ -794,11 +945,13 @@ def _private_instructions(vdir: Path, vid: str, variant: dict, names: list[str])
                 if _LETTER_OR_DIGIT_RE.search(line):
                     first.setdefault(line.strip(), number)
             copies[copy] = first
+            tags[copy] = _private_tag_names(text)
         for copy, other in (("files", "baseline"), ("baseline", "files")):
             for line, number in copies[copy].items():
                 if line not in copies[other]:
                     found.append({"target": entry["target"], "line": number, "copy": copy,
-                                  "finders": [_private_finder(f, names) for f in sorted(_private_forms(line))]})
+                                  "finders": [_private_finder(f, names)
+                                              for f in sorted(_private_forms(line, tags[copy]))]})
     return found
 
 

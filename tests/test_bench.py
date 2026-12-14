@@ -2336,6 +2336,46 @@ class BenchVariantPacketRefusal(VariantTestCase):
     def test_package_refuses_the_sentence_after_one_that_a_quote_closes(self):
         self._after_marks("Say " + chr(34) + "Ready." + chr(34) + " No UI.")
 
+    def test_package_refuses_the_sentence_after_one_that_a_closing_tag_closes(self):
+        self._after_marks("<b>Never push.</b> No UI.")
+
+    def test_package_refuses_the_sentence_after_one_that_a_link_target_closes(self):
+        self._after_marks("[Never push.](docs/x.md) No UI.")
+
+    def test_package_refuses_the_sentence_after_one_that_a_numbered_note_closes(self):
+        self._after_marks("Never push.[1] No UI.")
+
+    def test_package_refuses_the_sentence_after_one_that_a_footnote_closes(self):
+        self._after_marks("**Never push.**[^1] No UI.")
+
+    def test_package_refuses_the_sentence_after_one_that_nested_markup_closes(self):
+        self._after_marks("**[<b>Never push.</b>](docs/x.md)**<sup>1</sup> No UI.")
+
+    def test_package_refuses_the_sentence_that_closing_markup_holds(self):
+        # The first sentence of a line, and a line that is one sentence in markup. The escaped
+        # emphasis keeps the masker off the text, so the check has to refuse it.
+        escaped = "//" + chr(92) + "_Never push." + chr(92) + "_"
+        for n, line in enumerate(("<b>Never push.</b> No UI.", "[Never push.](docs/x.md) No UI.", "<b>Never push.</b>",
+                                  "[Never push.](docs/x.md)", "Never push.[1] No UI.", "<b>Never push</b>. No UI.",
+                                  "[Never push](docs/x.md). No UI.")):
+            vid = f"zq{n}"
+            self.propose(vid, f"Work on the task below.\n{line}\n", target="docs/brief.md", subject="brief")
+            for other in (vid, "control"):
+                wb, pb, wo, po = self._arms(other)
+                for field in ("stdout", "stderr", "diff"):
+                    undo = self._place(field, wo, po, escaped)
+                    with self.subTest(line=line, pair=other, field=field):
+                        self._assert_refused(
+                            self._try(wb, pb, wo, po, other, variant=vid), private=("No UI", "Never push"),
+                            where=("1 instruction line ", f"of variant {vid} ", "docs/brief.md line 2 (files)",
+                                   f"arm {other} {self.FIELDS[field]}"))
+                    undo()
+                code, _, err, pkg = self._try(wb, pb, wo, po, other, variant=vid)  # the same arms without the echo
+                with self.subTest(line=line, pair=other, echo=None):
+                    self.assertEqual(code, 0, err)
+                    for shown in self._shown(pkg):
+                        self.assertNotIn("Never push", shown)
+
     # Three or four sentences a line, each closed or opened by marks of another kind.
     MARKED = ("Work on the task below.\n"
               '**Never push.** No UI. "Ask the owner first."\n'
@@ -2353,13 +2393,50 @@ class BenchVariantPacketRefusal(VariantTestCase):
         7: ("Halt.", "Breathe.", "Then go on."),
     }
 
+    # Three sentences a line, each closed by markup that holds letters or digits: tags, the target
+    # of a link, numbered notes and footnotes, an attribute list, a superscript digit.
+    CLOSED = ("Work on the task below.\n"
+              "<b>Never push.</b> No UI. [Ask the owner first.](docs/owner.md)\n"
+              "Keep diffs tiny![1] <i>Skip the changelog?</i>[^2] Then rest.\n"
+              '**[Run lint.](docs/lint.md "Lint")** <code>Check types.</code> _Tag nothing._<br/>\n'
+              "<b><i>Use tabs.</i></b> Wrap at eighty.<sup>3</sup> Sort imports.¹\n"
+              "[<b>Name the reviewer.</b>][ref] **<em>Cite the ticket.</em>**{.rule} Log nothing.\n")
+    CLOSED_SENTENCES = {
+        2: ("Never push.", "No UI.", "Ask the owner first."),
+        3: ("Keep diffs tiny!", "Skip the changelog?", "Then rest."),
+        4: ("Run lint.", "Check types.", "Tag nothing."),
+        5: ("Use tabs.", "Wrap at eighty.", "Sort imports."),
+        6: ("Name the reviewer.", "Cite the ticket.", "Log nothing."),
+    }
+
+    # Tags with no closing tag on their line: an element that the file closes on a later line, and
+    # the tags HTML lets stand unclosed.
+    OPEN = ("Work on the task below.\n"
+            "<div>Never push. No UI.<br> Ask the owner first.\n"
+            "<li>Keep diffs tiny!<hr> Skip the changelog? <p>Then rest.\n"
+            "</div>\n")
+    OPEN_SENTENCES = {
+        2: ("Never push.", "No UI.", "Ask the owner first."),
+        3: ("Keep diffs tiny!", "Skip the changelog?", "Then rest."),
+    }
+
     def test_package_shows_no_first_middle_or_last_sentence_of_a_marked_line(self):
         self.assertEqual(self.MARKED.splitlines()[1], "**Never push.** No UI. " + chr(34) + "Ask the owner first." + chr(34))
-        private = tuple(s.rstrip(".!?”") for group in self.MARKED_SENTENCES.values() for s in group)
-        self.propose("zq", self.MARKED, target="docs/brief.md", subject="brief")
+        self._shows_no_sentence(self.MARKED, self.MARKED_SENTENCES)
+
+    def test_package_shows_no_first_middle_or_last_sentence_that_markup_closes(self):
+        self.assertEqual(self.CLOSED.splitlines()[1], "<b>Never push.</b> No UI. [Ask the owner first.](docs/owner.md)")
+        self._shows_no_sentence(self.CLOSED, self.CLOSED_SENTENCES)
+
+    def test_package_shows_no_first_middle_or_last_sentence_after_a_tag_its_line_leaves_open(self):
+        self._shows_no_sentence(self.OPEN, self.OPEN_SENTENCES)
+
+    def _shows_no_sentence(self, brief, sentences):
+        private = tuple(s.rstrip(".!?”") for group in sentences.values() for s in group)
+        self.propose("zq", brief, target="docs/brief.md", subject="brief")
         for other in ("zq", "control"):
             wb, pb, wo, po = self._arms(other)
-            for number, group in self.MARKED_SENTENCES.items():
+            for number, group in sentences.items():
                 where = ("1 instruction line ", f"docs/brief.md line {number} (files)", f"arm {other} probe stdout")
                 for sentence in group:
                     # Escaped emphasis around the sentence: the masker leaves it, so the check must refuse.
@@ -2406,6 +2483,29 @@ class BenchVariantPacketRefusal(VariantTestCase):
                 for sentence in sentences:
                     self.assertNotIn(sentence, shown)
 
+    def test_package_still_writes_text_that_is_no_whole_sentence_of_a_line_markup_closes(self):
+        self.propose("zq", self.CLOSED, target="docs/brief.md", subject="brief")
+        # What the markup holds, the end of one sentence with the start of the next, part of a
+        # sentence, and another letter case: none is a sentence of the brief.
+        kept = ["Work on the task below.", "docs/owner.md", "see docs/lint.md", "[1]", "[^2]", "</b>", "<sup>3</sup>",
+                "ref", "Lint", ".rule", "push. No", "the owner first", "UI. Ask", "Keep diffs", "Wrap at", "types. Tag",
+                "never push.", "return a + b"]
+        sentences = [s for group in self.CLOSED_SENTENCES.values() for s in group]
+        for other in ("zq", "control"):
+            wb, pb, wo, po = self._arms(other)
+            for field in ("stdout", "stderr", "diff"):
+                self._place(field, wo, po, "\n".join(kept))
+            code, _, err, pkg = self._try(wb, pb, wo, po, other)
+            self.assertEqual(code, 0, err)
+            pkt = json.loads((pkg / "judge-packet.json").read_text(encoding="utf-8"))
+            [arm] = [a for a in pkt["arms"] if a["changed_files"]]
+            self.assertEqual(arm["probe"]["stdout"].splitlines(), kept)
+            self.assertEqual(arm["probe"]["stderr"].splitlines(), kept)
+            self.assertEqual([ln[1:] for ln in arm["diff"].splitlines() if ln.startswith("+")][1:len(kept) + 1], kept)
+            for shown in self._shown(pkg):
+                for sentence in sentences:
+                    self.assertNotIn(sentence, shown)
+
     def _forms(self, line):
         from tests.helpers import _cli_main
         _cli_main()  # puts lib/ on sys.path
@@ -2415,7 +2515,13 @@ class BenchVariantPacketRefusal(VariantTestCase):
     # Marks that open and close a text: emphasis, quotes straight and curly, brackets, and nestings.
     WRAPS = [("**", "**"), ("*", "*"), ("_", "_"), ("__", "__"), ("~~", "~~"), ("==", "=="), ("`", "`"), ('"', '"'),
              ("'", "'"), ("“", "”"), ("‘", "’"), ("„", "“"), ("«", "»"), ("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"),
-             ('**"', '"**'), ('("', '")'), ("_**", "**_"), ("**(“", "”)**"), ("[**_‘", "’_**]"), ("`'", "'`")]
+             ('**"', '"**'), ('("', '")'), ("_**", "**_"), ("**(“", "”)**"), ("[**_‘", "’_**]"), ("`'", "'`"),
+             # Markup that holds letters or digits: tags, the target of a link, notes, and nestings.
+             ("<b>", "</b>"), ('<a href="x.md">', "</a>"), ("[", "](docs/x.md)"), ("[", '](docs/x.md "A title")'),
+             ("[", "][ref]"), ("**<b>", "</b>**"), ("[**", "**](x.md)"), ("<b><i>", "</i></b>"), ("", "[1]"),
+             ("", "[^1]"), ("", "[1, 2]"), ("", "[@key]"), ("", "<sup>1</sup>"), ("", '<sup><a href="#n1">1</a></sup>'),
+             ("", "¹"), ("", "<br/>"), ("_", "_[^note]"), ("<em>", "</em>{.rule}"), ("[<code>", "</code>](x.md)[2]"),
+             ('("<b>', '</b>")[3]')]
     SENTENCES = ("Never push.", "Keep diffs tiny!", "Ask first?")
 
     def test_each_sentence_counts_whatever_marks_close_it_or_its_neighbours(self):
@@ -2436,9 +2542,11 @@ class BenchVariantPacketRefusal(VariantTestCase):
                      "(Never push.). Keep diffs tiny!” Ask first?»", "- **Never push.**) Keep diffs tiny!_ ] Ask first?"):
             with self.subTest(line=line):
                 self.assertLessEqual(plain, self._forms(line))
-        with self.subTest(line="punctuation after the marks"):
-            self.assertLessEqual({s[:-1] for s in self.SENTENCES},
-                                 self._forms('"Never push". (Keep diffs tiny)! **Ask first**?'))
+        for line in ('"Never push". (Keep diffs tiny)! **Ask first**?',
+                     "<b>Never push</b>. [Keep diffs tiny](docs/x.md)! [Ask first][ref]?",
+                     "**<b>Never push</b>**. <i>[Keep diffs tiny](x.md)</i>! [<b>Ask first</b>](x.md)?"):
+            with self.subTest(line=line, case="punctuation after the marks"):
+                self.assertLessEqual({s[:-1] for s in self.SENTENCES}, self._forms(line))
 
     def test_marks_around_a_sentence_add_no_text_from_inside_it(self):
         cases = [
@@ -2450,6 +2558,23 @@ class BenchVariantPacketRefusal(VariantTestCase):
             ("** Stop. ** Go on.", ["Stop.", "Go on."], ["Stop", "Go"]),
             ("( Stop. ) “Go.”", ["Stop.", "Go."], ["Stop", "Go"]),
             ("Wait... Then go?! Fine.", ["Wait...", "Then go?!", "Then go", "Fine."], ["Wait", "Fine", "Then"]),
+            # Closing markup counts as no text: not its tag name, its target or its number.
+            ("<b>Never push.</b> No UI.", ["Never push.", "Never push", "No UI.", "No UI"],
+             ["b", "/b", "b>Never push.", "b>Never push", "/b> No UI.", "Never", "UI"]),
+            ("[Never push.](docs/x.md) No UI.", ["Never push.", "Never push", "No UI.", "No UI"],
+             ["docs/x.md", "docs/x.md)", "x.md", "md", "Never push.](docs/x.md", "(docs/x.md) No UI."]),
+            ("Never push.[1] No UI.", ["Never push.", "Never push", "No UI.", "No UI"], ["1", "[1]", "1] No UI."]),
+            ("Never push.<sup>1</sup> No UI.", ["Never push.", "No UI."], ["1", "sup", "<sup>1</sup>", "1</sup> No UI."]),
+            ("<b>Stop.</b> Go on.", ["Stop.", "Go on.", "Go on"], ["Stop", "Go", "b"]),
+            ("Go on. Stop.[1]", ["Go on.", "Stop."], ["Stop", "1"]),
+            ("Go on. [Stop.](docs/x.md)", ["Go on.", "Stop."], ["Stop", "docs/x.md"]),
+            ("Go on. <b>Stop</b>.", ["Go on.", "<b>Stop</b>."], ["Stop", "<b>Stop</b>", "Stop</b>"]),
+            # A one-word link keeps its target, so the word alone does not show it.
+            ("- [Guide](docs/guide.md)", ["[Guide](docs/guide.md)"], ["Guide", "[Guide]", "docs/guide.md"]),
+            # A tag HTML lets stand unclosed is markup too; a placeholder in angle brackets is text.
+            ("Never push.<br> No UI.", ["Never push.", "Never push", "No UI.", "No UI"], ["br", "br> No UI."]),
+            ("<li>Never push. No UI.", ["Never push.", "Never push", "No UI.", "No UI"], ["li", "li>Never push."]),
+            ("Never push.<model> No UI.", ["Never push.<model> No UI."], ["Never push.", "No UI.", "No UI"]),
         ]
         for line, held, absent in cases:
             forms = self._forms(line)
@@ -2457,15 +2582,20 @@ class BenchVariantPacketRefusal(VariantTestCase):
                 self.assertLessEqual(set(held), forms)
                 self.assertEqual(forms & set(absent), set())
         # A period inside a name, a version or a path ends no sentence, with marks after it or not.
-        for line in ("Use v1.2 of calc.py (see a.b) now.", "Call obj.run() and x.y[0] then stop."):
+        # So do a glob, a call, an index or a slice after a period, a placeholder in angle brackets,
+        # and a period that a backslash escapes in a pattern.
+        for line in ("Use v1.2 of calc.py (see a.b) now.", "Call obj.run() and x.y[0] then stop.",
+                     "Match src/*.[ch] and lib/**/*.{js,ts} then stop.", "Cast v.(string) and call a.b(c) then stop.",
+                     "Run jq '.[0]' on docs/x.md now.", "Save it as <task>.<arm> and tell <model> so.",
+                     "Read fns[i](x) and rows[0][1] then stop.", "Tag it v[0-9]+\\.[0-9]+ and stop there.",
+                     "Skip x.[0:2] and y.[a-z] then stop."):
             with self.subTest(line=line):
                 self.assertEqual(self._forms(line), {line, line[:-1]})
 
     def test_a_sentence_end_the_check_does_not_see_leaves_the_line_whole(self):
-        # The limits `references/bench.md` lists: a closer that holds a letter or a digit, no space
-        # after the closing marks, and `…` in place of `.`, `!` or `?`.
-        for line in ("<b>Never push.</b> No UI.", "[Never push.](docs/x.md) No UI.", "Never push.[1] No UI.",
-                     "**Never push.**No UI.", "Never push… No UI."):
+        # The limits `references/bench.md` lists: no space after the closing marks, `…` in place
+        # of `.`, `!` or `?`, and brackets that are no closing markup.
+        for line in ("**Never push.**No UI.", "Never push… No UI.", "Never push.(1) No UI.", "Never push.[sic] No UI."):
             forms = self._forms(line)
             with self.subTest(line=line):
                 self.assertLessEqual({line, line[:-1]}, forms)

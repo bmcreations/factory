@@ -191,13 +191,38 @@ file) and the variant.
    |---|---|
    | the line as stored | `- Never push. Ask before any merge!` |
    | the line without its leading list, heading or quote markers | `Never push. Ask before any merge!` |
-   | that text without the marks at its ends, however many there are: emphasis and code marks (`*`, `_`, `~`, `=`, a backtick), the backslash that escapes one, quotes (`"`, `'`, `“ ”`, `‘ ’`, `„ ‚`, `« »`, `‹ ›`) and brackets (`( )`, `[ ]`, `{ }`, `< >`) | a line `**Never push.**` gives `Never push.`, and so does `(**“Never push.”**)` |
-   | each sentence of it, without the marks at its ends. A sentence ends at `.`, `!` or `?` when a space or the end of the text follows, directly or after closing marks and punctuation | `Never push.`, `Ask before any merge!`. A line `**Never push.** No UI.` gives `Never push.` and `No UI.`, and `Say "Ready." No UI.` gives `Say "Ready.` and `No UI.` |
+   | that text without the marks at its ends, however many there are: emphasis and code marks (`*`, `_`, `~`, `=`, a backtick), the backslash that escapes one, quotes (`"`, `'`, `“ ”`, `‘ ’`, `„ ‚`, `« »`, `‹ ›`) and brackets (`( )`, `[ ]`, `{ }`, `< >`); HTML tags (`<b>`, `</b>`, `<br/>`); and, when two or more words are left, the target of a link that ends it (`](docs/x.md)`, `][ref]`) | a line `**Never push.**` gives `Never push.`, and so do `(**“Never push.”**)`, `<b>Never push.</b>` and `[Never push.](docs/x.md)` |
+   | each sentence of it, without the marks at its ends. A sentence ends at `.`, `!` or `?` when a space or the end of the text follows, directly or after closing markup | `Never push.`, `Ask before any merge!`. A line `**Never push.** No UI.` gives `Never push.` and `No UI.`, as do `<b>Never push.</b> No UI.`, `[Never push.](docs/x.md) No UI.` and `Never push.[1] No UI.`; `Say "Ready." No UI.` gives `Say "Ready.` and `No UI.` |
    | each of these that has two or more words, without its closing `.`, `!`, `?`, `;`, `:` or `,` | `Never push`, `Ask before any merge` |
 
    The rows apply again to what they give, so marks inside marks and sentences inside marks come
    apart too. A period inside a name, a version or a path ends no sentence: `Use v1.2 of
    calc.py now.` is one sentence.
+
+   Closing markup is any number of these pieces, in any order and nested:
+
+   | Piece | Examples |
+   |---|---|
+   | a mark or punctuation character, or a superscript digit | `**`, `”`, `)`, `¹` |
+   | an HTML tag, or a whole element | `</b>`, `<br/>`, `<sup>1</sup>` |
+   | the target of a link: round or square brackets straight after a `]` | `](docs/x.md)`, `](docs/x.md "Title")`, `][ref]` |
+   | a note in square brackets: numbers, a footnote or citation keys | `[1]`, `[1, 2]`, `[1-3]`, `[^1]`, `[^note]`, `[@key]` |
+   | an attribute list in braces that starts with `#`, `.` or `:` | `{.rule}`, `{#id}` |
+
+   So `**[<b>Never push.</b>](docs/x.md)**<sup>1</sup> No UI.` gives `Never push.` and `No UI.`.
+   What a piece holds is no text of the line: `docs/x.md`, `1` and `ref` show nothing. A link of
+   one word keeps its target, so the line `[Guide](docs/guide.md)` is not shown by `Guide`.
+
+   An opening tag is markup when its name is closed in the same file, on that line or another,
+   or is one HTML lets stand unclosed (`<br>`, `<hr>`, `<img>`, `<wbr>`, `<li>`, `<p>`, `<dt>`,
+   `<dd>`, `<tr>`, `<td>`, `<th>`). Any other opening tag is text, so the placeholders in
+   `Save it as <task>.<arm> now.` end no sentence and stay in the text.
+
+   Other brackets after a period close nothing: a call or a cast (`v.(string)`), a glob
+   (`src/*.[ch]`, `*.{js,ts}`), a slice or a word (`x.[0:2]`, `[sic]`). A piece that holds a
+   letter or a digit closes a sentence only when a letter or a digit stands before the
+   punctuation in the same word and no backslash escapes the punctuation, so `jq '.[0]'` and the
+   pattern `v[0-9]+\.[0-9]+` end none.
 
    A text of one word counts only as written: the line `Stop.` is shown by `Stop.` and not by
    `Stop now`. That holds for a one-word sentence anywhere in a line. `Go on. Stop.` is shown by
@@ -233,14 +258,22 @@ file) and the variant.
    it; where the line is a config value that cannot be reworded, that variant gets no packet. Each tool
    already receives the instruction file; the packet is the one place it must not be read.
 
+   Code that looks like closing markup is read as markup. A number in square brackets straight
+   after a period reads as a note, and a bracket after a `]` as the target of a link: the line
+   `Read x.[0] then stop.` counts `then stop.` as a sentence of its own, and a line that ends
+   in `rows["a"]["b"]["c"]` also counts without `["c"]`.
+
    What the check does not find: an instruction in another letter case, reworded, quoted in part,
    broken across lines of a diff, with markup inside it (`No **UI**.`), encoded another way
    (`%20`, a zero-width character), or partly replaced by a token for another line or a path. It
-   also sees no end of a sentence where what closes the sentence holds a letter or a digit
-   (`<b>Never push.</b> No UI.`, `[Never push.](docs/x.md) No UI.`, `Never push.[1] No UI.`),
-   where no space follows the closing marks (`**Never push.**No UI.`), or where the sentence
-   ends in `…` and not in `.`, `!` or `?`. Such a line counts whole and without its closing
-   punctuation, and `No UI.` alone does not show it. It
+   also sees no end of a sentence where no space follows the closing markup
+   (`**Never push.**No UI.`, `Never push.<br>No UI.`), where the sentence ends in `…` and not in
+   `.`, `!` or `?`, or where what follows the punctuation is none of the pieces above: a round
+   bracket that is no link target (`Never push.(1) No UI.`), a square bracket around a word
+   (`Never push.[sic] No UI.`), or an opening tag that its file never closes
+   (`Never push.<note> No UI.`). Such a line counts whole and without its closing punctuation,
+   and `No UI.` alone does not show it. A note that stands before the punctuation stays in the
+   sentence: `Never push[1]. No UI.` gives `Never push[1].` and not `Never push.`. It
    checks the two packet files only. `blinding-key.json` and the summary on stdout hold the
    variant id by design, and the variant id and the `--variants` path have no check of their own
    beyond the masks above.
