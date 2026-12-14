@@ -106,7 +106,7 @@ class ExitOk(Run):
         self.next_is("run stage=build attempt=1 of=2 state=ready")
         first = json.loads(self.log.read_text())
         self.assertEqual((first["seq"], first["event"], first["log_version"], first["ask"], first["factory_sha256"]),
-                         (1, "start", 1, "change", self.digest()))
+                         (1, "start", 2, "change", self.digest()))
 
     def test_start_again_with_the_same_inputs_writes_nothing(self):
         self.start("change", "risky=true")
@@ -522,10 +522,10 @@ class ExitVersion(Run):
         self.assertFalse(self.log.exists())
 
     def test_a_log_version_it_does_not_read(self):
-        self.write_log(self.first(log_version=2))
+        self.write_log(self.first(log_version=3))
         code, out, err = self.n()
         self.assertEqual((code, out), (3, ""))
-        self.assertIn(f"{self.log}:1: log_version 2", err)
+        self.assertIn(f"{self.log}:1: log_version 3; this factory reads log_version 1 or 2", err)
 
 
 class Unchanged(unittest.TestCase):

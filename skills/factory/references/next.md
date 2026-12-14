@@ -8,9 +8,11 @@ write, and only to the log, one line per call.
 
 ```sh
 factory next --run FILE [--config PATH] [--json [--since SEQ]]
+factory next --run FILE [--config PATH] --unit ID [--json]
 factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms A,B]
 factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
     | --gate ID=raised|approved|rejected|overridden | --rescope STAGE | --fact NAME=true|false ...
+    | --units FILE | --units --from-plan FILE
     | --external TOPIC [--key KEY] [--status ok|passed|failed|info] [--data JSON])
 factory next --run FILE [--config PATH] scorecard-args [--aborted]
 ```
@@ -22,16 +24,18 @@ directory.
 
 ## The run log
 
-One JSON object per line, each checked against `schema/run-log.v1.schema.json` before it is
-appended and again when the log is read. Every event has `seq` (1..N in order), `ts` (UTC, seconds)
+One JSON object per line, each checked against the schema of the run's `log_version` before it is
+appended and again when the log is read: `schema/run-log.v2.schema.json` for a run `start` writes
+now, `schema/run-log.v1.schema.json` for a run started before 0.4.15, which replays as it did. Every event has `seq` (1..N in order), `ts` (UTC, seconds)
 and `event`.
 
 | `event` | Other keys | Written by |
 |---|---|---|
-| `start` | `log_version: 1`, `project`, `ask`, `facts` (the `--fact` pairs given), `platforms`, `factory_sha256`, `factory_version` | `start`, always line 1 |
-| `stage` | `stage`, `result` | `record --stage ID --result R` |
-| `gate` | `gate`, `outcome` | `record --gate ID=OUTCOME` |
-| `rescope` | `stage` | `record --rescope STAGE` |
+| `start` | `log_version: 2`, `project`, `ask`, `facts` (the `--fact` pairs given), `platforms`, `factory_sha256`, `factory_version` | `start`, always line 1 |
+| `stage` | `stage`, `result`; with units `unit`, and on a failure `verdict`, `reason`, `evidence`, `scope` | `record --stage ID [--unit ID] --result R` |
+| `gate` | `gate`, `outcome`, `unit` (optional) | `record --gate ID=OUTCOME [--unit ID]` |
+| `rescope` | `stage`, `unit` (optional) | `record --rescope STAGE [--unit ID]` |
+| `units` | `units`: `{id, stage, needs, scope}` each | `record --units FILE` (see Units) |
 | `fact` | `facts` | `record --fact ...` |
 | `external` | `topic`, `key` (optional), `status`, `payload` | `record --external TOPIC [--key KEY] [--status S] [--data JSON]` |
 
@@ -101,6 +105,122 @@ try needs a new log. A stage a skip rule removed, or that no trigger included, i
 A gate answer is recorded on the caller's word. Run the sender check in `SKILL.md` (Human gates)
 before recording one as the user's.
 
+## Units
+
+When one stage's work splits into pieces (slices, or one task per platform), declare the pieces as
+units so each records its own result and a failure goes back only to the piece it names. A run with
+no `units` event works as above.
+
+```json
+[
+  {"id": "implement-s0", "stage": "implement", "needs": [], "scope": ["src/shared/**"]},
+  {"id": "implement-s1", "stage": "implement", "needs": ["implement-s0"], "scope": ["src/alpha/**"]},
+  {"id": "implement-s2", "stage": "implement", "needs": ["implement-s0"], "scope": ["src/beta/**"]}
+]
+```
+
+- `id` matches `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`, is unique in the run and is not a stage id.
+- `stage` is a stage in the run's plan; `needs` are units of the same or an earlier stage.
+- `scope` lists the paths the unit owns, as globs in the dialect of `derive.md` ("Path globs"). It
+  only routes failures. A unit with no `scope` owns every path.
+- A stage with no declared units is one unit whose id is the stage id.
+- A declared unit that names no unit of an earlier stage, and every undeclared stage's unit, needs
+  every unit of the nearest earlier stage in the plan.
+- A unit whose stage has another target stage (its `on_fail` stage in the plan) must have a unit of
+  that target among its needs, directly or through other units, so its failure has somewhere to go.
+
+`record --units FILE` declares them: once per stage, while the run is open and before any unit of
+the stage has a result. `record --units --from-plan FILE` reads a `factory plan --board-file` file
+and declares one unit per entry of every step with more than one entry, keyed and linked as the
+plan has them; when no step has more than one, it says so and writes nothing. A file holds at most
+64 units, a unit at most 16 needs and 16 globs. A duplicate id, a stage id as a unit id, a stage
+outside the plan, a need that names no unit or a later stage's unit, a cycle, a unit with no unit of
+its target behind it, or a glob that matches no path exits 2 and writes nothing. Every check runs on
+the graph as it stands after the file, so a second file cannot replace a unit an earlier one needs.
+
+**Results.** Once units are declared, every `--stage S` event names one with `--unit ID` (an
+undeclared stage's unit is the stage id). A failed result says why:
+
+```sh
+factory next --run FILE record --stage verify --unit verify --result failed \
+    --verdict tests-failed --reason "report totals differ" \
+    --evidence out/verify.log --scope src/beta/report.py
+```
+
+`--verdict` is one word (`^[a-z][a-z0-9-]{0,39}$`) the tool gives no meaning; `--reason` one line of
+at most 500 characters; `--evidence` a path or `sha256:<64 hex>` of at most 256 characters, which the
+tool never opens; `--scope` up to 50 relative paths the failure names, optional.
+
+**Routing.** For a failed unit `U` of stage `S` with target stage `T`: when `T` is `S` the target is
+`U`; otherwise the candidates are the units of `T` behind `U`. With `--scope`, the targets are the
+candidates whose `scope` matches one of the paths (`routed=scope`); with no `--scope`, or no match,
+every candidate (`routed=all`). Each target's `fails` goes up by one and keeps the failure. Each
+target and every unit behind it becomes not passed and not running, and their stages' gates lose
+`cleared`. Every other unit keeps its state, running ones included. A sent-back unit that was
+running has its later result refused until it starts again. Strikes count per unit, so
+`record --rescope T --unit X` is accepted when `X`'s action is `rescope`.
+
+**Gates** stay on stages. A `before` gate holds its stage's units. An `after` gate is asked once
+every unit of its stage has passed, and until it clears it holds every unit behind that stage. A
+raised `on-finding` gate holds its stage's units that have not passed. Rejecting a `before` gate
+stops the run; `--unit` with one is refused. Rejecting an `after` or `on-finding` gate sends back
+what a failure of every unit of the stage with no `--scope` would, or with `--unit U` what a failure
+of `U` would, and changes no `fails`.
+
+**Facts** are refused while any unit runs, and when the new plan would leave a declared unit with a
+need that names no unit or with no unit of its target behind it.
+
+`factory next --unit U` prints the first action that applies to `U`:
+
+```text
+next: stop stage=<id> unit=<id> from=<unit> reason=strikes-exhausted
+next: stop gate=<id> stage=<id> reason=gate-rejected
+next: rescope stage=<id> unit=<id> from=<unit> left=<k> of=<r>
+next: wait gate=<id> stage=<id> unit=<id> at=before|after|on-finding approver=human|<role>
+next: hold stage=<id> unit=<id> needs=<unit,...>
+next: run stage=<id> unit=<id> attempt=<n> of=<m> state=ready|running
+next: loop from=<unit> to=<unit> attempt=<n> of=<m> verdict=<word> evidence=<ref> routed=scope|all
+next: done unit=<id>
+```
+
+`factory next` without `--unit` prints a `stop` line after a rejected `before` gate (the first unit
+out of strikes, else the gate's), `done` when every unit has passed and no gate waits, the first
+stopped unit's `stop` line when nothing is ready or running and no gate waits, and otherwise:
+
+```text
+next: units ready=<unit,...> running=<unit,...> held=<n> gates=<gate,...> stopped=<unit,...>
+```
+
+An empty list prints `-`; `held` counts the units neither ready, running nor passed. It exits 1
+when `stopped` is not empty or a human gate is in `gates`. `--json` prints the same fields, and on
+`loop`, `rescope` and `stop` adds `failure`: `unit`, `verdict`, `reason`, `evidence`, `scope`.
+
+A watcher sees the `units` summary on `factory.run.event`, which carries the run-level action
+after each logged event. `factory.action.ready` does not fire for a `units` summary, so a waiter
+that needs one unit's step reads `next --unit ID` itself. Subscribing to a single unit belongs to
+a change to `docs/specs/factory-events.md`.
+
+A trace on the default file, ask `plan-or-spec` with `behavior_change=true`, after `spec` passed and
+`spec-approval` cleared, with the three units above (`verify` is undeclared and has
+`on_fail: implement`):
+
+```text
+record --units units.json                      recorded seq 5
+next                 next: units ready=implement-s0 running=- held=6 gates=- stopped=-
+(s0, s1 and s2 start and pass, then verify starts)
+record --stage verify --unit verify --result failed --verdict tests-failed ... --scope src/beta/report.py
+                     recorded seq 13
+next --unit implement-s2
+                     next: loop from=verify to=implement-s2 attempt=2 of=2 verdict=tests-failed evidence=out/verify.log routed=scope
+next --unit implement-s1
+                     next: done unit=implement-s1
+next --unit verify   next: hold stage=verify unit=verify needs=implement-s2
+```
+
+Exit codes add: 1 for a `units` line with a stopped unit or human gate, a refused unit event, and
+`--units` or `--unit` on a `log_version: 1` run; 2 for a units file that fails a check, an unknown
+unit, and `next --unit` on a run with no units.
+
 ## Output and exit codes
 
 `factory next` prints one line. `--json` prints the same fields as one object, `action` first; `of`
@@ -128,7 +248,7 @@ next: done
 | 0 | `run`, `loop`, `rescope`, `done`, and `wait` on a gate whose approver is a role | written, or `already started` | the line was printed |
 | 1 | `wait` on a `human` gate, `stop` | the event is refused | the run is open and `--aborted` was not passed; or no stage ever started |
 | 2 | usage; a log or config that cannot be read; a config that does not validate; a changed config; a log that does not replay | the same; an unknown stage, gate, ask, fact or platform; `start` over a different run | the same; `--aborted` on a finished run |
-| 3 | a `version` the tool does not support, a version 1 config, or a `log_version` other than 1 | the same | the same |
+| 3 | a `version` the tool does not support, a version 1 config, or a `log_version` other than 1 or 2 | the same | the same |
 
 A version 1 file has no `on_fail`, so its loops cannot be followed; the exit 3 message names
 `factory migrate`.
@@ -147,6 +267,10 @@ no quoting.
 | `--gate G=o1,o2` | one flag per gate, its `approved`, `rejected` and `overridden` outcomes in log order |
 | `--loop S=N` | keyed by the failing stage: failed results of `S`, less the one that ended the run in `stop`; omitted at 0 |
 | `--strike T=N` | keyed by the target: times `T.fails` reached `m`; omitted at 0 |
+
+On a run with units, a stage's `--loop` is the largest count of failed results among its units, and
+`--strike` the largest strike count among the target's units; the unit that ended the run gives one
+less. Keys stay stage ids.
 
 The caller still passes `--task`, `--config`, `--role-model`, `--review-finding`, `--wake`,
 `--spec-changed`, `--findings`, `--worst`, `--overridden`, `--stamp-file` and `--note`, and does not

@@ -384,3 +384,6 @@ From the review of the implementation (round 1); none changes the default file's
 - Rules 1 and 3 read only targets still in the plan.
 - `record --fact` is refused (exit 1, log unchanged) when it would give a stage that already has a
   failed result a different `on_fail` target, so a fact can't split a strike count.
+
+Later: open decision 5 is superseded by [`factory-next-units.md`](factory-next-units.md), which records one result per unit
+(0.4.15).

@@ -12,7 +12,8 @@ from .derive import cmd_derive
 from .garden import cmd_garden
 from .guard_cmd import cmd_guard
 from .migrate import cmd_migrate
-from .next_cmd import EXTERNAL_STATUSES, GATE_ANSWERS, NEXT_USAGE, STAGE_RESULTS, cmd_next
+from .next_cmd import (EVIDENCE_MAX, EXTERNAL_STATUSES, FAILURE_SCOPE_MAX, GATE_ANSWERS, NEXT_USAGE, REASON_MAX,
+                       STAGE_RESULTS, cmd_next)
 from .plan import cmd_plan
 from .preflight import cmd_preflight
 from .render import cmd_check_doc, cmd_render
@@ -235,6 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     nx.add_argument("--json", action="store_true", help="print the step as one JSON object")
     nx.add_argument("--since", type=int_arg, metavar="SEQ",
                     help="with --json: replay once and print {tip, entries} for every seq > SEQ")
+    nx.add_argument("--unit", dest="next_unit", metavar="ID", help="print one unit's step instead of the run's")
     nsub = nx.add_subparsers(dest="next_cmd", parser_class=Parser)
     ns = nsub.add_parser("start", help="write line 1 of a new run log, pinning the config's SHA-256")
     ns.add_argument("--ask", required=True, help="an ask id from factory.yml")
@@ -245,6 +247,13 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("--result", choices=STAGE_RESULTS)
     nr.add_argument("--gate", metavar="ID=OUTCOME", help=f"a gate answer: {', '.join(GATE_ANSWERS)}")
     nr.add_argument("--rescope", metavar="STAGE", help="the target's task was re-scoped; its fails start again")
+    nr.add_argument("--unit", metavar="ID", help="with --stage, --gate ID=rejected or --rescope: the one unit it is for")
+    nr.add_argument("--verdict", metavar="WORD", help="with --unit ID --result failed: what the worker or reviewer concluded")
+    nr.add_argument("--reason", metavar="TEXT", help=f"with --verdict: one line, at most {REASON_MAX} characters")
+    nr.add_argument("--evidence", metavar="REF", help=f"with --verdict: a path or sha256:<64 hex>, at most {EVIDENCE_MAX} characters; never opened")
+    nr.add_argument("--scope", nargs="+", action="extend", metavar="PATH", help=f"with --verdict: up to {FAILURE_SCOPE_MAX} paths the failure names")
+    nr.add_argument("--units", nargs="?", const=True, metavar="FILE", help="declare units: a JSON array of {id, stage, needs, scope}")
+    nr.add_argument("--from-plan", metavar="FILE", help="with --units: one unit per entry of each step with more than one entry in a plan --board-file file")
     nr.add_argument("--fact", action="append", default=[], metavar="NAME=true|false", help="a fact decided mid-run; repeatable")
     nr.add_argument("--external", metavar="TOPIC", help="an async external signal (e.g. slice.done, ci.check, pr.review)")
     nr.add_argument("--key", metavar="KEY", help="with --external: item key within the topic (e.g. slice-1)")
