@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .bench import BENCH_VERDICTS, cmd_bench
+from .bench import BENCH_VERDICTS, VARIANT_SUBJECTS, cmd_bench
 from .common import FactoryError, USAGE, resolve_config
 from .constraints import cmd_constraints
 from .derive import cmd_derive
@@ -341,6 +341,8 @@ def build_parser() -> argparse.ArgumentParser:
     bpr.add_argument("--task", required=True, metavar="ID")
     bpr.add_argument("--workdir", required=True, metavar="DIR")
     bpr.add_argument("--timeout", type=positive_int_arg, help="override probe timeout in seconds")
+    bpr.add_argument("--repeat", type=positive_int_arg, default=1, metavar="N",
+                     help="run the probe N times (default 1); passed only when every run passes, flaky when runs disagree")
     bpr.add_argument("--out", metavar="FILE", help="write structured probe result JSON to FILE")
     bpr.add_argument("--json", action="store_true")
 
@@ -351,6 +353,12 @@ def build_parser() -> argparse.ArgumentParser:
     bpk.add_argument("--out", required=True, metavar="DIR", help="output directory for judge-packet.{md,json} and blinding-key.json")
     bpk.add_argument("--probe-file", action="append", metavar="NAME=PATH", help="probe JSON output for an arm; repeatable")
     bpk.add_argument("--seed", type=int, help="optional RNG seed for deterministic blinding permutation")
+    bpk.add_argument("--variants", metavar="DIR",
+                     help="variant mode: arms are baseline and a variant id (or control) stored under DIR; "
+                          "needs --model and a --probe-file for each arm")
+    bpk.add_argument("--model", metavar="MODEL", help="variant mode: the model every arm declares it ran")
+    bpk.add_argument("--variant", metavar="ID",
+                     help="variant mode: for a baseline/control pair, the variant whose baseline files the control ran")
     bpk.add_argument("--json", action="store_true")
 
     bsc = bsub.add_parser("score", help="unblind a judge verdict JSON against a package's blinding-key.json")
@@ -379,6 +387,43 @@ def build_parser() -> argparse.ArgumentParser:
     brec.add_argument("--package-sha256", metavar="HEX")
     brec.add_argument("--note")
     brec.add_argument("--json", action="store_true")
+
+    bvr = bsub.add_parser("variant", help="instruction-file variants replayed against their baseline on one declared model")
+    vsub = bvr.add_subparsers(dest="variant_cmd", required=True, parser_class=Parser)
+    vpr = vsub.add_parser("propose", help="store an edit of one target file, with its hypothesis, outside the tracked tree")
+    vpr.add_argument("--variants", required=True, metavar="DIR", help="variant store; refused inside a git work tree")
+    vpr.add_argument("--id", required=True, metavar="ID")
+    vpr.add_argument("--subject", required=True, choices=VARIANT_SUBJECTS)
+    vpr.add_argument("--target", required=True, metavar="PATH", help="the file the edit is for, relative to its repository root")
+    vpr.add_argument("--root", metavar="DIR", help="repository root --target is read from (default: current directory)")
+    vpr.add_argument("--file", required=True, metavar="FILE", help="the edited text")
+    vpr.add_argument("--hypothesis", required=True, metavar="TEXT")
+    vpr.add_argument("--json", action="store_true")
+    vrec = vsub.add_parser("record", help="count scored variant packages and append one bench-variant event")
+    vrec.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    vrec.add_argument("--variants", required=True, metavar="DIR")
+    vrec.add_argument("--variant", required=True, metavar="ID")
+    vrec.add_argument("--project", required=True)
+    vrec.add_argument("--package", action="append", required=True, metavar="DIR", help="scored package directory; repeatable")
+    vrec.add_argument("--verdict", required=True, choices=BENCH_VERDICTS)
+    vrec.add_argument("--note")
+    vrec.add_argument("--json", action="store_true")
+    vco = vsub.add_parser("compose", help="combine variants that each passed and change different files into a new, unprobed variant")
+    vco.add_argument("--variants", required=True, metavar="DIR")
+    vco.add_argument("--id", required=True, metavar="ID")
+    vco.add_argument("--parent", action="append", required=True, metavar="ID", help="a variant to combine; pass two to 16")
+    vco.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    vco.add_argument("--project", required=True)
+    vco.add_argument("--suite", required=True)
+    vco.add_argument("--model", required=True, metavar="MODEL")
+    vco.add_argument("--hypothesis", metavar="TEXT")
+    vco.add_argument("--json", action="store_true")
+    vst = vsub.add_parser("status", help="list variants with their latest verdict, or unprobed")
+    vst.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
+    vst.add_argument("--variants", metavar="DIR", help="also list stored variants that have no verdict")
+    vst.add_argument("--project")
+    vst.add_argument("--variant", metavar="ID")
+    vst.add_argument("--json", action="store_true")
 
     bst = bsub.add_parser("status", help="show recorded benchmark verdicts from the state log")
     bst.add_argument("--state-dir", help="where the log lives (default: $FACTORY_STATE_DIR, else ~/.claude/state/factory)")
