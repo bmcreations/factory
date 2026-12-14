@@ -16,7 +16,7 @@ USES_EXAMPLE = ("# Any stage may list plugins", "# The stage keeps its own outpu
 
 def default_minus_hand_edits():
     """The shipped default without what was added to it by hand after migrate produced it: the
-    on_fail and decided_by lines and the commented guard/uses examples. Only comment lines of an
+    on_fail, decided_by and constraints lines and the commented guard/uses examples. Only comment lines of an
     example are dropped, so a line in it that is not a comment still fails the comparison."""
     out, in_end = [], None
     for line in DEFAULT.read_text().splitlines(True):
@@ -30,7 +30,10 @@ def default_minus_hand_edits():
                 in_end = None
             continue
         in_end = None
-        if line.strip() != "on_fail: implement" and not line.strip().startswith("decided_by: "):
+        s = line.strip()
+        if s in ("on_fail: implement", "constraints: true"):
+            continue
+        if not s.startswith(("decided_by: ", "constraints: {per_brief")):
             out.append(line)
     return "".join(out)
 

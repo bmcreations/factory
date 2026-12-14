@@ -92,6 +92,11 @@
           "description": "Stage plugins: skills, commands or tools run during this stage, in order. Each stage keeps its own output contract, checks and gates.",
           "items": { "type": "string", "minLength": 1 }
         },
+        "constraints": {
+          "type": "boolean",
+          "default": false,
+          "description": "plan attaches the matching constraints from constraints.jsonl to this stage's brief: its plan lines, and its board entries when it has any."
+        },
         "pre_pr": { "type": "boolean", "default": false },
         "needs": { "type": "array", "items": { "$ref": "#/$defs/stageRef" } },
         "next": {
@@ -383,7 +388,18 @@
           "patternProperties": { "^x-": {} },
           "additionalProperties": false
         },
-        "specs_in_progress": { "type": ["integer", "null"], "minimum": 1 }
+        "specs_in_progress": { "type": ["integer", "null"], "minimum": 1 },
+        "constraints": {
+          "type": "object",
+          "description": "How many constraints plan attaches to one brief, and the age at which constraints check reports one as stale. Without the block, 10 and 180.",
+          "properties": {
+            "per_brief": { "type": "integer", "minimum": 1 },
+            "max_age_days": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["per_brief", "max_age_days"],
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false
+        }
       },
       "required": ["two_strikes"],
       "patternProperties": { "^x-": {} },

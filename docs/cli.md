@@ -8,6 +8,7 @@ bin/factory validate [PATH] [--root DIR] [--strict]
 bin/factory render [DOC] --write | --check [--config FILE]
 bin/factory check-doc [DOC] [--unmarked] [--config FILE]
 bin/factory plan --ask ID [--fact NAME=true|false ...] [--platforms a,b] [--board-file OUT.json]
+                 [--constraints FILE] [--touch PATH ...]
 bin/factory migrate [PATH] [--write | --check]
 bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|postmerge|status|promote|demote
 bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--model M [--role R]] [--json | --html PATH] [propose|mark|verify|models]
@@ -23,6 +24,14 @@ bin/factory next --run FILE [--config PATH] record (--stage ID --result started|
                  | --external TOPIC [--key KEY] [--status S] [--data JSON])
 bin/factory next --run FILE [--config PATH] scorecard-args [--aborted]
 bin/factory guard [--config PATH] [--json]
+bin/factory constraints add --id ID --text TEXT --paths GLOB ... --by NAME
+                 (--from-run SEQ | --from-review CATEGORY --policy FILE) [--state-dir DIR]
+bin/factory constraints renew ID --by NAME (--from-run SEQ | --from-review CATEGORY --policy FILE) [--state-dir DIR]
+bin/factory constraints retire ID --by NAME --reason TEXT
+bin/factory constraints list [ID ...] [--all] [--json]
+bin/factory constraints match --paths P ... [--json]
+bin/factory constraints check [--root DIR]
+                 # every constraints command also takes [--constraints FILE] [--config PATH]
 bin/factory doctor [--manifest PATH] [--root DIR] [--platform NAME] [--json]
 bin/factory sync-tools --target claude|codex|cursor|antigravity|t3 [--manifest PATH] [--root DIR] [--scope project|user] [--platform NAME] [--write]
 ```
@@ -30,12 +39,13 @@ bin/factory sync-tools --target claude|codex|cursor|antigravity|t3 [--manifest P
 
 | Command | Does |
 |---|---|
-| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, a skip rule that never applies warns, `repos[].guard` sits on a `kind: orchestrator` repo (`[guard-kind]`), each `guard.allow` entry is repo-relative (`[guard-allow]`), and `guard.allow_env` does not name `FACTORY_GUARD_ALLOW` (`[guard-allow-env]`); a generic shell variable there (`PATH`, `HOME`, `SHLVL`...) warns. `validate` and `guard` also reject two repos whose paths are the same existing folder, resolved against the folder that holds `factory.yml`, `docs/factory.yml` or `factory/factory.yml` (`[guard-same-folder]`). On version 2 also, each fact's `derive` rule names one source that can fire, with `--root` a path glob that matches no file of the repos under the root warns `[glob-dead]`, and `stages[].uses` rejects blank entries and warns on duplicates (`[stage-uses]`). |
+| `validate` | Schema check, then semantic checks: ids, stage references, acyclic `needs`, roles, facts, skip rules, hotspot vector files. On version 2 also: `on_fail` runs earlier, checks and stages agree, platform keys are declared, a skip rule that never applies warns, `repos[].guard` sits on a `kind: orchestrator` repo (`[guard-kind]`), each `guard.allow` entry is repo-relative (`[guard-allow]`), and `guard.allow_env` does not name `FACTORY_GUARD_ALLOW` (`[guard-allow-env]`); a generic shell variable there (`PATH`, `HOME`, `SHLVL`...) warns. `validate` and `guard` also reject two repos whose paths are the same existing folder, resolved against the folder that holds `factory.yml`, `docs/factory.yml` or `factory/factory.yml` (`[guard-same-folder]`). On version 2 also, each fact's `derive` rule names one source that can fire, with `--root` a path glob that matches no file of the repos under the root warns `[glob-dead]`, `stages[].uses` rejects blank entries and warns on duplicates (`[stage-uses]`), and a `limits.constraints` block with no stage marked `constraints: true` warns (`[constraints-unused]`). |
 | `render` | Rewrites the blocks between `<!-- factory:ID -->` markers in a doc (`gates` and `loops` among them), or prints a diff of what differs. Without DOC it uses `render.doc`, resolved against the current directory. |
 | `check-doc` | Compares a hand-written doc (`--unmarked`) or a marked doc against the file. Without DOC it uses `render.doc`, resolved against the current directory. |
-| `plan` | Prints the stage lines, `loop:` lines, gates, stage plugins (`uses:`, when any planned stage declares `uses`) and per-platform tasks an ask would take, and can write a board task file (each task includes `uses` when its stage declares it). See [`plugins.md`](../skills/factory/references/plugins.md). |
+| `plan` | Prints the stage lines, `loop:` lines, gates, stage plugins (`uses:`, when any planned stage declares `uses`) and per-platform tasks an ask would take, and can write a board task file (each task includes `uses` when its stage declares it). See [`plugins.md`](../skills/factory/references/plugins.md). For each stage marked `constraints: true` it reads `constraints.jsonl` beside `factory.yml` (or `--constraints FILE`) and prints a `constraints:` line per stage or per-platform task, with the ids that match `--touch` (every active one without it), at most `limits.constraints.per_brief`; a `constraints-more:` line names each id the cap left out, and `constraints-file:` names the file and the first 12 hex digits of its sha256. Board entries get `constraints` (`id`, `text`, `paths`) and `constraints_more`. With no file the output is unchanged. |
 | `migrate` | Converts a version 1 file to version 2 and prints it; `--write` replaces the file, `--check` exits 1 while it is still version 1 or does not validate. Refuses, and leaves the file alone, when the input does not validate, when the result would not validate or would hold different content, and on a layout it does not edit (a flow-style gates list or gate, a gate whose dash sits on its own line or whose first two keys are both dropped, a key from a merge key); the message names the layout. |
 | `scorecard` | Keeps an append-only log of finished tasks, finished runs and benchmark verdicts, and derives ramp streaks from task records (global ramp, or per-candidate `--model M --role R` ramps optionally gated by `--require-bench` / `require_bench: true`). Each event is checked against `../schema/ramp-log.v1.schema.json` before it is written. The orchestrator records every run it finishes, failed and aborted ones included, before its final report. `record --stamp-file PATH` adds the sha256 of another file, such as the roster, beside the `factory.yml` hash. `record --merged [--merge-ref TEXT]` also records that a completed run's change merged before the run ended; `postmerge` records a later merge, a rollback or revert with its cause, or voids an earlier such event. Neither moves the ramp. Thresholds come from a `--policy` file. See [`scorecard.md`](../skills/factory/references/scorecard.md). |
+| `constraints` | Keeps `constraints.jsonl` beside `factory.yml` (`--constraints FILE` names another), an append-only file of one-line lessons, each with the path globs it applies to (`../schema/constraints.v1.schema.json`). `add` and `renew` need evidence from the ramp log: a completed run record of the config's project (`--from-run`), or a review category the garden reports as a finding under `--policy` (`--from-review`); otherwise they exit 1 and write nothing. `retire` ends one. `list` prints the active ones (`--all` adds the retired), `match` the ones whose globs can overlap the given paths or globs, longest literal prefix first. `check` reports `[constraint-broad]` (a glob with no literal prefix), `[constraint-stale]` (older than `limits.constraints.max_age_days`) and, with `--root`, `[constraint-dead]`. See [`constraints.md`](../skills/factory/references/constraints.md). |
 | `garden` | Reads the run records for the project in `factory.yml` (optionally filtered with `--model M [--role R]`) and prints, per stage, role, gate and skip rule, each metric as k/n, and per review category the runs it came up in. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. `--html PATH` (or `-` for stdout) writes a self-contained HTML Run Matrix and interactive Run Replay report. The `run` `backout_rate` row reads the `postmerge` events: the share of settled runs backed out for a defect, with the runs not yet settled on a `pending` line under it. `models` slices and compares live-run metrics across models (with an incumbent-vs-candidate delta when two `--model` flags are given). `propose` registers an edit to `factory.yml` with the metric it should move, `mark` records it applied, kept, reverted or withdrawn, and `verify` compares the runs before and after it and prints a verdict and a proposal. Only `propose` and `mark` write, and only to the ramp log; nothing edits `factory.yml`. See [`garden.md`](../skills/factory/references/garden.md). |
 | `preflight` | Run before the reviewer is dispatched. Lints the spec header (`GOAL`, `DONE MEANS`, `NEVER`, `OWNER`, in order, each with content) and, for each check of the stage (`review` by default) whose `when` holds, confirms the input its `decided_by` names exists: a non-empty `--input` file for `evidence`, the `--files` list for `diff`, a passing header for `reviewer`. A check without `decided_by` is reported `undeclared` and warns. It never decides whether a check passed. `--header-only` runs only the lint and reads no `factory.yml`. See [`preflight.md`](../skills/factory/references/preflight.md). |
 | `derive` | Run once the diff exists, before verify. Reads the changed files (`git diff REF...HEAD` for `--base` or per `--repo`, or a `--files` list) and matches them against each fact's `derive` rule: its own globs, the hotspot globs, or the globs of more than one platform under `platforms.paths`. Prints one `--fact` line per fact that has a value, for `plan` and `preflight`. A hit only raises a fact to true, an explicit `false` that a hit raises is marked `raised`, and stderr says which file and glob did it. See [`derive.md`](../skills/factory/references/derive.md). |
@@ -51,6 +61,18 @@ unsupported `version` included; for them 3 means an unsupported policy `version`
 `next` exits 1 on a `wait` for a human, a `stop` and a refused event; 2 when its `factory.yml` does
 not validate or is not the file the run started with; 3 for a version 1 file or a run log whose
 `log_version` it does not read.
+`constraints add`, `renew` and `retire` exit 1 when the evidence does not hold or the id is not active, and 2 on a duplicate id, a glob that cannot match a path, or a line that fails the schema; `list` and `match` exit 0 on an empty result and `list` exits 2 on an unknown id; `plan` exits 2 when the constraints file fails its schema. A line whose `v` is not 1 exits 3.
+
+## Upgrading to 0.4.14
+
+Nothing to do for a project that keeps no `constraints.jsonl`: `plan`, `validate`, `render` and `next` behave as in 0.4.13. To use constraints, add `constraints: true` to the stages whose briefs should carry them and a `limits.constraints` block:
+
+```yaml
+limits:
+  constraints: {per_brief: 10, max_age_days: 180}
+```
+
+`limits` rejects unknown keys, so a `factory.yml` that sets the block fails `validate` on 0.4.13; move every checkout that plans from the file first. The version 1 schema takes neither key.
 
 ## Upgrading to 0.4.13
 

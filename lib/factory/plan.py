@@ -196,7 +196,9 @@ def build_plan(data: dict, ask_id: str, facts: dict[str, bool], platforms: list[
 
 
 def cmd_plan(args) -> int:
-    data = load_valid(resolve_config(args.config))
+    from .constraints import plan_lists  # constraints imports scorecard, which imports this module
+    cfg_path = resolve_config(args.config)
+    data = load_valid(cfg_path)
     facts = parse_facts(data, args.fact)
     platforms = [p for p in (args.platforms or "").split(",") if p]
     known = (data.get("platforms") or {}).get("order")
@@ -214,6 +216,21 @@ def cmd_plan(args) -> int:
         out.append("uses: " + "; ".join(plan["uses"]))
     if plan["tasks"]:
         out.append("tasks: " + "; ".join(plan["tasks"]))
+    lists, file_line = plan_lists(data, cfg_path, getattr(args, "constraints", None), getattr(args, "touch", None),
+                                  plan["kept"], platforms)
+    entries = {item["key"]: item for item in plan["board"]}
+    for key, attached, cut in lists:
+        if attached:
+            out.append(f"constraints: {key} {', '.join(c['event']['id'] for c in attached)}")
+        if cut:
+            out.append(f"constraints-more: {key} {', '.join(c['event']['id'] for c in cut)}")
+        item = entries.get(key)
+        if item is not None and attached:
+            item["constraints"] = [{k: c["event"][k] for k in ("id", "text", "paths")} for c in attached]
+            if cut:
+                item["constraints_more"] = [c["event"]["id"] for c in cut]
+    if file_line:
+        out.append(f"constraints-file: {file_line}")
     sys.stdout.write("\n".join(out) + "\n")
     if args.board_file:
         try:

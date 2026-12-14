@@ -456,6 +456,12 @@ def v2_checks(data: dict, report: Report, root: Path | None = None) -> None:
             else:
                 seen_uses.add(entry)
 
+    # 20. limits.constraints applies only when a stage is marked constraints: true
+    if isinstance(data.get("limits"), dict) and "constraints" in data["limits"] \
+            and not any(isinstance(s, dict) and s.get("constraints") for s in stages):
+        report.warn("limits.constraints", "[constraints-unused] no stage has constraints: true, so plan attaches none")
+
+
 GENERIC_SHELL_VARIABLES = ("SHLVL", "PATH", "HOME", "PWD", "USER", "SHELL", "TERM", "LANG")
 GATES_MOVED = "[gates-moved] gates is not a v2 key; declare each gate under its stage (factory migrate does this)"
 V1_NOTE = "note: version 1 is read until v0.5.0; run factory migrate"
