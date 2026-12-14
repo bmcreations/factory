@@ -356,10 +356,7 @@ class RunState:
         if "unit" in ev and not self.units_on:
             raise Refused("this run declares no units; `record --units FILE` declares them")
         act = self.action()
-        if act["action"] == "stop":
-            raise Refused("the run has stopped; another try needs a new run log")
-        if act["action"] == "done":
-            raise Refused("the run is done")
+        self.check_open(act)
         if kind == "units":
             self.declare(ev["units"])
         elif self.units_on:
@@ -386,6 +383,14 @@ class RunState:
         elif kind == "external":
             # Recorded on the run's timeline while open; changes no stage, gate or strike state.
             pass
+
+    @staticmethod
+    def check_open(act: dict) -> None:
+        """Refuse a record once the run-level action `act` says the run is over."""
+        if act["action"] == "stop":
+            raise Refused("the run has stopped; another try needs a new run log")
+        if act["action"] == "done":
+            raise Refused("the run is done")
 
     def _stage(self, sid: str, result: str, act: dict) -> None:
         if result == "started":
@@ -1163,18 +1168,21 @@ def cmd_next(args) -> int:
                 return OK
             sys.stdout.write(f"refused: scorecard-args: {reason}; next: {action_text(act)}\n")
             return FINDINGS
-        if ev is None:
-            sys.stdout.write(f"{shown}: no step has more than one entry, so there is no unit to declare; "
-                             "nothing written\n")
-            return OK
         try:
-            run.apply(ev)
+            if ev is None:  # a board that declares nothing is still a record: refused once the run is over
+                run.check_open(act)
+            else:
+                run.apply(ev)
         except Refused as exc:
-            uid = ev.get("unit")
+            uid = ev.get("unit") if ev is not None else None
             if uid is not None and run.units_on and uid in run.graph():
                 act = run.unit_action(uid)
             sys.stdout.write(f"refused: {shown}: {exc}; next: {action_text(act)}\n")
             return FINDINGS
+        if ev is None:
+            sys.stdout.write(f"{shown}: no step has more than one entry, so there is no unit to declare; "
+                             "nothing written\n")
+            return OK
         event = {"seq": len(events) + 1, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **ev}
         problem = run_log_problem(event, version)
         if problem:

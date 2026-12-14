@@ -204,6 +204,109 @@ class Declaration(Units):
                            want="not a `factory plan --board-file` file")
 
 
+class NothingToDeclare(Units):
+    """`--units --from-plan` on a board with one entry per step declares nothing. It is still a
+    record: it writes nothing while the run is open and is refused once the run is over."""
+
+    STOPPED = "the run has stopped; another try needs a new run log"
+    GATE_STOP = "stop gate=check-go stage=check reason=gate-rejected"
+
+    def board(self, *facts):
+        """The `plan --board-file` file of self.cfg for ask change: one entry per step."""
+        board = self.dir / "board.json"
+        code, _, err = run("plan", "--config", self.cfg, "--ask", "change", *[a for f in facts for a in ("--fact", f)],
+                           "--board-file", board)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len({t["labels"]["step"] for t in json.loads(board.read_text())}),
+                         len(json.loads(board.read_text())))
+        return board
+
+    def nothing_written(self, board):
+        before = self.log.read_bytes()
+        self.assertEqual(self.record("--units", "--from-plan", str(board)),
+                         (0, f"--units --from-plan {board}: no step has more than one entry, so there is no unit "
+                             "to declare; nothing written\n", ""))
+        self.assertEqual(self.log.read_bytes(), before)
+
+    def over(self, board, reason, action):
+        before = self.log.read_bytes()
+        got = self.record("--units", "--from-plan", str(board))
+        self.assertEqual(got[:2], (1, f"refused: --units --from-plan {board}: {reason}; next: {action}\n"), got[2])
+        self.assertEqual(self.log.read_bytes(), before)
+
+    def test_it_is_refused_after_a_rejected_before_gate(self):
+        self.variant(CHECK_BEFORE)
+        board = self.board("needs_audit=true")
+        self.start("change", "needs_audit=true")
+        self.nothing_written(board)
+        self.rec("build:started")
+        self.nothing_written(board)  # a stage runs
+        self.rec("build:passed")
+        self.next_is("wait gate=check-go stage=check at=before approver=human", code=1)
+        self.nothing_written(board)  # a gate waits; the run is open
+        self.assertEqual(self.record("--gate", "check-go=rejected")[0], 0)
+        self.over(board, self.STOPPED, self.GATE_STOP)
+        self.refused("--units", str(self.units_file(SLICES)), reason=self.STOPPED)
+
+    def test_it_is_refused_after_a_rejected_before_gate_on_a_run_with_units(self):
+        self.variant(CHECK_BEFORE)
+        board = self.board("needs_audit=true")
+        self.start("change", "needs_audit=true")
+        self.declare(PAIRS)
+        self.go("build", "build-a", "started", "passed")
+        self.go("build", "build-b", "started")
+        self.nothing_written(board)  # a unit runs
+        self.assertEqual(self.record("--gate", "check-go=rejected")[0], 0)
+        self.over(board, self.STOPPED, self.GATE_STOP)
+
+    def test_a_stopped_unit_leaves_the_run_open_until_the_gate_is_rejected(self):
+        self.variant(CHECK_BEFORE)
+        board = self.board("needs_audit=true")
+        self.start("change", "needs_audit=true")
+        self.declare(PAIRS)
+        self.go("build", "build-b", "started", "passed")
+        for n in range(4):
+            if n == 2:
+                self.assertEqual(self.record("--rescope", "build", "--unit", "build-a")[0], 0)
+            self.go("build", "build-a", "started")
+            self.flunk("build", "build-a")
+        self.next_is("units ready=- running=- held=4 gates=check-go stopped=build-a", code=1)
+        self.nothing_written(board)  # one unit has stopped; the run has not
+        self.assertEqual(self.record("--gate", "check-go=rejected")[0], 0)
+        self.over(board, self.STOPPED, "stop stage=build unit=build-a from=build-a reason=strikes-exhausted")
+
+    def test_it_is_refused_after_the_strikes_run_out(self):
+        board = self.board()
+        self.start("change")
+        for n in range(4):
+            if n == 2:
+                self.assertEqual(self.record("--rescope", "build")[0], 0)
+            self.rec("build:started", "build:failed")
+        self.over(board, self.STOPPED, "stop stage=build from=build reason=strikes-exhausted")
+
+    def test_it_is_refused_once_the_run_is_done(self):
+        board = self.board()
+        self.to_ship()
+        self.nothing_written(board)
+        self.assertEqual(self.record("--gate", "ship-go=approved")[0], 0)
+        self.rec("ship:started", "ship:passed")
+        self.over(board, "the run is done", "done")
+
+    def test_a_version_1_log_is_refused_for_its_version_stopped_or_not(self):
+        self.variant(CHECK_BEFORE)
+        board = self.board()
+        version = "this run is log_version 1; units need a run started on log_version 2"
+        ts = self.first()["ts"]
+        self.write_log(self.first())
+        self.over(board, version, "run stage=build attempt=1 of=2 state=ready")
+        self.write_log(self.first(), *[dict(e, seq=n, ts=ts) for n, e in enumerate((
+            {"event": "stage", "stage": "build", "result": "started"},
+            {"event": "stage", "stage": "build", "result": "passed"},
+            {"event": "gate", "gate": "check-go", "outcome": "rejected"}), 2)])
+        self.next_is(self.GATE_STOP, code=1)
+        self.over(board, version, self.GATE_STOP)
+
+
 class Unreachable(Units):
     def setUp(self):
         super().setUp()
