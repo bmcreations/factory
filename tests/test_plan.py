@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.helpers import DEFAULT, FIXTURES, run
+from tests.helpers import DEFAULT, FIXTURES, REPO, run
 
 MULTI = FIXTURES / "multi.yml"
 
@@ -154,12 +154,9 @@ class PlanErrors(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
-
-class PlanConstraints(unittest.TestCase):
-    """`plan --constraints` attaches constraints to marked stages; with no file nothing changes."""
+class ConstraintsFixture:
+    """A two-platform copy of the default file, cap 2, with four constraints beside it."""
 
     EVENTS = [("beta-tz-names", "2026-01-01", "src/beta/**"),
               ("alpha-cache-keys", "2026-01-02", "src/alpha/**"),
@@ -202,6 +199,11 @@ class PlanConstraints(unittest.TestCase):
 
     def cline(self, out):
         return [l for l in lines(out) if l.startswith("constraints")]
+
+
+
+class PlanConstraints(ConstraintsFixture, unittest.TestCase):
+    """`plan --constraints` attaches constraints to marked stages; with no file nothing changes."""
 
     def test_the_spec_example(self):
         import hashlib
@@ -248,7 +250,7 @@ class PlanConstraints(unittest.TestCase):
         self.assertEqual([l for l in self.cline(out) if not l.startswith("constraints-file")], [])
         self.assertEqual(len(self.cline(out)), 1)
 
-    def test_no_file_leaves_text_and_board_byte_identical(self):
+    def test_marked_and_unmarked_copies_agree_without_a_file(self):
         import yaml
         plain = dict(self.data)
         plain["stages"] = [{k: v for k, v in s.items() if k != "constraints"} for s in self.data["stages"]]
@@ -288,3 +290,124 @@ class PlanConstraints(unittest.TestCase):
         code, out, _ = self.plan("--ask", "change", "--constraints", other)
         self.assertEqual(code, 0)
         self.assertEqual(self.cline(out)[0], "constraints: implement beta-tz-names")
+
+
+BASELINE = FIXTURES / "plan-0f9feac.json"
+
+
+def unmarked_copy(cfg: Path, into: Path) -> Path:
+    """The config copied into a directory, without its `constraints: true` stage marks and its
+    limits.constraints block, so no stage of the copy is marked."""
+    text = "".join(line for line in cfg.read_text().splitlines(True)
+                   if line.strip() != "constraints: true" and not line.strip().startswith("constraints: {"))
+    into.mkdir(parents=True, exist_ok=True)
+    out = into / cfg.name
+    out.write_text(text)
+    return out
+
+
+class PlanMatchesTheBaseline(unittest.TestCase):
+    """stdout, exit code and board-file bytes of `plan` on the existing fixtures, as 0f9feac (0.4.13)
+    printed them. tests/fixtures/plan-0f9feac.json was written by that commit's bin/factory."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = json.loads(BASELINE.read_text())
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.tmp = Path(self._dir.name)
+
+    def check(self, cfg, case, *extra, i=0):
+        board = self.tmp / f"b{i}.json"
+        code, out, err = run("plan", "--config", cfg, *case["args"], *extra, "--board-file", board)
+        self.assertEqual((code, out), (case["exit"], case["stdout"]), err)
+        self.assertEqual(board.read_bytes(), case["board"].encode("utf-8"))
+
+    # Every .yml under tests/fixtures and skills/ that validates at 0f9feac. The rest are policy,
+    # ramp or bad-* files, which `plan` refuses.
+    PLANNABLE = {
+        "skills/factory/references/factory.default.yml",
+        "tests/fixtures/guard/alpha.yml",
+        "tests/fixtures/multi.yml",
+        "tests/fixtures/next/alpha.yml",
+        "tests/fixtures/v044/default.yml",
+        "tests/fixtures/v1/default.yml",
+        "tests/fixtures/v1/gates-shapes.yml",
+        "tests/fixtures/v2/derive.yml",
+        "tests/fixtures/v2/gates-shapes.yml",
+    }
+
+    def test_the_baseline_covers_every_fixture_config(self):
+        self.assertEqual({c["config"] for c in self.cases}, self.PLANNABLE)
+        for cfg in sorted(self.PLANNABLE):
+            with self.subTest(config=cfg):
+                self.assertEqual(run("validate", REPO / cfg)[0], 0)
+
+    def test_no_constraints_file_gives_the_baseline_bytes(self):
+        for i, case in enumerate(self.cases):
+            cfg = REPO / case["config"]
+            self.assertFalse((cfg.parent / "constraints.jsonl").exists())
+            with self.subTest(config=case["config"], args=case["args"]):
+                self.check(cfg, case, i=i)
+
+    def test_unmarked_stages_ignore_an_implicit_file_even_a_malformed_one(self):
+        for i, case in enumerate(self.cases):
+            home = self.tmp / f"c{i}"
+            cfg = unmarked_copy(REPO / case["config"], home)
+            for body in ("{oops\n", '{"v": 2, "kind": "constraint"}\n', ""):
+                (home / "constraints.jsonl").write_text(body)
+                with self.subTest(config=case["config"], args=case["args"], body=body):
+                    self.check(cfg, case, i=i)
+
+    def test_unmarked_stages_read_an_explicit_file_malformed_2_unsupported_3_empty_0(self):
+        named = self.tmp / "named.jsonl"
+        for i, case in enumerate(self.cases):
+            cfg = unmarked_copy(REPO / case["config"], self.tmp / f"c{i}")
+            with self.subTest(config=case["config"], args=case["args"]):
+                for body, code in (("{oops\n", 2), ('{"v": 2, "kind": "constraint"}\n', 3)):
+                    named.write_text(body)
+                    self.assertEqual(run("plan", "--config", cfg, *case["args"], "--constraints", named)[0], code)
+                named.write_text("")
+                self.check(cfg, case, "--constraints", named, i=i)
+
+
+class PlanStartStage(ConstraintsFixture, unittest.TestCase):
+    """A kept `start` stage marked `constraints: true` gets its lines; it never has a board entry."""
+
+    def setUp(self):
+        super().setUp()
+        import yaml
+        next(s for s in self.data["stages"] if s["id"] == "start")["constraints"] = True
+        self.cfg.write_text(yaml.safe_dump(self.data, sort_keys=False))
+
+    def test_a_marked_start_stage_gets_lines_and_no_board_entry(self):
+        code, _, err = run("validate", self.cfg, "--strict")
+        self.assertEqual(code, 0, err)
+        out, tasks = self.board("--ask", "change", "--platforms", "alpha,beta")
+        self.assertEqual(self.cline(out)[:2], ["constraints: start beta-report-dates, shared-ids",
+                                               "constraints-more: start alpha-cache-keys, beta-tz-names"])
+        self.assertNotIn("start", tasks)
+        self.assertEqual([t["key"] for t in json.loads((self.root / "board.json").read_text())
+                          if "constraints" in t], ["implement-alpha", "implement-beta"])
+
+
+class PlanIntegralFloatLimits(ConstraintsFixture, unittest.TestCase):
+    """YAML `1.0` passes the schema's integer type; plan uses it as 1."""
+
+    def test_per_brief_1_0_validates_and_cuts_at_one(self):
+        import yaml
+        self.data["limits"]["constraints"] = {"per_brief": 1.0, "max_age_days": 180.0}
+        self.cfg.write_text(yaml.safe_dump(self.data, sort_keys=False))
+        self.assertIn("per_brief: 1.0", self.cfg.read_text())
+        code, _, err = run("validate", self.cfg, "--strict")
+        self.assertEqual(code, 0, err)
+        code, out, err = self.plan("--ask", "change")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.cline(out)[:2], ["constraints: implement beta-report-dates",
+                                               "constraints-more: implement shared-ids, alpha-cache-keys, beta-tz-names"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,7 +21,11 @@ checked against `schema/constraints.v1.schema.json` when it is appended and when
  "reason": "helper removed"}
 ```
 
-Each event sits on one line in the file; the example wraps them for reading.
+Each event sits on one line in the file; the example wraps them for reading. Lines end at `\n`, and
+no field may hold a character that ends a line (`\n`, `\r`, U+2028, U+2029, U+0085 and the other
+characters Python's `str.splitlines()` splits on), and every field is valid UTF-8, so argument bytes
+that do not decode are refused too. `add`, `renew` and `retire` refuse such a field and write nothing,
+and the reader exits 2 on one.
 
 - `id`: lowercase letters, digits and `-`, at most 40 characters, starting with a letter or digit, and
   unique among `constraint` events. A retired id is not reused.

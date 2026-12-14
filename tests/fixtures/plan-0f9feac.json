@@ -1,0 +1,1804 @@
+[
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "ambiguous"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "skills/factory/references/factory.default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "ambiguous"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/guard/alpha.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "question",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → research\ntasks: research once\n",
+  "board": "[\n  {\n    \"key\": \"research\",\n    \"text\": \"research\",\n    \"labels\": {\n      \"step\": \"research\",\n      \"slice\": \"none\",\n      \"role\": \"researcher\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement alpha implementer.first; implement beta implementer.port; review, open-pr, land per platform\n",
+  "board": "[\n  {\n    \"key\": \"implement-alpha\",\n    \"text\": \"implement (alpha)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.port\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-alpha\",\n    \"text\": \"review (alpha)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"implement-alpha\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-alpha\",\n    \"text\": \"open PR (alpha)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"review-alpha\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-alpha\",\n    \"text\": \"land (alpha)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"open-pr-alpha\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement beta implementer.first; review, open-pr, land on beta\n",
+  "board": "[\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → parity\nstage: parity → hotspot-check\nstage: hotspot-check → review\nstage: review → open PR\nstage: open PR → land\nstage: land → finalize spec\ngates: spec-approval (after spec), hotspot-findings (on finding in hotspot-check)\ntasks: implement, verify, parity, hotspot-check, review, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check\",\n    \"text\": \"hotspot-check\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"verify\",\n      \"hotspot-check\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → parity\nstage: parity → hotspot-check\nstage: hotspot-check → review\nstage: review → open PR\nstage: open PR → land\nstage: land → finalize spec\ngates: spec-approval (after spec), hotspot-findings (on finding in hotspot-check)\ntasks: implement alpha implementer.first; implement beta implementer.port; verify, hotspot-check, review, open-pr, land per platform; parity, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement-alpha\",\n    \"text\": \"implement (alpha)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.port\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify-alpha\",\n    \"text\": \"verify (alpha)\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"implement-alpha\"\n    ]\n  },\n  {\n    \"key\": \"verify-beta\",\n    \"text\": \"verify (beta)\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": [\n      \"verify-alpha\",\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check-alpha\",\n    \"text\": \"hotspot-check (alpha)\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"verify-alpha\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check-beta\",\n    \"text\": \"hotspot-check (beta)\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"review-alpha\",\n    \"text\": \"review (alpha)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"verify-alpha\",\n      \"hotspot-check-alpha\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\",\n      \"hotspot-check-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-alpha\",\n    \"text\": \"open PR (alpha)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"review-alpha\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-alpha\",\n    \"text\": \"land (alpha)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"open-pr-alpha\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land-alpha\",\n      \"land-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → parity\nstage: parity → hotspot-check\nstage: hotspot-check → review\nstage: review → open PR\nstage: open PR → land\nstage: land → finalize spec\ngates: spec-approval (after spec), hotspot-findings (on finding in hotspot-check)\ntasks: implement beta implementer.first; verify, hotspot-check, review, open-pr, land on beta; parity, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify-beta\",\n    \"text\": \"verify (beta)\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": [\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check-beta\",\n    \"text\": \"hotspot-check (beta)\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\",\n      \"hotspot-check-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement alpha implementer.first; implement beta implementer.port; review, open-pr, land per platform\n",
+  "board": "[\n  {\n    \"key\": \"implement-alpha\",\n    \"text\": \"implement (alpha)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.port\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-alpha\",\n    \"text\": \"review (alpha)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"implement-alpha\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-alpha\",\n    \"text\": \"open PR (alpha)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"review-alpha\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-alpha\",\n    \"text\": \"land (alpha)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"open-pr-alpha\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement beta implementer.first; review, open-pr, land on beta\n",
+  "board": "[\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement alpha implementer.first; implement beta implementer.port; review, open-pr, land per platform\n",
+  "board": "[\n  {\n    \"key\": \"implement-alpha\",\n    \"text\": \"implement (alpha)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.port\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-alpha\",\n    \"text\": \"review (alpha)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"implement-alpha\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-alpha\",\n    \"text\": \"open PR (alpha)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"review-alpha\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-alpha\",\n    \"text\": \"land (alpha)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"open-pr-alpha\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement beta implementer.first; review, open-pr, land on beta\n",
+  "board": "[\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → verify\nstage: verify → parity\nstage: parity → hotspot-check\nstage: hotspot-check → review\nstage: review → open PR\nstage: open PR → land\nstage: land → finalize spec\ngates: hotspot-findings (on finding in hotspot-check)\ntasks: implement, verify, parity, hotspot-check, review, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check\",\n    \"text\": \"hotspot-check\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"verify\",\n      \"hotspot-check\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → verify\nstage: verify → parity\nstage: parity → hotspot-check\nstage: hotspot-check → review\nstage: review → open PR\nstage: open PR → land\nstage: land → finalize spec\ngates: hotspot-findings (on finding in hotspot-check)\ntasks: implement alpha implementer.first; implement beta implementer.port; verify, hotspot-check, review, open-pr, land per platform; parity, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement-alpha\",\n    \"text\": \"implement (alpha)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.port\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify-alpha\",\n    \"text\": \"verify (alpha)\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"implement-alpha\"\n    ]\n  },\n  {\n    \"key\": \"verify-beta\",\n    \"text\": \"verify (beta)\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": [\n      \"verify-alpha\",\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check-alpha\",\n    \"text\": \"hotspot-check (alpha)\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"verify-alpha\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check-beta\",\n    \"text\": \"hotspot-check (beta)\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"review-alpha\",\n    \"text\": \"review (alpha)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"verify-alpha\",\n      \"hotspot-check-alpha\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\",\n      \"hotspot-check-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-alpha\",\n    \"text\": \"open PR (alpha)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"review-alpha\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-alpha\",\n    \"text\": \"land (alpha)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"open-pr-alpha\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land-alpha\",\n      \"land-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → verify\nstage: verify → parity\nstage: parity → hotspot-check\nstage: hotspot-check → review\nstage: review → open PR\nstage: open PR → land\nstage: land → finalize spec\ngates: hotspot-findings (on finding in hotspot-check)\ntasks: implement beta implementer.first; verify, hotspot-check, review, open-pr, land on beta; parity, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify-beta\",\n    \"text\": \"verify (beta)\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": [\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"hotspot-check-beta\",\n    \"text\": \"hotspot-check (beta)\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"verify-beta\",\n      \"hotspot-check-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement alpha implementer.first; implement beta implementer.port; review, open-pr, land per platform\n",
+  "board": "[\n  {\n    \"key\": \"implement-alpha\",\n    \"text\": \"implement (alpha)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.port\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-alpha\",\n    \"text\": \"review (alpha)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"implement-alpha\"\n    ]\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-alpha\",\n    \"text\": \"open PR (alpha)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"review-alpha\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-alpha\",\n    \"text\": \"land (alpha)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"alpha\"\n    },\n    \"needs\": [\n      \"open-pr-alpha\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "one-repo-change",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement beta implementer.first; review, open-pr, land on beta\n",
+  "board": "[\n  {\n    \"key\": \"implement-beta\",\n    \"text\": \"implement (beta)\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review-beta\",\n    \"text\": \"review (beta)\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"implement-beta\"\n    ]\n  },\n  {\n    \"key\": \"open-pr-beta\",\n    \"text\": \"open PR (beta)\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"review-beta\"\n    ]\n  },\n  {\n    \"key\": \"land-beta\",\n    \"text\": \"land (beta)\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\",\n      \"platform\": \"beta\"\n    },\n    \"needs\": [\n      \"open-pr-beta\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/multi.yml",
+  "args": [
+   "--ask",
+   "did-it-land",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → parity\ntasks: parity once\n",
+  "board": "[\n  {\n    \"key\": \"parity\",\n    \"text\": \"parity\",\n    \"labels\": {\n      \"step\": \"parity\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.parity\"\n    },\n    \"needs\": []\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), ship-go (before ship)\ntasks: draft, build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), ship-go (before ship)\ntasks: draft, build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), ship-go (before ship)\ntasks: draft, build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--fact",
+   "needs_audit=true",
+   "--fact",
+   "docs_only=true",
+   "--fact",
+   "risky=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → audit (check skipped: docs only)\nstage: audit → ship\nloop: audit fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), audit-findings (on finding in audit), ship-go (before ship)\ntasks: draft, build, audit, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"audit\",\n    \"text\": \"audit\",\n    \"labels\": {\n      \"step\": \"audit\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"audit\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--fact",
+   "needs_audit=true",
+   "--fact",
+   "docs_only=true",
+   "--fact",
+   "risky=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → audit (check skipped: docs only)\nstage: audit → ship\nloop: audit fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), audit-findings (on finding in audit), ship-go (before ship)\ntasks: draft, build, audit, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"audit\",\n    \"text\": \"audit\",\n    \"labels\": {\n      \"step\": \"audit\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"audit\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--fact",
+   "needs_audit=true",
+   "--fact",
+   "docs_only=true",
+   "--fact",
+   "risky=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → audit (check skipped: docs only)\nstage: audit → ship\nloop: audit fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), audit-findings (on finding in audit), ship-go (before ship)\ntasks: draft, build, audit, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"audit\",\n    \"text\": \"audit\",\n    \"labels\": {\n      \"step\": \"audit\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"audit\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--fact",
+   "needs_audit=false",
+   "--fact",
+   "docs_only=false",
+   "--fact",
+   "risky=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), ship-go (before ship)\ntasks: draft, build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--fact",
+   "needs_audit=false",
+   "--fact",
+   "docs_only=false",
+   "--fact",
+   "risky=false",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), ship-go (before ship)\ntasks: draft, build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "draft-first",
+   "--fact",
+   "needs_audit=false",
+   "--fact",
+   "docs_only=false",
+   "--fact",
+   "risky=false",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → draft\nstage: draft → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: draft-approval (after draft), ship-go (before ship)\ntasks: draft, build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"draft\",\n    \"text\": \"draft\",\n    \"labels\": {\n      \"step\": \"draft\",\n      \"slice\": \"none\",\n      \"role\": \"spec.writer\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"draft\"\n    ]\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: ship-go (before ship)\ntasks: build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: ship-go (before ship)\ntasks: build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: ship-go (before ship)\ntasks: build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "needs_audit=true",
+   "--fact",
+   "docs_only=true",
+   "--fact",
+   "risky=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → audit (check skipped: docs only)\nstage: audit → ship\nloop: audit fails → build (two strikes: 2 attempts, 1 rescope)\ngates: audit-findings (on finding in audit), ship-go (before ship)\ntasks: build, audit, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"audit\",\n    \"text\": \"audit\",\n    \"labels\": {\n      \"step\": \"audit\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"audit\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "needs_audit=true",
+   "--fact",
+   "docs_only=true",
+   "--fact",
+   "risky=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → audit (check skipped: docs only)\nstage: audit → ship\nloop: audit fails → build (two strikes: 2 attempts, 1 rescope)\ngates: audit-findings (on finding in audit), ship-go (before ship)\ntasks: build, audit, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"audit\",\n    \"text\": \"audit\",\n    \"labels\": {\n      \"step\": \"audit\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"audit\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "needs_audit=true",
+   "--fact",
+   "docs_only=true",
+   "--fact",
+   "risky=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → audit (check skipped: docs only)\nstage: audit → ship\nloop: audit fails → build (two strikes: 2 attempts, 1 rescope)\ngates: audit-findings (on finding in audit), ship-go (before ship)\ntasks: build, audit, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"audit\",\n    \"text\": \"audit\",\n    \"labels\": {\n      \"step\": \"audit\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"audit\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "needs_audit=false",
+   "--fact",
+   "docs_only=false",
+   "--fact",
+   "risky=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: ship-go (before ship)\ntasks: build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "needs_audit=false",
+   "--fact",
+   "docs_only=false",
+   "--fact",
+   "risky=false",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: ship-go (before ship)\ntasks: build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/next/alpha.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "needs_audit=false",
+   "--fact",
+   "docs_only=false",
+   "--fact",
+   "risky=false",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → ship\nloop: check fails → build (two strikes: 2 attempts, 1 rescope)\ngates: ship-go (before ship)\ntasks: build, check, ship once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"ship\",\n    \"text\": \"ship\",\n    \"labels\": {\n      \"step\": \"ship\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "ambiguous"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\nloop: verify fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v044/default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\nloop: review fails → implement (two strikes: 2 attempts, 1 rescope)\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "plan-or-spec",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "ambiguous"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--fact",
+   "ui_change=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → verify\nstage: verify → open PR (review skipped: copy, flag or config only)\nstage: open PR → land\nstage: land → finalize spec\ngates: spec-approval (after spec)\ntasks: implement, verify, open-pr, land, finalize-spec once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  },\n  {\n    \"key\": \"finalize-spec\",\n    \"text\": \"finalize spec\",\n    \"labels\": {\n      \"step\": \"finalize-spec\",\n      \"slice\": \"none\",\n      \"role\": \"orchestrator\"\n    },\n    \"needs\": [\n      \"land\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/default.yml",
+  "args": [
+   "--ask",
+   "ambiguous",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--fact",
+   "ui_change=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → implement\nstage: implement → review\nstage: review → open PR\nstage: open PR → land\ngates: spec-approval (after spec)\ntasks: implement, review, open-pr, land once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  },\n  {\n    \"key\": \"land\",\n    \"text\": \"land\",\n    \"labels\": {\n      \"step\": \"land\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"open-pr\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → open PR\ngates: findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "ui_change=true",
+   "--fact",
+   "release=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → open PR\ngates: release (before open PR), findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "ui_change=false",
+   "--fact",
+   "release=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → open PR\ngates: findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "plan"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → build\nstage: build → check\nstage: check → open PR\ngates: spec-approval (after spec), spec-cap (before spec), findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "plan",
+   "--fact",
+   "ui_change=true",
+   "--fact",
+   "release=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → build\nstage: build → check\nstage: check → open PR\ngates: spec-approval (after spec), spec-cap (before spec), release (before open PR), findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v1/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "plan",
+   "--fact",
+   "ui_change=false",
+   "--fact",
+   "release=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → build\nstage: build → check\nstage: check → open PR\ngates: spec-approval (after spec), spec-cap (before spec), findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\ntasks: implement, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\ntasks: implement, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\ntasks: implement, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "ui_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → hotspot-check\nstage: hotspot-check → verify\nstage: verify → review\nstage: review → open PR\ntasks: implement, hotspot-check, verify, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"hotspot-check\",\n    \"text\": \"hotspot-check\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "ui_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → hotspot-check\nstage: hotspot-check → verify\nstage: verify → review\nstage: review → open PR\ntasks: implement, hotspot-check, verify, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"hotspot-check\",\n    \"text\": \"hotspot-check\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "touches_hotspot=true",
+   "--fact",
+   "ui_change=true",
+   "--fact",
+   "on_both_platforms=true",
+   "--fact",
+   "behavior_change=true",
+   "--fact",
+   "copy_flag_or_config_only=true",
+   "--fact",
+   "from_written_spec=true",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → hotspot-check\nstage: hotspot-check → verify\nstage: verify → review\nstage: review → open PR\ntasks: implement, hotspot-check, verify, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"hotspot-check\",\n    \"text\": \"hotspot-check\",\n    \"labels\": {\n      \"step\": \"hotspot-check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.redteam\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"verify\",\n    \"text\": \"verify\",\n    \"labels\": {\n      \"step\": \"verify\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"verify\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "ui_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\ntasks: implement, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "ui_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "alpha,beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\ntasks: implement, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/derive.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "touches_hotspot=false",
+   "--fact",
+   "ui_change=false",
+   "--fact",
+   "on_both_platforms=false",
+   "--fact",
+   "behavior_change=false",
+   "--fact",
+   "copy_flag_or_config_only=false",
+   "--fact",
+   "from_written_spec=false",
+   "--platforms",
+   "beta"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → implement\nstage: implement → review\nstage: review → open PR\ntasks: implement, review, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"implement\",\n    \"text\": \"implement\",\n    \"labels\": {\n      \"step\": \"implement\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"review\",\n    \"text\": \"review\",\n    \"labels\": {\n      \"step\": \"review\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"implement\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"review\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "change"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → open PR\ngates: findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "ui_change=true",
+   "--fact",
+   "release=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → open PR\ngates: findings (on finding in check), release (before open PR)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "change",
+   "--fact",
+   "ui_change=false",
+   "--fact",
+   "release=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → build\nstage: build → check\nstage: check → open PR\ngates: findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "plan"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → build\nstage: build → check\nstage: check → open PR\ngates: spec-approval (after spec), spec-cap (before spec), findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "plan",
+   "--fact",
+   "ui_change=true",
+   "--fact",
+   "release=true"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → build\nstage: build → check\nstage: check → open PR\ngates: spec-approval (after spec), spec-cap (before spec), findings (on finding in check), release (before open PR)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ },
+ {
+  "config": "tests/fixtures/v2/gates-shapes.yml",
+  "args": [
+   "--ask",
+   "plan",
+   "--fact",
+   "ui_change=false",
+   "--fact",
+   "release=false"
+  ],
+  "exit": 0,
+  "stdout": "stage: start → spec\nstage: spec → build\nstage: build → check\nstage: check → open PR\ngates: spec-approval (after spec), spec-cap (before spec), findings (on finding in check)\ntasks: build, check, open-pr once\n",
+  "board": "[\n  {\n    \"key\": \"build\",\n    \"text\": \"build\",\n    \"labels\": {\n      \"step\": \"build\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": []\n  },\n  {\n    \"key\": \"check\",\n    \"text\": \"check\",\n    \"labels\": {\n      \"step\": \"check\",\n      \"slice\": \"none\",\n      \"role\": \"reviewer.routine\"\n    },\n    \"needs\": [\n      \"build\"\n    ]\n  },\n  {\n    \"key\": \"open-pr\",\n    \"text\": \"open PR\",\n    \"labels\": {\n      \"step\": \"open-pr\",\n      \"slice\": \"none\",\n      \"role\": \"implementer.first\"\n    },\n    \"needs\": [\n      \"check\"\n    ]\n  }\n]\n"
+ }
+]

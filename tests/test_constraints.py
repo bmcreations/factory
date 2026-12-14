@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -391,6 +392,145 @@ class Usage(unittest.TestCase):
         self.assertEqual(run("constraints", "add", "--id", "x", "--text", "t", "--paths", "a/**")[0], 2)
         self.assertEqual(run("constraints", "retire", "x", "--by", "t")[0], 2)
         self.assertEqual(run("constraints", "match")[0], 2)
+
+
+# Each character Python's str.splitlines() splits on. A field holding one would end the line.
+LINE_BREAKS = ("\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+
+class LineBreaks(Constraints):
+    """Every accepted event reads back; a field with a line break is refused and the file keeps its bytes."""
+
+    def setUp(self):
+        super().setUp()
+        self.seq = self.rec("r1", "--status", "completed")
+        self.assertEqual(self.add("cache-keys", "--from-run", str(self.seq))[0], 0)
+        self.before = self.file.read_bytes()
+
+    def unchanged(self, code, what):
+        self.assertEqual(code, 2, what)
+        self.assertEqual(self.file.read_bytes(), self.before, what)
+
+    def test_a_line_break_in_a_field_is_refused_and_writes_nothing(self):
+        ev = ("--from-run", str(self.seq))
+        for ch in LINE_BREAKS:
+            with self.subTest(ch=ch):
+                self.unchanged(self.add("new-rule", *ev, text=f"a{ch}b")[0], "text")
+                self.unchanged(self.add("new-rule", *ev, paths=(f"src/a{ch}b/**",))[0], "paths")
+                self.unchanged(self.c("add", "--id", "new-rule", "--text", "t", "--paths", "src/**",
+                                      "--by", f"a{ch}b", "--state-dir", self.state, *ev)[0], "add --by")
+                self.unchanged(self.c("renew", "cache-keys", "--by", f"a{ch}b", "--state-dir", self.state, *ev)[0],
+                               "renew --by")
+                self.unchanged(self.c("retire", "cache-keys", "--by", f"a{ch}b", "--reason", "r", config=None)[0],
+                               "retire --by")
+                self.unchanged(self.c("retire", "cache-keys", "--by", "t", "--reason", f"a{ch}b", config=None)[0],
+                               "retire --reason")
+
+    def test_a_trailing_newline_that_the_schema_pattern_lets_through_is_refused(self):
+        ev = ("--from-run", str(self.seq))
+        self.unchanged(self.add("new-rule\n", *ev)[0], "id")
+        self.unchanged(self.add("new-rule", *ev, text="one line\n")[0], "text")
+        self.unchanged(self.c("renew", "cache-keys\n", "--by", "t", "--state-dir", self.state, *ev)[0], "renew id")
+        self.unchanged(self.c("retire", "cache-keys", "--by", "t\n", "--reason", "r", config=None)[0], "by")
+        self.unchanged(self.c("retire", "cache-keys", "--by", "t", "--reason", "r\n", config=None)[0], "reason")
+
+    def test_a_line_separator_in_a_file_is_a_field_error_on_its_own_line(self):
+        for field, value in (("text", "a\u2028b"), ("id", "a-rule\n"), ("by", "t\x85"), ("ts", TS + "\n")):
+            with self.subTest(field=field):
+                self.file.write_bytes(self.before + (json.dumps(dict(event("a-rule", ["src/**"]), **{field: value}),
+                                                                ensure_ascii=False) + "\n").encode())
+                code, _, err = self.c("list", config=None)
+                self.assertEqual(code, 2, err)
+                self.assertIn(":2:", err)
+                self.assertNotIn("not JSON", err)
+        self.file.write_bytes(self.before + "\u2028\n".encode())
+        self.assertEqual(self.c("list", config=None)[0], 2)  # not skipped as a blank line
+
+    def test_non_utf8_argv_bytes_are_refused_before_the_file_is_opened(self):
+        # A real process: the argv byte 0xff decodes to the lone surrogate U+DCFF.
+        env = dict(os.environ)
+        ev = ("--from-run", str(self.seq))
+        new = self.root / "new.jsonl"
+        for target in (self.file, new):
+            with self.subTest(target=target.name):
+                code, _, err = run("constraints", "add", "--constraints", target, "--config", DEFAULT,
+                                   "--id", "new-rule", "--text", "bad\udcff", "--paths", "src/**", "--by", "t",
+                                   "--state-dir", self.state, *ev, env=env)
+                self.assertEqual(code, 2, err)
+                self.assertIn("text is not valid UTF-8", err)
+                self.assertNotIn("Traceback", err)
+        self.assertEqual(self.file.read_bytes(), self.before)
+        self.assertFalse(new.exists())
+        self.unchanged(self.c("renew", "cache-keys", "--by", "t\udcff", "--state-dir", self.state, *ev)[0],
+                       "renew --by")
+        self.unchanged(self.c("retire", "cache-keys", "--by", "t", "--reason", "r\udcff", config=None)[0],
+                       "retire --reason")
+
+    def test_an_escaped_lone_surrogate_in_a_file_is_a_field_error(self):
+        self.file.write_bytes(self.before + (json.dumps(event("a-rule", ["src/**"], text="a\udcffb")) + "\n").encode())
+        code, _, err = self.c("list", config=None)
+        self.assertEqual(code, 2, err)
+        self.assertIn(":2: text is not valid UTF-8", err)
+
+    def test_accepted_input_reads_back_with_crlf_and_non_ascii_text(self):
+        text = "Use the caf\u00e9 helper \u2014 not strftime \u65e5\u4ed8."
+        code, _, err = self.add("dates", "--from-run", str(self.seq), text=text, paths=("src/\u00e9t\u00e9/**",))
+        self.assertEqual(code, 0, err)
+        code, out, err = self.c("list", "--json", config=None)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([(c["id"], c["text"]) for c in json.loads(out)],
+                         [("cache-keys", "Keep the cache key stable."), ("dates", text)])
+        self.file.write_bytes(self.file.read_bytes().replace(b"\n", b"\r\n"))
+        code, out, err = self.c("list", config=None)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line.split()[0] for line in out.splitlines()], ["cache-keys", "dates"])
+
+
+class IntegralFloatLimits(Constraints):
+    def test_max_age_days_180_0_is_used_as_180(self):
+        cfg = self.write("factory.yml", DEFAULT.read_text().replace("max_age_days: 180}", "max_age_days: 180.0}"))
+        self.assertIn("max_age_days: 180.0}", cfg.read_text())
+        self.assertEqual(run("validate", cfg, "--strict")[0], 0)
+        self.lines(event("cache-keys", ["src/alpha/**"]))
+        with mock.patch("factory.scorecard.now", return_value=datetime.fromisoformat("2026-07-02T00:00:00+00:00")):
+            code, out, err = self.c("check", config=cfg)
+        self.assertEqual(code, 1, err)
+        self.assertIn("limits.constraints.max_age_days is 180\n", out)
+
+
+class NamedFileMissing(Constraints):
+    """A file named with --constraints that is not there: renew and retire exit 2 and create nothing;
+    add creates it. The default file, when absent, is empty: renew and retire find no id and exit 1."""
+
+    def setUp(self):
+        super().setUp()
+        self.seq = self.rec("r1", "--status", "completed")
+
+    def test_renew_and_retire_exit_2_and_create_nothing(self):
+        code, _, err = self.c("renew", "cache-keys", "--by", "t", "--state-dir", self.state,
+                              "--from-run", str(self.seq))
+        self.assertEqual(code, 2, err)
+        self.assertIn("no such file", err)
+        code, _, err = self.c("retire", "cache-keys", "--by", "t", "--reason", "r", config=None)
+        self.assertEqual(code, 2, err)
+        self.assertIn("no such file", err)
+        self.assertFalse(self.file.exists())
+
+    def test_add_creates_a_named_file(self):
+        self.file = self.root / "sub" / "named.jsonl"
+        self.file.parent.mkdir()
+        self.assertEqual(self.add("cache-keys", "--from-run", str(self.seq))[0], 0)
+        self.assertEqual([e["id"] for e in self.events()], ["cache-keys"])
+
+    def test_an_absent_default_file_still_exits_1(self):
+        cfg = self.config(name="sub/factory.yml")
+        default = cfg.parent / "constraints.jsonl"
+        code, _, err = run("constraints", "renew", "cache-keys", "--by", "t", "--config", cfg,
+                           "--state-dir", self.state, "--from-run", str(self.seq))
+        self.assertEqual(code, 1, err)
+        code, _, err = run("constraints", "retire", "cache-keys", "--by", "t", "--reason", "r", "--config", cfg)
+        self.assertEqual(code, 1, err)
+        self.assertFalse(default.exists())
 
 
 if __name__ == "__main__":

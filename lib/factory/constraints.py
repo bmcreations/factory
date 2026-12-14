@@ -16,6 +16,9 @@ from .globs import Glob, glob_compile, glob_dead_checks, globs_overlap, literal_
 FILE_NAME = "constraints.jsonl"
 SCHEMA_NAME = "constraints.v1.schema.json"
 DEFAULT_LIMITS = {"per_brief": 10, "max_age_days": 180}
+# Each character str.splitlines() ends a line at. The file is split on "\n" alone, and no field may
+# hold any of these, so an event stays one line wherever it is read or printed.
+LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 _schema = None
 
@@ -32,8 +35,12 @@ def _validator(kind):
 
 
 def limits(data: dict | None) -> dict:
+    """per_brief and max_age_days as ints. JSON Schema counts 1.0 as an integer, so a YAML
+    `per_brief: 1.0` validates; it is used as 1."""
     block = ((data or {}).get("limits") or {}).get("constraints")
-    return block if isinstance(block, dict) else dict(DEFAULT_LIMITS)
+    if not isinstance(block, dict):
+        return dict(DEFAULT_LIMITS)
+    return {k: int(block.get(k, d)) for k, d in DEFAULT_LIMITS.items()}
 
 
 # ---- reading
@@ -46,12 +53,34 @@ def compile_glob(glob: str, what: str) -> Glob:
     return g
 
 
+def _bad_string(value, at: str) -> tuple[str, str] | None:
+    """The field path of the first string under `value` that holds a line break or does not
+    encode as UTF-8 (a lone surrogate, as non-UTF-8 argv bytes decode to), and which it is."""
+    if isinstance(value, str):
+        if LINE_BREAKS.intersection(value):
+            return at, "holds a line break; every field is one line"
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return at, "is not valid UTF-8"
+        return None
+    items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for k, v in items:
+        found = _bad_string(v, f"{at}[{k}]" if isinstance(k, int) else f"{at}.{k}" if at else k)
+        if found:
+            return found
+    return None
+
+
 def check_event(e: dict, where: str) -> None:
     """One event against the schema, its ts and its globs: exit 3 on a version other than 1,
     2 on anything else."""
     v = e.get("v")
     if isinstance(v, int) and not isinstance(v, bool) and v != 1:
         raise FactoryError(f"{where}: unsupported constraints version {v}", VERSION)
+    bad = _bad_string(e, "")
+    if bad:
+        raise FactoryError(f"{where}: {bad[0]} {bad[1]}")
     errs = sorted(_validator(e.get("kind")).iter_errors(e), key=lambda x: list(map(str, x.absolute_path)))
     if errs:
         from .validate import json_path
@@ -65,14 +94,15 @@ def check_event(e: dict, where: str) -> None:
 
 
 def parse_events(raw: bytes, label: str) -> list[tuple[int, dict]]:
-    """(line number, event) for each non-blank line, each checked."""
+    """(line number, event) for each non-blank line, each checked. Lines end at "\n" only: the
+    other characters str.splitlines() splits on can sit inside a JSON string."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise FactoryError(f"{label}: not UTF-8 ({exc.reason})") from exc
     out = []
-    for n, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
+    for n, line in enumerate(text.split("\n"), 1):
+        if not line.strip(" \t\r"):  # JSON whitespace only; "\r" for a file with CRLF line ends
             continue
         try:
             e = json.loads(line)
@@ -259,21 +289,21 @@ def cmd_add(args, path: Path) -> int:
     return OK
 
 
-def cmd_renew(args, path: Path) -> int:
+def cmd_renew(args, path: Path, explicit: bool) -> int:
     event = {"v": 1, "kind": "renew", "id": args.id, "ts": sc.iso(sc.now()), "by": args.by,
              "source": {"type": "run", "seq": 1}}
     check_event(event, "ID/--by")
-    _active(args.id)(read_file(path, False)[0])
+    _active(args.id)(read_file(path, explicit)[0])
     event["source"] = evidence(args)
     append_event(path, event, _active(args.id))
     sys.stdout.write(f"renewed {args.id} in {path}\n")
     return OK
 
 
-def cmd_retire(args, path: Path) -> int:
+def cmd_retire(args, path: Path, explicit: bool) -> int:
     event = {"v": 1, "kind": "retire", "id": args.id, "ts": sc.iso(sc.now()), "by": args.by, "reason": args.reason}
     check_event(event, "ID/--by/--reason")
-    _active(args.id)(read_file(path, False)[0])
+    _active(args.id)(read_file(path, explicit)[0])
     append_event(path, event, _active(args.id))
     sys.stdout.write(f"retired {args.id} in {path}\n")
     return OK
@@ -366,9 +396,9 @@ def cmd_constraints(args) -> int:
     if cmd == "add":
         return cmd_add(args, path)
     if cmd == "renew":
-        return cmd_renew(args, path)
+        return cmd_renew(args, path, explicit)
     if cmd == "retire":
-        return cmd_retire(args, path)
+        return cmd_retire(args, path, explicit)
     if cmd == "list":
         return cmd_list(args, path, explicit)
     if cmd == "match":
@@ -385,7 +415,7 @@ def plan_lists(data: dict, cfg_path: Path, named: str | None, touch_raw: list[st
     and the `constraints-file` line, or None when no file was read."""
     touch = compile_inputs(touch_raw, "--touch") if touch_raw is not None else None
     stages = {s["id"]: s for s in data["stages"]}
-    marked = [sid for sid in kept if sid != "start" and stages[sid].get("constraints")]
+    marked = [sid for sid in kept if stages[sid].get("constraints")]
     path = Path(named) if named else cfg_path.parent / FILE_NAME
     if not marked and not named:
         return [], None
