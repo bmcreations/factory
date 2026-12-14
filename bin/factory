@@ -6,7 +6,7 @@
     factory check-doc [DOC] [--config PATH] [--unmarked]
     factory plan --ask ID [--fact KEY=BOOL ...] [--platforms A,B] [--board-file PATH]
     factory scorecard [--policy PATH] [--state-dir DIR] init|record|amend|status|promote|demote
-    factory garden [--policy PATH] [--state-dir DIR] [--config PATH] [--json] [propose|mark|verify]
+    factory garden [--policy PATH] [--state-dir DIR] [--config PATH] [--json] [--timing | propose|mark|verify]
     factory migrate [PATH] [--write | --check]
     factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] [--config PATH] [--fact NAME=true|false ...] [--json]
     factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...] [--input CHECK=PATH ...] [--files FILE] [--strict] [--json]

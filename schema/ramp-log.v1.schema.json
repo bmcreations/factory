@@ -51,6 +51,11 @@
         }
       }
     },
+    "seconds": {
+      "description": "Stage or gate id to whole seconds, 0 or more. In a measured record a missing key means 0.",
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
     "models": {
       "description": "Role id to the model it ran on.",
       "type": "object",
@@ -103,6 +108,17 @@
         "wake_ups": {"$ref": "#/$defs/counts"},
         "spec_changed": {"type": "boolean"},
         "review_findings": {"$ref": "#/$defs/reviewFindings"},
+        "run_wall_s": {
+          "description": "Seconds from the run log's first event to its last. A record with it is measured. Not amendable, nor are the six maps after it.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "stage_duration_s": {"$ref": "#/$defs/seconds"},
+        "stage_retry_s": {"$ref": "#/$defs/seconds"},
+        "stage_queue_s": {"$ref": "#/$defs/seconds"},
+        "gate_wait_s": {"$ref": "#/$defs/seconds"},
+        "human_wait_s": {"$ref": "#/$defs/seconds"},
+        "role_wait_s": {"$ref": "#/$defs/seconds"},
         "stamps": {
           "description": "sha256 of each --stamp-file, keyed by basename. Not amendable.",
           "type": "object",

@@ -16,6 +16,7 @@ carry no stage data, so they are never in a row.
 
 ```sh
 factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--model M [--role R]] [--json]
+factory garden [--policy FILE] [--state-dir DIR] [--config PATH] --timing [--json]
 factory garden [PARENT FLAGS] models [--role ROLE] [--model M ...]
 factory garden [PARENT FLAGS] propose --stage S --finding KEY:KIND --edit-file FILE \
     --metric KEY:NAME --direction up|down --target X --min-runs N --by NAME [--note TEXT]
@@ -55,6 +56,45 @@ An improvement entry on a stage changes that stage's rows, the rows of the gates
 | withdrawn | no change |
 
 Role rows span stages, so no entry changes them.
+
+## Timing
+
+`--timing` shows where measured runs spent their time, from the timing fields that
+`next scorecard-args` adds to a run record (see `references/next.md`). It reads the same run
+records as the table, with amendments applied: the most recent `findings.window` with a policy, all
+of them without one. A record is measured when it has `run_wall_s`. It never reports a finding and
+exits 0, or 2 when combined with a subcommand, `--html`, `--model` or `--role`.
+
+For one run with an hour's draft approval, a check that failed once and an audit finding:
+
+```
+timing: 1 of 1 runs measured, wall 147.8 min
+stage  runs  compute  retry  queue  human wait  role wait
+draft     1     10.0    0.0    1.0        60.0        0.0
+build     1     20.0   10.0    1.2         0.0        0.0
+check     1      5.0    5.0    0.3         0.0        0.0
+audit     1     10.0    0.0    0.2        15.0        0.0
+ship      1      5.0    0.0    0.2         0.0        5.0
+total           50.0   15.0    2.8        75.0        5.0
+
+gate            runs   wait
+audit-findings     1   15.0
+draft-approval     1   60.0
+ship-go            1    5.0
+```
+
+Columns are minutes to one decimal, computed from whole seconds as `(seconds × 10 + 30) // 60`
+tenths. Compute is duration less retry. A stage's `runs` counts the measured records with a key
+for it in any timing field. Stage rows follow the config's order, then stages no longer in it by
+id; gate rows are in id order. The `total` row sums seconds before rounding. Which stage a gate
+belonged to, and whether a person or a role answered it, were fixed when the record was written.
+
+The first column is left-aligned and the rest right-aligned, two spaces apart; a column is as wide
+as its widest cell, and minute columns are at least five wide.
+
+`--json` prints seconds: `{"timing": {"runs", "measured", "wall_s", "stages": [{"stage", "runs",
+"compute_s", "retry_s", "queue_s", "human_wait_s", "role_wait_s"}], "gates": [{"gate", "runs",
+"wait_s"}]}}`.
 
 ## Metrics
 

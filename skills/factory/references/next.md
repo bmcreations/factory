@@ -274,6 +274,55 @@ On a run with units, a stage's `--loop` is the largest count of failed results a
 `--strike` the largest strike count among the target's units; the unit that ended the run gives one
 less. Keys stay stage ids.
 
+### Timing flags
+
+After those flags come seven timing flags, derived only from the log's `ts` values. The clock is
+never read, so an `--aborted` run gives the same numbers on every call. In order: `--wall N`,
+`--stage-duration S=N`, `--stage-retry S=N`, `--stage-queue S=N`, `--gate-wait G=N`,
+`--human-wait S=N`, `--role-wait S=N`. Within one flag, keys come in the order each first received
+time. Values are whole seconds.
+
+`--wall` is the last event's time less the first's. Each interval between two events goes to one
+bucket, chosen by the step `next` gives after the earlier event:
+
+| Step after the earlier event | The interval counts toward |
+|---|---|
+| `run`, `state: running` | `--stage-duration`, and `--stage-retry` when the attempt is a retry |
+| `run`, `state: ready` | `--stage-queue` for that stage |
+| `loop` | `--stage-queue` for its `to` stage |
+| `rescope` | `--stage-queue` for its stage |
+| `wait` | `--gate-wait` for the gate, and `--human-wait` for its stage when the approver is `human`, otherwise `--role-wait` |
+| `units` | see below |
+| `stop`, `done` | nothing |
+
+An attempt is a retry when its `started` event is not the first for that stage (and unit). The
+step's `attempt` field is not used.
+
+In a run with units, each interval goes once to every stage with a running id (a retry if any of
+those ids is on a retry), to queue for every stage with a ready id and none running, and to every
+open gate. Open gates are grouped by stage; a stage gets the interval as human wait if any of its
+open gates needs a human, otherwise as role wait. A stage's duration is the union of its units'
+attempts, not their sum, so per-stage totals can exceed `--wall`.
+
+`--stage-duration` has a key for every stage with a `started` event, `0` included. The other flags
+leave out a key whose value is 0. Without units, duration, queue and gate wait sum to `--wall`.
+
+When a `ts` does not parse, or is earlier than the line before it, no timing flag is printed. One
+warning goes to stderr, for example
+`factory: warning: run.jsonl:9: ts is earlier than line 8; timing left out`, and the exit code is
+what it would have been.
+
+What the numbers do not say:
+
+- `ts` is when the event was written. An orchestrator that records `started` late moves seconds
+  from the stage to its queue.
+- Queue means nothing was running and no gate was open. It does not say who was being waited for;
+  time a person spends outside a gate lands in queue.
+- An aborted run stops at its last event. A gate left unanswered, or a stage left running, is
+  counted only up to there.
+- Times are whole seconds, so one interval can be off by under a second. The buckets still sum
+  exactly, because they split the same differences.
+
 The caller still passes `--task`, `--config`, `--role-model`, `--review-finding`, `--wake`,
 `--spec-changed`, `--findings`, `--worst`, `--overridden`, `--stamp-file` and `--note`, and does not
 add `--stage-lines`:

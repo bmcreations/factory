@@ -48,7 +48,14 @@ RUN_MAPS = ("gates", *COUNT_MAPS, "models")
 # run-record flags: (argparse dest, flag)
 RUN_FLAGS = (("skipped", "--skipped"), ("spec_changed", "--spec-changed"), ("gate", "--gate"), ("loop", "--loop"),
              ("strike", "--strike"), ("wake", "--wake"), ("role_model", "--role-model"), ("stage_lines", "--stage-lines"),
-             ("review_finding", "--review-finding"), ("merged", "--merged"), ("merge_ref", "--merge-ref"))
+             ("review_finding", "--review-finding"), ("merged", "--merged"), ("merge_ref", "--merge-ref"),
+             ("wall", "--wall"), ("stage_duration", "--stage-duration"), ("stage_retry", "--stage-retry"),
+             ("stage_queue", "--stage-queue"), ("gate_wait", "--gate-wait"), ("human_wait", "--human-wait"),
+             ("role_wait", "--role-wait"))
+# run-record timing maps: (record field, flag, argparse dest); none is amendable
+TIMING_FIELDS = (("stage_duration_s", "--stage-duration", "stage_duration"), ("stage_retry_s", "--stage-retry", "stage_retry"),
+                 ("stage_queue_s", "--stage-queue", "stage_queue"), ("gate_wait_s", "--gate-wait", "gate_wait"),
+                 ("human_wait_s", "--human-wait", "human_wait"), ("role_wait_s", "--role-wait", "role_wait"))
 POSTMERGE_OUTCOMES = ("merged", "rolled-back", "reverted")
 BACKOUTS = ("rolled-back", "reverted")
 CAUSES = ("defect", "deliberate")
@@ -690,8 +697,58 @@ def run_fields(args, data: dict, stage_lines: Path | None) -> dict:
         "stages": ran, "stage_reached": ran[-1], "skipped": skipped, "gates": gates, **counts,
         "models": models, "spec_changed": args.spec_changed,
         **({"review_findings": reviewed} if reviewed else {}),
+        **timing_fields(args, data, ran),
         "warnings": [f"no --role-model for {', '.join(missing)}; the model reads as unknown"] if missing else [],
     }
+
+
+def timing_fields(args, data: dict, ran: list[str]) -> dict:
+    """`run_wall_s` and the six timing maps, checked against the config and each other; {} when
+    the record is not measured. The flags are all or nothing: none of the maps without --wall."""
+    given = [flag for _field, flag, dest in TIMING_FIELDS if getattr(args, dest, None)]
+    if getattr(args, "wall", None) is None:
+        if given:
+            raise FactoryError(f"{', '.join(given)}: timing needs --wall; give all of a run's timing flags or none")
+        return {}
+    wall = count_value(args.wall, "--wall", zero=True)
+    stages = stage_map(data)
+    gate_stage = {g.get("id"): g.get("stage") for g in gates_of(data)}
+    out: dict = {"run_wall_s": wall}
+    for field, flag, dest in TIMING_FIELDS:
+        values = unique_map(getattr(args, dest, None), flag, lambda v, w: count_value(v, w, zero=True))
+        if field in ("stage_duration_s", "stage_retry_s"):
+            outside = [k for k in values if k not in ran]
+            if outside:
+                raise FactoryError(f"{flag}: {', '.join(outside)} not in the stages that ran ({', '.join(ran)})")
+        elif field == "gate_wait_s":
+            unknown = [k for k in values if k not in gate_stage]
+            if unknown:
+                raise FactoryError(f"{flag}: {', '.join(unknown)} not a gate in factory.yml "
+                                   f"({', '.join(map(str, gate_stage)) or 'none'})")
+        else:
+            unknown = [k for k in values if k not in stages]
+            if unknown:
+                raise FactoryError(f"{flag}: {', '.join(unknown)} not a stage in factory.yml ({', '.join(stages)})")
+        for k, v in values.items():
+            if v > wall:
+                raise FactoryError(f"{flag} {k}: {v} seconds is more than --wall {wall}")
+        if values:
+            out[field] = values
+    duration, retry = out.get("stage_duration_s", {}), out.get("stage_retry_s", {})
+    for k, v in retry.items():
+        if v > duration.get(k, 0):
+            raise FactoryError(f"--stage-retry {k}: {v} seconds is more than --stage-duration {k} ({duration.get(k, 0)})")
+    waits, human, role = out.get("gate_wait_s", {}), out.get("human_wait_s", {}), out.get("role_wait_s", {})
+    for s in dict.fromkeys([*human, *role, *(gate_stage[g] for g in waits)]):
+        own = [v for g, v in waits.items() if gate_stage[g] == s]
+        low, high = max(own, default=0), sum(own)
+        total = human.get(s, 0) + role.get(s, 0)
+        if not low <= total <= high:
+            raise FactoryError(f"--human-wait and --role-wait {s}: {total} seconds together, where the --gate-wait of "
+                               f"{s}'s gates allow {low} to {high}")
+        if total > wall:
+            raise FactoryError(f"--human-wait and --role-wait {s}: {total} seconds together is more than --wall {wall}")
+    return out
 
 
 def build_record(args) -> tuple[dict, tuple[Path, str] | None]:

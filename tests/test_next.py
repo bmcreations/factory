@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, run
+from tests.helpers import DEFAULT, FIXTURES, REPO, V1_DEFAULT, run, untimed
 
 ALPHA = FIXTURES / "next" / "alpha.yml"
 PLAN_UNCHANGED = FIXTURES / "next" / "plan-unchanged.json"  # what `plan` printed at 46f768e
@@ -179,7 +179,7 @@ class ExitOk(Run):
         code, out, _ = self.n()
         self.assertEqual((code, out), (0, "next: wait gate=ship-go stage=ship at=before approver=reviewer.routine\n"))
         code, out, _ = self.n("scorecard-args", "--aborted")
-        self.assertEqual((code, out), (0, "--status aborted --stages start,build --skipped check\n"))
+        self.assertEqual((code, untimed(out)), (0, "--status aborted --stages start,build --skipped check\n"))
 
     def test_a_fact_between_stages_adds_a_triggered_stage(self):
         self.to_ship()
@@ -245,7 +245,8 @@ class ExitOk(Run):
         self.rec(*["implement:started", "implement:passed", "verify:started", "verify:failed"] * 2)
         self.next_is("stop stage=implement from=verify reason=strikes-exhausted", code=1)
         self.refused("--stage", "implement", "--result", "started", reason="the run has stopped")
-        self.assertEqual(self.n("scorecard-args")[:2],
+        code, out, _ = self.n("scorecard-args")
+        self.assertEqual((code, untimed(out)),
                          (0, "--status failed --stages start,implement,verify,review "
                              "--loop verify=2 --loop review=1 --strike implement=2\n"))
         self.log = self.dir / "spec.jsonl"
@@ -276,7 +277,7 @@ class ExitOk(Run):
         self.next_is("done")
         code, out, err = self.n("scorecard-args")
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out, "--status completed --stages start,draft,build,check,audit,ship "
+        self.assertEqual(untimed(out), "--status completed --stages start,draft,build,check,audit,ship "
                               "--gate draft-approval=rejected,approved --gate ship-go=approved "
                               "--loop check=1 --loop audit=1 --strike build=1\n")
         state = self.dir / "state"
@@ -293,7 +294,7 @@ class ExitOk(Run):
     def test_scorecard_args_at_stop_drops_the_failure_that_ended_the_run(self):
         self.stop_on_strikes()
         code, out, _ = self.n("scorecard-args")
-        self.assertEqual((code, out), (0, "--status failed --stages start,build,check,audit "
+        self.assertEqual((code, untimed(out)), (0, "--status failed --stages start,build,check,audit "
                                           "--loop check=2 --loop audit=1 --strike build=2\n"))
 
     def test_a_different_factory_version_warns_and_prints_the_same_line(self):
@@ -338,7 +339,8 @@ class ExitOne(Run):
         code, out, _ = self.n("scorecard-args")
         self.assertEqual(code, 1)
         self.assertTrue(out.startswith("refused: scorecard-args: the run is open"), out)
-        self.assertEqual(self.n("scorecard-args", "--aborted")[:2], (0, "--status aborted --stages start,build\n"))
+        code, out, _ = self.n("scorecard-args", "--aborted")
+        self.assertEqual((code, untimed(out)), (0, "--status aborted --stages start,build\n"))
 
     def test_started_after_stop_is_refused(self):
         self.stop_on_strikes()

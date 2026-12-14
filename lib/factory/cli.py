@@ -115,6 +115,14 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--loop", action="append", metavar="STAGE=N", help="run record: times a stage was re-run by on_fail")
     sr.add_argument("--strike", action="append", metavar="STAGE=N", help="run record: strikes in a stage")
     sr.add_argument("--wake", action="append", metavar="STAGE=N", help="run record: wake-ups of the main session in a stage")
+    sr.add_argument("--wall", metavar="N", help="run record: seconds from the run log's first event to its last")
+    sr.add_argument("--stage-duration", action="append", metavar="STAGE=N", help="run record: seconds a stage was running")
+    sr.add_argument("--stage-retry", action="append", metavar="STAGE=N", help="run record: of those, seconds on a retry")
+    sr.add_argument("--stage-queue", action="append", metavar="STAGE=N",
+                    help="run record: seconds the run waited to start a stage, with nothing running and no gate open")
+    sr.add_argument("--gate-wait", action="append", metavar="GATE=N", help="run record: seconds a gate waited for its answer")
+    sr.add_argument("--human-wait", action="append", metavar="STAGE=N", help="run record: seconds a stage waited on a person's gate")
+    sr.add_argument("--role-wait", action="append", metavar="STAGE=N", help="run record: seconds a stage waited on a role's gate")
     sr.add_argument("--role-model", action="append", metavar="ROLE=MODEL", help="run record: the model that filled a role")
     sr.add_argument("--review-finding", action="append", metavar="PASS:CATEGORY:SEVERITY:COUNT",
                     help="run record: review findings of one category and severity in a review pass (nit, minor, major or blocker)")
@@ -159,6 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
     ga.add_argument("--html", metavar="PATH", help="write a self-contained HTML Run Matrix & Replay report to PATH (or - for stdout)")
     ga.add_argument("--model", metavar="MODEL", help="filter run records to runs where MODEL participated")
     ga.add_argument("--role", metavar="ROLE", help="with --model, restrict match to runs where MODEL filled ROLE")
+    ga.add_argument("--timing", action="store_true",
+                    help="where measured runs spent their time, per stage and per gate, in minutes")
     gsub = ga.add_subparsers(dest="garden_cmd", parser_class=Parser)
     gmod = gsub.add_parser("models", help="slice and compare live-run metrics by model (optionally scoped to a role)")
     gmod.add_argument("--role", dest="models_role", metavar="ROLE", help="compare models that filled this role")

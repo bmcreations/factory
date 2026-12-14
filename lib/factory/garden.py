@@ -674,9 +674,97 @@ def cmd_garden_models(args) -> int:
     return code
 
 
+TIMING_STAGE_MAPS = ("stage_duration_s", "stage_retry_s", "stage_queue_s", "human_wait_s", "role_wait_s")
+
+
+def minutes(seconds: int) -> str:
+    """Whole seconds as minutes to one decimal, rounded half up with integer arithmetic."""
+    tenths = (seconds * 10 + 30) // 60
+    return f"{tenths // 10}.{tenths % 10}"
+
+
+def timing_report(runs: list[dict], data: dict) -> dict:
+    """Per stage and per gate, the seconds summed over the measured runs (those with run_wall_s).
+    Stages follow the config's order, then ids the config no longer has; gates are in id order."""
+    measured = [r for r in runs if isinstance(r.get("run_wall_s"), int)]
+    stages: dict[str, dict] = {}
+    gates: dict[str, dict] = {}
+    for r in measured:
+        keys = list(dict.fromkeys(k for m in TIMING_STAGE_MAPS for k in r.get(m) or {}))
+        for s in keys:
+            row = stages.setdefault(s, {"runs": 0, **{m: 0 for m in TIMING_STAGE_MAPS}})
+            row["runs"] += 1
+            for m in TIMING_STAGE_MAPS:
+                row[m] += (r.get(m) or {}).get(s, 0)
+        for g, v in (r.get("gate_wait_s") or {}).items():
+            row = gates.setdefault(g, {"runs": 0, "wait_s": 0})
+            row["runs"] += 1
+            row["wait_s"] += v
+    order = [s["id"] for s in data["stages"]]
+    ids = [s for s in order if s in stages] + sorted(s for s in stages if s not in order)
+    return {"runs": len(runs), "measured": len(measured), "wall_s": sum(r["run_wall_s"] for r in measured),
+            "stages": [{"stage": s, "runs": stages[s]["runs"],
+                        "compute_s": stages[s]["stage_duration_s"] - stages[s]["stage_retry_s"],
+                        "retry_s": stages[s]["stage_retry_s"], "queue_s": stages[s]["stage_queue_s"],
+                        "human_wait_s": stages[s]["human_wait_s"], "role_wait_s": stages[s]["role_wait_s"]}
+                       for s in ids],
+            "gates": [{"gate": g, "runs": gates[g]["runs"], "wait_s": gates[g]["wait_s"]} for g in sorted(gates)]}
+
+
+def _timing_table(rows: list[list[str]], minute_cols: int) -> list[str]:
+    """The first column left-aligned, the rest right-aligned, two spaces apart. The last
+    `minute_cols` columns are at least five wide, room for 999.9 under a short header."""
+    n = len(rows[0])
+    widths = [max(len(r[i]) for r in rows) for i in range(n)]
+    for i in range(n - minute_cols, n):
+        widths[i] = max(widths[i], 5)
+    return ["  ".join([r[0].ljust(widths[0]), *(c.rjust(w) for c, w in zip(r[1:], widths[1:]))]) for r in rows]
+
+
+def timing_text(report: dict) -> str:
+    lines = [f"timing: {report['measured']} of {report['runs']} runs measured"
+             + (f", wall {minutes(report['wall_s'])} min" if report["measured"] else "")]
+    cols = ("compute_s", "retry_s", "queue_s", "human_wait_s", "role_wait_s")
+    if report["stages"]:
+        rows = [["stage", "runs", "compute", "retry", "queue", "human wait", "role wait"]]
+        rows += [[r["stage"], str(r["runs"]), *(minutes(r[c]) for c in cols)] for r in report["stages"]]
+        rows.append(["total", "", *(minutes(sum(r[c] for r in report["stages"])) for c in cols)])
+        lines += _timing_table(rows, len(cols))
+    if report["gates"]:
+        if report["stages"]:
+            lines.append("")
+        rows = [["gate", "runs", "wait"]] + [[r["gate"], str(r["runs"]), minutes(r["wait_s"])] for r in report["gates"]]
+        lines += _timing_table(rows, 1)
+    return "\n".join(lines) + "\n"
+
+
+def cmd_garden_timing(args) -> int:
+    """Where the measured runs spent their time. Read-only, and never a finding: exit 0 or 2."""
+    if args.garden_cmd:
+        raise FactoryError(f"--timing cannot be combined with garden {args.garden_cmd}")
+    for flag, value in (("--html", args.html), ("--model", args.model), ("--role", args.role)):
+        if value:
+            raise FactoryError(f"--timing cannot be combined with {flag}")
+    policy = read_policy(args.policy, GARDEN_POLICY_SCHEMA, "garden policy") if args.policy else None
+    _path, _digest, data = record_config(args.config, run=True, who="garden")
+    ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
+    runs: list[dict] = []
+    if ramp.log_path.exists():
+        events = ramp.events()
+        warn(ramp.read_warnings)
+        runs = [r for r in effective_records(events) if "stages" in r and r.get("project") == data["project"]]
+        if policy:
+            runs = runs[-policy["findings"]["window"]:]
+    report = timing_report(runs, data)
+    sys.stdout.write(json.dumps({"timing": report}) + "\n" if args.json else timing_text(report))
+    return OK
+
+
 def cmd_garden(args) -> int:
     """The table is read-only: no lock, no state dir created, nothing written. propose and mark append
     to the ramp log under its lock; verify reads like the table does."""
+    if getattr(args, "timing", False):
+        return cmd_garden_timing(args)
     if args.garden_cmd == "models":
         return cmd_garden_models(args)
     if args.garden_cmd in ("propose", "mark", "verify"):
