@@ -55,7 +55,7 @@ def _write_manifest(path: Path, parent_sha: str, target_sha: str | None = None, 
         "parent_sha": parent_sha,
         "role": "implementer.first",
         "prompt": "Fix add(a, b) in src/calc.py so it returns the sum of a and b.",
-        "probe_cmd": ["python3", "test_calc.py"],
+        "probe_cmd": ["python3", "-B", "test_calc.py"],
         "rubric": [
             {"id": "correctness", "description": "Returns a + b", "weight": 2},
             {"id": "minimal", "description": "Changes only what is needed", "weight": 1},
@@ -790,6 +790,7 @@ class BenchProbeRepeat(BenchTestCase):
         for name, work in (("one", work_a), ("two", work_b)):
             out = self.root / f"probe-{name}.json"
             run("bench", "probe", self.manifest, "--task", "fix-add", "--workdir", work, "--out", out)
+            self.assertEqual(_git(work, "ls-files", "--others"), "")
             probes.append(out)
         res = json.loads(probes[0].read_text(encoding="utf-8"))
         self.assertEqual((res["runs"], res["flaky"], res["passed"]), (1, False, True))
