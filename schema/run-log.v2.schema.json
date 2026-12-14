@@ -1,0 +1,439 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bmcreations/factory/schema/run-log.v2.schema.json",
+  "title": "factory run log event, version 2",
+  "description": "One line of a run log, the JSON Lines file `factory next` keeps for one run. `factory next start` writes line 1 and `factory next record` appends the rest; each event is checked against this before it is appended and again when the log is read. Line 1 is always a `start` event. Version 2 is version 1 plus the `units` event, the optional `unit`, `verdict`, `reason`, `evidence` and `scope` keys on `stage`, and the optional `unit` key on `rescope` and `gate`.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/start"
+    },
+    {
+      "$ref": "#/$defs/stage"
+    },
+    {
+      "$ref": "#/$defs/gate"
+    },
+    {
+      "$ref": "#/$defs/rescope"
+    },
+    {
+      "$ref": "#/$defs/fact"
+    },
+    {
+      "$ref": "#/$defs/external"
+    },
+    {
+      "$ref": "#/$defs/units"
+    }
+  ],
+  "$defs": {
+    "seq": {
+      "description": "The line number: 1..N in order.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "ts": {
+      "description": "When the event was written, UTC, to the second.",
+      "type": "string",
+      "minLength": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "unit_id": {
+      "description": "A unit id: unique in the run and not a stage id.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+    },
+    "rel_path": {
+      "description": "A relative path: no leading '/', no '..' segment.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$))[^\\u0000-\\u001f]+$"
+    },
+    "facts": {
+      "description": "Fact name to value, as given with --fact.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "start": {
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "event",
+        "log_version",
+        "project",
+        "ask",
+        "facts",
+        "platforms",
+        "factory_sha256"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "ts": {
+          "$ref": "#/$defs/ts"
+        },
+        "event": {
+          "const": "start"
+        },
+        "log_version": {
+          "const": 2
+        },
+        "project": {
+          "$ref": "#/$defs/id"
+        },
+        "ask": {
+          "$ref": "#/$defs/id"
+        },
+        "facts": {
+          "$ref": "#/$defs/facts"
+        },
+        "platforms": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "factory_sha256": {
+          "description": "SHA-256 of the factory.yml bytes the run started with.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "factory_version": {
+          "description": "The plugin version that wrote line 1.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "stage": {
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "event",
+        "stage",
+        "result"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "ts": {
+          "$ref": "#/$defs/ts"
+        },
+        "event": {
+          "const": "stage"
+        },
+        "stage": {
+          "$ref": "#/$defs/id"
+        },
+        "result": {
+          "enum": [
+            "started",
+            "passed",
+            "failed"
+          ]
+        },
+        "unit": {
+          "description": "The unit of `stage` this result is for.",
+          "$ref": "#/$defs/unit_id"
+        },
+        "verdict": {
+          "description": "What the worker or reviewer concluded, one word; the tool gives it no meaning.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "reason": {
+          "description": "One line on why the unit failed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^[^\\n\\r]*$"
+        },
+        "evidence": {
+          "description": "A path or sha256:<64 hex> naming the evidence; never opened.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(sha256:[0-9a-f]{64}|(?!sha256:)[^\\u0000-\\u001f]+)$"
+        },
+        "scope": {
+          "description": "Relative paths the failure names, used to route it to the units that own them.",
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/rel_path"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "dependentRequired": {
+        "verdict": [
+          "unit",
+          "reason",
+          "evidence"
+        ],
+        "reason": [
+          "verdict"
+        ],
+        "evidence": [
+          "verdict"
+        ],
+        "scope": [
+          "verdict"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "verdict"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "const": "failed"
+              }
+            }
+          }
+        },
+        {
+          "description": "A failed result that names its unit carries verdict, reason and evidence.",
+          "if": {
+            "required": [
+              "unit",
+              "result"
+            ],
+            "properties": {
+              "result": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "verdict",
+              "reason",
+              "evidence"
+            ]
+          }
+        }
+      ]
+    },
+    "gate": {
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "event",
+        "gate",
+        "outcome"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "ts": {
+          "$ref": "#/$defs/ts"
+        },
+        "event": {
+          "const": "gate"
+        },
+        "gate": {
+          "$ref": "#/$defs/id"
+        },
+        "outcome": {
+          "enum": [
+            "raised",
+            "approved",
+            "rejected",
+            "overridden"
+          ]
+        },
+        "unit": {
+          "description": "With a rejection: send back as a failure of this unit would.",
+          "$ref": "#/$defs/unit_id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "rescope": {
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "event",
+        "stage"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "ts": {
+          "$ref": "#/$defs/ts"
+        },
+        "event": {
+          "const": "rescope"
+        },
+        "stage": {
+          "description": "The target whose count is reset.",
+          "$ref": "#/$defs/id"
+        },
+        "unit": {
+          "description": "The target unit whose count is reset.",
+          "$ref": "#/$defs/unit_id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "fact": {
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "event",
+        "facts"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "ts": {
+          "$ref": "#/$defs/ts"
+        },
+        "event": {
+          "const": "fact"
+        },
+        "facts": {
+          "$ref": "#/$defs/facts",
+          "minProperties": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "external": {
+      "description": "An asynchronous signal from an external producer (CI check, PR review, slice worker) recorded on the run's timeline without changing stage or strike state.",
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "event",
+        "topic",
+        "status",
+        "payload"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "ts": {
+          "$ref": "#/$defs/ts"
+        },
+        "event": {
+          "const": "external"
+        },
+        "topic": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "passed",
+            "failed",
+            "info"
+          ]
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "unit": {
+      "description": "One piece of one stage's work.",
+      "type": "object",
+      "required": [
+        "id",
+        "stage",
+        "needs",
+        "scope"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/unit_id"
+        },
+        "stage": {
+          "$ref": "#/$defs/id"
+        },
+        "needs": {
+          "description": "Units of the same stage or an earlier one.",
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/unit_id"
+          }
+        },
+        "scope": {
+          "description": "Path globs the unit owns, used only to route a failure; empty owns every path.",
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "units": {
+      "description": "Declares units of one or more stages, written by `record --units`.",
+      "type": "object",
+      "required": [
+        "seq",
+        "ts",
+        "event",
+        "units"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "ts": {
+          "$ref": "#/$defs/ts"
+        },
+        "event": {
+          "const": "units"
+        },
+        "units": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
