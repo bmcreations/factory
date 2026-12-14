@@ -27,6 +27,7 @@ from .scorecard import (
     number_arg,
     positive_int_arg,
 )
+from .telemetry import cmd_telemetry
 from .tools_cmd import cmd_doctor, cmd_sync_tools
 from .validate import validate_file
 
@@ -277,6 +278,19 @@ def build_parser() -> argparse.ArgumentParser:
                         "guard hook enforces: never-edit, never-read, checkout. Resolves no path and runs no git.")
     gd.add_argument("--config", help="factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
     gd.add_argument("--json", action="store_true", help="print the object the hook caches: format, and per repo id, path, kind, never, allow, allow_env")
+    tm = sub.add_parser("telemetry", help="print a digest of one frozen atel scope, or the sessions a run overlaps",
+                        description="Read atel through its CLI (scope show, sessions, actions) and print fixed labels, "
+                        "counts, exit codes, seconds and atel ids; never command text, arguments, paths or output. "
+                        "Leaves out repos factory.yml marks never: read or kind: secret. Prints one 'telemetry: not "
+                        "available (...)' line and exits 0 when atel cannot be read.")
+    tm.add_argument("--scope", metavar="NAME", help="the atel scope to digest")
+    tm.add_argument("--run", metavar="FILE", help="a run log: with --scope, digest only actions inside the run's "
+                    "window and label gaps by stage; alone, list the sessions that overlap the run")
+    tm.add_argument("--project", metavar="DIR", help="the folder that holds .atel (default: the current directory)")
+    tm.add_argument("--config", help="factory.yml, or a directory holding one (default: ./factory.yml, ./docs/factory.yml, ./factory/factory.yml)")
+    tm.add_argument("--min-repeats", type=int, metavar="N", help="with --scope: runs or failures a candidate needs (default: 3)")
+    tm.add_argument("--gap-seconds", type=int, metavar="N", help="with --scope: the shortest pause reported as a gap (default: 300)")
+    tm.add_argument("--json", action="store_true", help="print one JSON object")
     dv = sub.add_parser(
         "derive",
         help="print the --fact arguments that the changed files' paths raise",
@@ -473,6 +487,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_next(args)
         if args.cmd == "guard":
             return cmd_guard(args)
+        if args.cmd == "telemetry":
+            return cmd_telemetry(args)
         if args.cmd == "derive":
             return cmd_derive(args)
         if args.cmd == "doctor":

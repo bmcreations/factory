@@ -1,0 +1,25 @@
+# The telemetry tests' project. Names are made up; vault/ is the repo telemetry must leave out.
+version: 2
+project: alpha
+repos:
+  - {id: alpha, path: ., base_branch: main, kind: orchestrator}
+  - {id: app, path: app, base_branch: main, kind: app}
+  - {id: vault, path: vault, kind: secret, never: read}
+facts: {}
+stages:
+  - {id: start, does: Classify the ask, owner: orchestrator, role: orchestrator, plan_task: false}
+  - {id: build, does: Make the change, owner: worker, role: implementer.first, produces_diff: true}
+  - {id: assets, does: Make the assets, owner: worker, role: implementer.first, produces_diff: true}
+asks:
+  - {id: change, text: A change, to: build}
+triggers:
+  - {text: Any change, next_text: build, when: {}, then: [build, assets]}
+skip: []
+checks: []
+hotspots: []
+slices:
+  min_independent_pieces: 3
+  interfaces_slice: 0
+  kinds: {interfaces: slice.interfaces, services: slice.services, config: slice.config}
+limits:
+  two_strikes: {attempts: 2, rescopes: 1}

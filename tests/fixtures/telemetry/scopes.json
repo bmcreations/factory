@@ -1,0 +1,11 @@
+{
+ "run-a": {
+  "name": "run-a",
+  "version": 1,
+  "session_ids": [
+   "s1",
+   "s2"
+  ],
+  "through_sequence": 240
+ }
+}

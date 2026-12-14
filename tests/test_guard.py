@@ -953,14 +953,15 @@ class Shape(unittest.TestCase):
         top = {alias.name for node in guard.body if isinstance(node, ast.Import) for alias in node.names}
         self.assertEqual(top, {"json", "os", "sys"})
         # `factory derive` runs git through _git; `factory bench` runs git through _git_run and probes
-        # through cmd_bench_probe; `factory guard` runs none.
+        # through cmd_bench_probe; `factory telemetry` runs atel's read commands through run_atel and asks git
+        # where the config's checkout is through git_dirs; `factory guard` runs none.
         py_files = [REPO / "bin" / "factory", *sorted((REPO / "lib" / "factory").glob("*.py"))]
         users = set()
         for path in py_files:
             tree = ast.parse(path.read_text())
             users |= {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                       and any(isinstance(n, ast.Name) and n.id == "subprocess" for n in ast.walk(fn))}
-        self.assertEqual(users, {"_git", "_git_run", "cmd_bench_probe"})
+        self.assertEqual(users, {"_git", "_git_run", "cmd_bench_probe", "run_atel", "git_dirs"})
         guard_tree = ast.parse((REPO / "lib" / "factory" / "guard_cmd.py").read_text())
         guard_cmd = next(fn for fn in ast.walk(guard_tree) if isinstance(fn, ast.FunctionDef) and fn.name == "cmd_guard")
         self.assertFalse({n.id for n in ast.walk(guard_cmd) if isinstance(n, ast.Name)}

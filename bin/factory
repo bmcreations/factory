@@ -15,6 +15,7 @@
     factory next --run FILE [--config PATH] record (--stage ID --result R | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ... | --external TOPIC [--key KEY] [--status S] [--data JSON])
     factory next --run FILE [--config PATH] scorecard-args [--aborted]
     factory guard [--config PATH] [--json]
+    factory telemetry (--scope NAME [--run FILE] [--min-repeats N] [--gap-seconds N] | --run FILE) [--project DIR] [--config PATH] [--json]
     factory doctor [--manifest PATH] [--root DIR] [--platform NAME] [--json]
     factory sync-tools --target TARGETS [--manifest PATH] [--root DIR] [--scope project|user] [--platform NAME] [--write]
     factory bench validate|prepare|audit|probe|package|score|record|status ...

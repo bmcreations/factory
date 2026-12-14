@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""A stand-in for atel's read commands, for the telemetry tests. It opens no database.
+
+    atel --json --project DIR scope show NAME
+    atel --json --project DIR sessions --limit N [--before ID]
+    atel --json --project DIR actions --session ID --through SEQ --limit N [--after SEQ]
+
+ATEL_STUB_DATA   folder holding scopes.json, sessions.json and actions.json (default: this
+                 fixture folder)
+ATEL_STUB_LOG    file each invocation's arguments are appended to, one JSON array per line
+ATEL_STUB_MODE   exit1, exit4, nonjson or sleep: misbehave instead of answering
+ATEL_STUB_ON     with ATEL_STUB_MODE: misbehave only for this command (scope, sessions, actions)
+"""
+import json
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def fail(code, message):
+    sys.stderr.write(f"atel: {message}\n")
+    sys.exit(code)
+
+
+def option(args, name, default=None):
+    if name in args:
+        i = args.index(name)
+        if i + 1 >= len(args):
+            fail(2, f"{name} needs a value")
+        return args[i + 1]
+    return default
+
+
+def load(name):
+    with open(os.path.join(os.environ.get("ATEL_STUB_DATA", HERE), name), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def main(argv):
+    log = os.environ.get("ATEL_STUB_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(argv) + "\n")
+    if argv[:2] != ["--json", "--project"] or len(argv) < 4:
+        fail(2, "expected --json --project DIR before the command")
+    if "ATEL_PROJECT" in os.environ:
+        fail(2, "ATEL_PROJECT reached the stub")
+    cmd, args = argv[3], argv[4:]
+    mode = os.environ.get("ATEL_STUB_MODE")
+    if mode and os.environ.get("ATEL_STUB_ON", cmd) == cmd:
+        if mode == "exit1":
+            fail(1, "database is locked")
+        if mode == "exit4":
+            fail(4, "not found")
+        if mode == "nonjson":
+            sys.stdout.write("not json\n")
+            return 0
+        if mode == "sleep":
+            time.sleep(60)
+            return 0
+    if cmd == "scope":
+        if args[:1] != ["show"] or len(args) != 2:
+            fail(2, "only scope show NAME is stubbed")
+        scopes = load("scopes.json")
+        if args[1] not in scopes:
+            fail(4, "scope not found")
+        out = scopes[args[1]]
+    elif cmd == "sessions":
+        limit = int(option(args, "--limit", "50"))
+        rows = sorted(load("sessions.json"), key=lambda s: (s["started_at"], s["id"]), reverse=True)
+        before = option(args, "--before")
+        if before is not None:
+            ids = [s["id"] for s in rows]
+            if before not in ids:
+                fail(4, "session not found")
+            rows = rows[ids.index(before) + 1:]
+        out = rows[:limit]
+    elif cmd == "actions":
+        session = option(args, "--session")
+        through = int(option(args, "--through", "0"))
+        after = int(option(args, "--after", "0"))
+        limit = int(option(args, "--limit", "50"))
+        if session not in {s["id"] for s in load("sessions.json")}:
+            fail(4, "session not found")
+        rows = sorted((a for a in load("actions.json") if a["session_id"] == session), key=lambda a: a["sequence"])
+        out = [a for a in rows if after < a["sequence"] and (through == 0 or a["sequence"] <= through)][:limit]
+    else:
+        fail(2, f"command {cmd} is not stubbed")
+    sys.stdout.write(json.dumps(out) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
