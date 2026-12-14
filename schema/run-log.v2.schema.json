@@ -194,18 +194,43 @@
           "verdict"
         ]
       },
-      "if": {
-        "required": [
-          "verdict"
-        ]
-      },
-      "then": {
-        "properties": {
-          "result": {
-            "const": "failed"
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "verdict"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "const": "failed"
+              }
+            }
+          }
+        },
+        {
+          "description": "A failed result that names its unit carries verdict, reason and evidence.",
+          "if": {
+            "required": [
+              "unit",
+              "result"
+            ],
+            "properties": {
+              "result": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "verdict",
+              "reason",
+              "evidence"
+            ]
           }
         }
-      }
+      ]
     },
     "gate": {
       "type": "object",

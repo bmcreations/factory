@@ -11,7 +11,7 @@ from tests.test_next import ALPHA, Run
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-from factory.next_cmd import next_load, parse_run_log, replay_run  # noqa: E402
+from factory.next_cmd import next_load, parse_run_log, replay_run, run_log_problem  # noqa: E402
 
 # the spec's three slices, on alpha's build stage
 SLICES = [
@@ -26,7 +26,14 @@ PAIRS = [
     {"id": "check-a", "stage": "check", "needs": ["build-a"]},
     {"id": "check-b", "stage": "check", "needs": ["build-b"]},
 ]
-FAIL = ("--verdict", "tests-failed", "--reason", "report totals differ", "--evidence", "out/check.log")
+# the three slices, with a check unit and an audit unit behind each of the two later ones
+AUDITS = SLICES + [
+    {"id": "check-1", "stage": "check", "needs": ["build-s1"]},
+    {"id": "check-2", "stage": "check", "needs": ["build-s2"]},
+    {"id": "audit-1", "stage": "audit", "needs": ["check-1"]},
+    {"id": "audit-2", "stage": "audit", "needs": ["check-2"]},
+]
+FAIL =("--verdict", "tests-failed", "--reason", "report totals differ", "--evidence", "out/check.log")
 PER_PLATFORM = (("produces_diff: true, needs: [draft]}", "produces_diff: true, per_platform: true, needs: [draft]}"),
                 ("needs: [build], on_fail: build}", "needs: [build], on_fail: build, per_platform: true}"))
 
@@ -189,6 +196,12 @@ class Declaration(Units):
         self.start()
         self.usage("record", "--units", "--from-plan", str(self.units_file({"x": 1}, "b.json")),
                    want="not a `factory plan --board-file` file")
+        for needs in ([{}], [["build-alpha"]], [None], "build-alpha"):
+            with self.subTest(needs=needs):
+                board = [{"key": "build-alpha", "labels": {"step": "build"}, "needs": []},
+                         {"key": "build-beta", "labels": {"step": "build"}, "needs": needs}]
+                self.usage("record", "--units", "--from-plan", str(self.units_file(board, "b.json")),
+                           want="not a `factory plan --board-file` file")
 
 
 class Unreachable(Units):
@@ -439,6 +452,62 @@ class Gates(Units):
         self.assertEqual(self.record("--gate", "audit-findings=approved")[0], 0)
         self.go("audit", "audit-1", "passed")
 
+    def finding_raised(self):
+        """audit-1 runs with audit-findings raised while check-2, on the other slice, still runs."""
+        self.start("change", "needs_audit=true", "risky=true")
+        self.declare(AUDITS)
+        for u in ("build-s0", "build-s1", "build-s2"):
+            self.go("build", u, "started", "passed")
+        self.go("check", "check-1", "started", "passed")
+        self.go("check", "check-2", "started")
+        self.go("audit", "audit-1", "started")
+        self.assertEqual(self.record("--gate", "audit-findings=raised")[0], 0)
+
+    def test_a_raised_gate_stays_when_a_unit_of_its_stage_is_not_sent_back(self):
+        self.finding_raised()
+        self.flunk("check", "check-2", "src/beta/report.py")  # sends back build-s2, check-2 and audit-2
+        self.assertEqual(self.state().raised, {"audit-findings"})
+        wait = "wait gate=audit-findings stage=audit unit=audit-1 at=on-finding approver=human"
+        self.unit_is("audit-1", wait, code=1)
+        self.refused("--stage", "audit", "--unit", "audit-1", "--result", "passed",
+                     reason="gate audit-findings is waiting for an answer")
+        self.assertEqual(self.record("--gate", "audit-findings=approved")[0], 0)
+        self.go("audit", "audit-1", "passed")
+        self.assertIn("audit-findings", self.state().cleared)
+        # the next send back that reaches audit-2 asks the cleared gate again; audit-1 stays passed
+        self.go("build", "build-s2", "started", "passed")
+        self.go("check", "check-2", "started")
+        self.flunk("check", "check-2", "src/beta/report.py")
+        state = self.state()
+        self.assertNotIn("audit-findings", state.cleared)
+        self.assertIn("audit-1", state.passed)
+        self.unit_is("audit-1", "done unit=audit-1")
+
+    def test_a_raised_gate_goes_when_every_unit_of_its_stage_is_sent_back(self):
+        self.finding_raised()
+        self.flunk("check", "check-2", "src/shared/util.py")  # build-s0: every unit behind it goes back
+        self.assertEqual(self.state().raised, set())
+        self.unit_is("audit-1", "hold stage=audit unit=audit-1 needs=check-1")
+        self.assertEqual(self.unit_json("build-s0")["action"], "loop")
+
+    def test_unit_with_any_answer_to_a_before_gate_is_refused(self):
+        self.variant(CHECK_BEFORE)
+        self.start("change", "needs_audit=true")
+        self.declare(PAIRS)
+        self.go("build", "build-a", "started", "passed")
+        wait = "wait gate=check-go stage=check unit=check-a at=before approver=human"
+        self.unit_is("check-a", wait, code=1)
+        before = self.log.read_bytes()
+        for outcome in ("approved", "overridden", "rejected", "raised"):
+            with self.subTest(outcome):
+                code, out, err = self.record("--gate", f"check-go={outcome}", "--unit", "check-a")
+                self.assertEqual((code, err), (1, ""), out)
+                self.assertTrue(out.startswith(f"refused: --gate check-go={outcome} --unit check-a: "
+                                               "check-go is a before gate"), out)
+                self.assertTrue(out.endswith(f"; next: {wait}\n"), out)
+                self.assertEqual(self.log.read_bytes(), before)
+        self.unit_is("check-a", wait, code=1)
+
 
 class RunLevel(Units):
     def test_ready_running_stopped_and_a_human_gate(self):
@@ -597,8 +666,9 @@ class UnitUsage(Units):
                                 "--scope", *[f"p{i}" for i in range(51)]), "at most 50"),
             "--unit with a fact": (("--fact", "risky=true", "--unit", "build-s0"), "--unit goes with --stage"),
             "--unit with --units": (("--units", "f.json", "--unit", "build-s0"), "--unit goes with --stage"),
-            "--unit on a gate answer that clears": (("--gate", "ship-go=approved", "--unit", "ship"),
+            "--unit on a gate answer that clears": (("--gate", "audit-findings=approved", "--unit", "audit"),
                                                     "--gate ID=rejected takes --unit"),
+            "--unit on a before gate's answer": (("--gate", "ship-go=approved", "--unit", "ship"), ""),
             "--from-plan without --units": (("--from-plan", "b.json"), "--from-plan goes with --units"),
             "--units with no file": (("--units",), "--units needs a FILE"),
             "a bad unit id": (("--stage", "build", "--unit", ".hidden", "--result", "started"), "--unit must match"),
@@ -607,6 +677,9 @@ class UnitUsage(Units):
             with self.subTest(name):
                 if name == "a declared stage with no --unit":
                     self.refused(*args, reason="build has declared units; name one with --unit")
+                    continue
+                if name == "--unit on a before gate's answer":
+                    self.refused(*args, reason="ship-go is a before gate")
                     continue
                 self.usage("record", *args, want=want)
         code, out, err = self.record("--stage", "build", "--unit", "build-s0", "--result", "failed", "--verdict", "x",
@@ -648,6 +721,15 @@ class Replay(Units):
             "a verdict with no reason": ([declared, {"event": "stage", "stage": "build", "unit": "build-s0",
                                                      "result": "failed", "verdict": "x"}],
                                          ":3: does not fit run-log.v2.schema.json"),
+            **{f"a failed unit with {name}": (
+                [declared, {"event": "stage", "stage": "build", "unit": "build-s0", "result": "started"},
+                 {"event": "stage", "stage": "build", "unit": "build-s0", "result": "failed", **fields}],
+                ":4: does not fit run-log.v2.schema.json")
+               for name, fields in (("no failure fields", {}),
+                                    ("a scope and nothing else", {"scope": ["src/shared/a.py"]}),
+                                    ("no evidence", {"verdict": "x", "reason": "r"}),
+                                    ("no reason", {"verdict": "x", "evidence": "e"}),
+                                    ("no verdict", {"reason": "r", "evidence": "e"}))},
             "a cycle": ([cycle], ":2: "),
             "a pass for a unit that is not running": ([declared, {"event": "stage", "stage": "build",
                                                                   "unit": "build-s0", "result": "passed"}],
@@ -686,6 +768,26 @@ class Schema(unittest.TestCase):
         for kind in ("external", "fact"):
             self.assertEqual(v1["$defs"][kind], v2["$defs"][kind])
         self.assertEqual(v2["$defs"]["start"]["properties"]["log_version"], {"const": 2})
+
+    def test_a_failed_unit_needs_all_three_failure_fields(self):
+        ts = "1970-01-01T00:00:00+00:00"
+        full = {"verdict": "x", "reason": "r", "evidence": "e"}
+
+        def stage(version, **keys):
+            return run_log_problem({"seq": 2, "ts": ts, "event": "stage", "stage": "build", **keys}, version)
+
+        self.assertIsNone(stage(2, unit="build-s0", result="failed", **full))
+        self.assertIsNone(stage(2, unit="build-s0", result="failed", **full, scope=["src/a.py"]))
+        for missing in ("verdict", "reason", "evidence"):
+            with self.subTest(missing=missing):
+                partial = {k: v for k, v in full.items() if k != missing}
+                self.assertIsNotNone(stage(2, unit="build-s0", result="failed", **partial))
+        self.assertIsNotNone(stage(2, unit="build-s0", result="failed"))
+        # no unit key: a stage, or the one unit of an undeclared stage, fails with no fields as before
+        self.assertIsNone(stage(2, result="failed"))
+        self.assertIsNone(stage(1, result="failed"))
+        for result in ("started", "passed"):
+            self.assertIsNone(stage(2, unit="build-s0", result=result))
 
 
 if __name__ == "__main__":

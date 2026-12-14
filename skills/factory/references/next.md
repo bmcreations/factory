@@ -149,21 +149,23 @@ factory next --run FILE record --stage verify --unit verify --result failed \
 
 `--verdict` is one word (`^[a-z][a-z0-9-]{0,39}$`) the tool gives no meaning; `--reason` one line of
 at most 500 characters; `--evidence` a path or `sha256:<64 hex>` of at most 256 characters, which the
-tool never opens; `--scope` up to 50 relative paths the failure names, optional.
+tool never opens; `--scope` up to 50 relative paths the failure names, optional. A failed `--unit`
+result needs the first three, and a log line that lacks one does not replay.
 
 **Routing.** For a failed unit `U` of stage `S` with target stage `T`: when `T` is `S` the target is
 `U`; otherwise the candidates are the units of `T` behind `U`. With `--scope`, the targets are the
 candidates whose `scope` matches one of the paths (`routed=scope`); with no `--scope`, or no match,
 every candidate (`routed=all`). Each target's `fails` goes up by one and keeps the failure. Each
 target and every unit behind it becomes not passed and not running, and their stages' gates lose
-`cleared`. Every other unit keeps its state, running ones included. A sent-back unit that was
+`cleared`. A raised gate keeps waiting unless every unit of its stage went back. Every other unit
+keeps its state, running ones included. A sent-back unit that was
 running has its later result refused until it starts again. Strikes count per unit, so
 `record --rescope T --unit X` is accepted when `X`'s action is `rescope`.
 
 **Gates** stay on stages. A `before` gate holds its stage's units. An `after` gate is asked once
 every unit of its stage has passed, and until it clears it holds every unit behind that stage. A
 raised `on-finding` gate holds its stage's units that have not passed. Rejecting a `before` gate
-stops the run; `--unit` with one is refused. Rejecting an `after` or `on-finding` gate sends back
+stops the run; `--unit` with any answer to one is refused with exit 1. Rejecting an `after` or `on-finding` gate sends back
 what a failure of every unit of the stage with no `--scope` would, or with `--unit U` what a failure
 of `U` would, and changes no `fails`.
 

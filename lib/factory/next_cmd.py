@@ -705,7 +705,9 @@ class RunState:
 
     def unit_send_back(self, sources: dict[str, str], routed: str, failure: dict | None) -> None:
         """Each target unit (a key of `sources`) and every unit behind it is not passed and not
-        running, and the gates of their stages are asked again. Every other unit keeps its state."""
+        running, and the gates of their stages are asked again. Every other unit keeps its state.
+        A raised gate still waits for its answer unless every unit of its stage went back: it is
+        not keyed by unit, so a unit outside the set may be the one it holds."""
         graph = self.graph()
         targets = set(sources)
         back = [u for u in graph if u in targets or targets & set(self.ancestors(u))]
@@ -718,7 +720,8 @@ class RunState:
         for gid, g in self.gates.items():
             if g["stage"] in stages:
                 self.cleared.discard(gid)
-                self.raised.discard(gid)
+                if all(u in back for u in self.units_of(g["stage"])):
+                    self.raised.discard(gid)
         for t, src in sources.items():
             if t != src:
                 self.sent_back[t] = src
@@ -891,7 +894,8 @@ def units_from_plan(arg: str) -> list[dict]:
     board = read_json_file(arg, "--from-plan")
     if not isinstance(board, list) or not all(
             isinstance(t, dict) and isinstance(t.get("key"), str) and isinstance(t.get("labels"), dict)
-            and isinstance(t["labels"].get("step"), str) and isinstance(t.get("needs", []), list) for t in board):
+            and isinstance(t["labels"].get("step"), str) and isinstance(t.get("needs", []), list)
+            and all(isinstance(n, str) for n in t.get("needs", [])) for t in board):
         raise FactoryError(f"--from-plan {arg}: not a `factory plan --board-file` file")
     entries: dict[str, list[str]] = {}
     for t in board:
@@ -1012,7 +1016,9 @@ def record_event(args, data: dict, version: int = RUN_LOG_VERSION) -> tuple[dict
         gid, sep, outcome = args.gate.partition("=")
         if not sep or not gid or outcome not in GATE_ANSWERS:
             raise FactoryError(f"--gate expects ID={'|'.join(GATE_ANSWERS)}, got {args.gate!r}")
-        if args.unit is not None and outcome != "rejected":
+        before = any(g["id"] == gid and g["at"] == "before" for g in gates_of(data))
+        # --unit on a before gate is refused against the run (exit 1), whatever the answer
+        if args.unit is not None and outcome != "rejected" and not before:
             raise FactoryError("--gate ID=rejected takes --unit; an answer that clears or raises a gate is for the stage")
         return {"event": "gate", "gate": gid, **unit, "outcome": outcome}, f"--gate {args.gate}{shown_unit}"
     if form == "--rescope":
