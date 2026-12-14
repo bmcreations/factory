@@ -362,6 +362,7 @@ class Record(Timed):
         code, _, err = self.recorded("--wall 100 --stage-queue ship=10 --role-wait ship=0")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.records()[-1]["stage_queue_s"], {"ship": 10})
+        self.assertNotIn("role_wait_s", self.records()[-1])
 
     def test_queue_key_not_in_the_config_refused(self):
         self.refuses("--wall 100 --stage-queue nowhere=10", "nowhere")
@@ -377,6 +378,30 @@ class Record(Timed):
         self.assertEqual(code, 0, err)
         rec = self.records()[-1]
         self.assertEqual((rec["run_wall_s"], rec["stage_duration_s"]), (0, {"build": 0}))
+
+    def test_zero_keys_are_checked_then_left_out_except_duration(self):
+        self.refuses("--wall 3 --stage-queue nowhere=0", "nowhere")
+        self.refuses("--wall 3 --gate-wait nowhere=0", "nowhere")
+        code, _, err = self.recorded("--wall 3 --stage-duration build=0 --stage-retry build=0 --stage-queue ship=0 "
+                                     "--gate-wait draft-approval=0 --human-wait draft=0 --role-wait draft=0")
+        self.assertEqual(code, 0, err)
+        rec = self.records()[-1]
+        self.assertEqual({k: rec[k] for k in TIMING_NAMES if k in rec},
+                         {"run_wall_s": 3, "stage_duration_s": {"build": 0}})
+        code, out, err = self.garden("--timing", "--json")
+        self.assertEqual((code, err), (0, ""))
+        report = json.loads(out)["timing"]
+        self.assertEqual(([s["stage"] for s in report["stages"]], report["gates"]), (["build"], []))
+
+    def test_a_zero_queue_alone_makes_no_garden_row(self):
+        code, _, err = self.recorded("--wall 3 --stage-queue ship=0")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stage_queue_s", self.records()[-1])
+        code, out, err = self.garden("--timing", "--json")
+        self.assertEqual(json.loads(out)["timing"]["stages"], [])
+
+    def test_repeated_wall_refused(self):
+        self.refuses("--wall 3 --wall 4", "--wall")
 
     def test_task_record_refuses_timing(self):
         code, _, err = run("scorecard", "--state-dir", self.state(), "record", "--task", "t", "--first-run", "pass",

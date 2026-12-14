@@ -254,11 +254,26 @@ class Unavailable(Telemetry):
             ([session("s1")], [{"id": "act-1", "sequence": 1, "session_id": "s1"}]),
             ([session("s1")], [action(1, "s1", "ls") | {"exit_code": "1"}]),
             ([session("s1")], [action(1, "s1", "ls") | {"first_observed": {"received_at": "yesterday"}}]),
+            # a state outside atel's four, and a source_timestamp that is there but not a time: each on its own
+            ([session("s1")], [action(1, "s1", "ls", 0, state="finished")]),
+            ([session("s1")], [action(1, "s1", "ls", 0) | {"state": "RESULT_OBSERVED"}]),
+            ([session("s1")], [action(1, "s1", "ls", 0) | {"first_observed": {"received_at": iso(0),
+                                                                             "source_timestamp": "yesterday"}}]),
+            ([session("s1")], [action(1, "s1", "ls", 0) | {"first_observed": {"received_at": iso(0),
+                                                                             "source_timestamp": 5}}]),
         ]
         for sessions, actions in bad:
             with self.subTest(sessions=sessions, actions=actions):
                 self.data(sessions, actions, scopes={"run-a": {"session_ids": ["s1"], "through_sequence": 9}})
                 self.not_available(telemetry.BAD_OUTPUT, "--scope", "run-a")
+
+    def test_each_pinned_state_and_a_null_source_timestamp_are_read(self):
+        acts = [action(i + 1, "s1", "ls", state=state) for i, state in
+                enumerate(("proposed", "denied", "started", "result_observed"))]
+        acts.append(action(5, "s1", "ls", 0) | {"first_observed": {"received_at": iso(0), "source_timestamp": None}})
+        self.data([session("s1")], acts)
+        d = self.scope_json()
+        self.assertEqual((d["actions"]["digested"], d["times_from_source"]), (5, 0))
 
     def test_not_available_in_json(self):
         (self.project / ".atel" / "events.sqlite").unlink()
@@ -315,6 +330,45 @@ class ProtectedPaths(Telemetry):
                 make()
                 self.not_available("an .atel path is protected or leaves the project", "--scope", "run-a")
                 self.assertFalse(self.stub_log.exists())
+
+    def declare(self, path):
+        text = self.config.read_text()
+        self.assertIn("path: vault,", text)
+        self.config.write_text(text.replace("path: vault,", f"path: {path},"))
+
+    def test_a_declared_path_is_resolved_before_its_dots(self):
+        # hop/../keys is real/keys on disk, and keys/ beside the config as written: both are protected
+        real = self.tmp / "real"
+        (real / "deep").mkdir(parents=True)
+        (self.tmp / "hop").symlink_to(real / "deep", target_is_directory=True)
+        self.declare("hop/../keys")
+        for inner in (real / "keys" / "rec", self.tmp / "keys" / "rec"):
+            with self.subTest(inner=str(inner.relative_to(self.tmp))):
+                self.not_available("the project is inside a protected repo", "--scope", "run-a",
+                                   project=self.database(inner))
+                self.assertFalse(self.stub_log.exists())
+
+    def test_a_declared_link_protects_its_target_by_name_too(self):
+        real = self.tmp / "real" / "keys"
+        real.mkdir(parents=True)
+        (self.tmp / "secrets").symlink_to(real, target_is_directory=True)
+        self.declare("secrets")
+        self.data([session("s1")], [action(1, "s1", "cat ../keys/a", 0), action(2, "s1", "cat secrets/a", 0),
+                                    action(3, "s1", "ls", 0)])
+        d = self.scope_json()
+        self.assertEqual((d["actions"]["protected"], d["actions"]["digested"]), (2, 1))
+
+    def test_a_config_reached_through_a_link_and_dots_protects_its_own_repos(self):
+        # hop/../factory.yml opens real/factory.yml, so vault/ is real/vault, not the vault/ beside hop
+        real = self.tmp / "real"
+        (real / "deep").mkdir(parents=True)
+        shutil.copy(CONFIG, real / "factory.yml")
+        hop = self.tmp / "hop"
+        hop.symlink_to(real / "deep", target_is_directory=True)
+        inner = self.database(real / "vault" / "rec")
+        self.not_available("the project is inside a protected repo", "--scope", "run-a", project=inner,
+                           config=f"{hop}/../factory.yml")
+        self.assertFalse(self.stub_log.exists())
 
     def test_database_linked_out_of_the_project(self):
         elsewhere = self.tmp / "elsewhere.sqlite"
@@ -397,6 +451,16 @@ class Shapes(unittest.TestCase):
 
     def test_just_under_the_cut_is_read(self):
         self.assertEqual(self.shapes("git push " + "x" * 150), ["git push"])
+
+    def test_a_truncation_marker_under_the_cut_is_unparsed(self):
+        for preview in ("git push [truncated]", "git push [Truncated 40 chars]", "git push origin …",
+                        "git push origin...", "git push origin ... "):
+            for tool in ("shell", "read_file"):
+                with self.subTest(preview=preview, tool=tool):
+                    with self.assertRaises(telemetry.Unparsed):
+                        self.shapes(preview, tool=tool)
+        self.assertEqual(self.shapes("git diff main...HEAD"), ["git diff"])
+        self.assertEqual(self.shapes("ls [abc]"), ["ls"])
 
     def test_tools_are_labelled_from_the_table(self):
         self.assertEqual(self.shapes('{"path": "x"}', tool="read_file"), ["tool:read_file"])
@@ -488,6 +552,15 @@ class Candidates(Telemetry):
             [c["shape"] for c in self.scope_json("--min-repeats", "2")["candidates"] if c["rule"] == "always-fails"],
             ["git fetch", "git pull", "git push"])
 
+    def test_truncated_previews_are_unparsed_and_never_evidence(self):
+        acts = [action(i + 1, "s1", p, 1) for i, p in enumerate(["git push [truncated]", "git push [truncated]",
+                                                                  "git push origin …", "git push x [truncated]"])]
+        self.data([session("s1")], acts)
+        d = self.scope_json()
+        self.assertEqual((d["actions"]["unparsed"], d["actions"]["digested"]), (4, 0))
+        self.assertEqual((d["failing"], d["retries"], d["candidates"]), ([], [], []))
+        self.assertTrue(d["no_data"])
+
     def test_retries_need_one_session_and_agent_and_stop_at_ok(self):
         acts = [action(1, "s1", "git push a", 1), action(2, "s1", "git push a", 1, agent="b"),
                 action(3, "s1", "git push a", 1), action(4, "s1", "git push b", None),
@@ -539,6 +612,14 @@ class GapsAndPaging(Telemetry):
                 seen.append(d)
         self.assertTrue(all(d == seen[0] for d in seen))
 
+    def test_gaps_sort_by_the_exact_length_before_whole_seconds_are_shown(self):
+        # both print as 300 s; the 300.900 s gap is longer though it starts later
+        self.data([session("sa", wd="/work/a"), session("sb", wd="/work/b")],
+                  [action(1, "sa", "ls", 0, at=0), action(2, "sa", "pwd", 0, at=300.1),
+                   action(11, "sb", "ls", 0, at=10), action(12, "sb", "pwd", 0, at=310.9)])
+        d = self.scope_json()
+        self.assertEqual([(g["session"], g["seconds"]) for g in d["gaps"]["longest"]], [("sb", 300), ("sa", 300)])
+
     def test_paging_gives_the_example_digest(self):
         whole = self.ok("--scope", "run-a", "--json")
         with mock.patch("factory.telemetry.SESSIONS_PAGE", 1), mock.patch("factory.telemetry.ACTIONS_PAGE", 3):
@@ -572,14 +653,24 @@ class WithRun(Timed, Telemetry):
         self.build("change", (), ("units", "build:started:u1", "build:started:u2", "build:passed:u1",
                                   "build:passed:u2"), (0, 30, 60, 90, 200, 300))
 
+    def test_a_fractional_run_end_is_kept_to_the_microsecond(self):
+        self.retime(0, 30, 60, 90, 200, 300.5)
+        acts = [action(1, "s1", "ls", 0, at=300.4), action(2, "s1", "ls", 0, at=300.5),
+                action(3, "s1", "ls", 0, at=300.6)]
+        self.data([session("s1")], acts)
+        d = self.scope_json("--run", self.log)
+        self.assertEqual((d["actions"]["outside_window"], d["actions"]["digested"]), (1, 2))
+
     def test_actions_outside_the_window_are_counted_and_left_out(self):
+        # the window is 0 to 300 inclusive: 300 is in, 300.999 is not
         acts = [action(1, "s1", "ls", 0, at=-10), action(2, "s1", "ls", 0, at=0),
                 action(3, "s1", "ls", 0, at=300.999), action(4, "s1", "ls", 0, at=301),
-                action(5, "s1", "ls", 0, at=-50, source=100), action(6, "s1", "ls", 0, at=100, source=400)]
+                action(5, "s1", "ls", 0, at=-50, source=100), action(6, "s1", "ls", 0, at=100, source=400),
+                action(7, "s1", "ls", 0, at=300), action(8, "s1", "ls", 0, at=-0.001)]
         self.data([session("s1")], acts)
         d = self.scope_json("--run", self.log)
         self.assertEqual(d["run_window"], {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:05:00+00:00"})
-        self.assertEqual((d["actions"]["outside_window"], d["actions"]["digested"]), (3, 3))
+        self.assertEqual((d["actions"]["outside_window"], d["actions"]["digested"]), (5, 3))
         self.assertEqual(d["times_from_source"], 1)
         out = self.ok("--scope", "run-a", "--run", self.log)
         self.assertTrue(out.startswith("telemetry: scope run-a through 1000000, run 2026-01-01T00:00:00+00:00 to "
@@ -623,19 +714,22 @@ class WithRun(Timed, Telemetry):
         vault = str(self.dir / "vault")
         self.data([session("sa", started=-100, ended=-50), session("sb", started=-100, ended=5),
                    session("sc", harness="h2", started=30), session("sd", started=301),
-                   session("se", started=20, wd=vault + "/x"), session("sf", started=-1, ended=0)], [])
+                   session("se", started=20, wd=vault + "/x"), session("sf", started=-1, ended=0),
+                   session("sg", started=300), session("sh", started=300.999), session("si", started=-5, ended=-0.001)],
+                  [])
         out = self.ok("--run", self.log)
         create = shlex.join(["atel", "--project", str(self.project), "scope", "create", "--session", "sb",
-                             "--session", "sf", "--session", "sc", "NAME"])
+                             "--session", "sf", "--session", "sc", "--session", "sg", "NAME"])
         self.assertEqual(out, "telemetry: run 2026-01-01T00:00:00+00:00 to 2026-01-01T00:05:00+00:00\n"
-                              "sessions overlapping the run: 3, 1 dropped\n"
+                              "sessions overlapping the run: 4, 1 dropped\n"
                               "  sb  h1  2025-12-31T23:58:20Z  2026-01-01T00:00:05Z\n"
                               "  sf  h1  2025-12-31T23:59:59Z  2026-01-01T00:00:00Z\n"
                               "  sc  h2  2026-01-01T00:00:30Z  open\n"
+                              "  sg  h1  2026-01-01T00:05:00Z  open\n"
                               f"{create}\n")
         self.assertEqual({c[3] for c in self.calls()}, {"sessions"})
         d = json.loads(self.ok("--run", self.log, "--json"))["telemetry"]
-        self.assertEqual([s["id"] for s in d["sessions"]], ["sb", "sf", "sc"])
+        self.assertEqual([s["id"] for s in d["sessions"]], ["sb", "sf", "sc", "sg"])
         self.assertEqual(d["scope_create"][-1], "NAME")
 
     def test_run_alone_with_no_overlap(self):
@@ -653,6 +747,20 @@ class WithRun(Timed, Telemetry):
                 with mock.patch("factory.telemetry.load_run") as load:
                     self.not_available("the run log is inside a repo telemetry leaves out", "--run", path)
                 load.assert_not_called()
+
+    def test_a_run_log_reached_through_a_link_and_dots_is_never_read(self):
+        # hop/../run.jsonl reads vault/run.jsonl; written out it looks like the unprotected run.jsonl
+        deep = self.dir / "vault" / "deep"
+        deep.mkdir()
+        shutil.copy(self.log, self.dir / "vault" / "run.jsonl")
+        hop = self.dir / "hop"
+        hop.symlink_to(deep, target_is_directory=True)
+        for args in (("--run", f"{hop}/../run.jsonl"), ("--scope", "run-a", "--run", f"{hop}/../run.jsonl")):
+            with self.subTest(args=args[0]):
+                with mock.patch("factory.telemetry.load_run") as load:
+                    self.not_available("the run log is inside a repo telemetry leaves out", *args)
+                load.assert_not_called()
+                self.assertFalse(self.stub_log.exists())
 
     def test_a_bad_ts_is_exit_2(self):
         events = [json.loads(line) for line in self.log.read_text().splitlines()]

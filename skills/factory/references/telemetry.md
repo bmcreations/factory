@@ -33,7 +33,8 @@ factory telemetry --run FILE [--project DIR] [--config PATH] [--json]
 - `--scope` names a scope made with `atel scope create`. A scope is a set of sessions and an
   upper sequence number; `telemetry` reads each session's actions up to that number.
 - `--run` is the run log. With `--scope`, only actions inside the run's window (first `ts` to
-  last `ts`) are digested, and each gap is labelled with the stages running at its start. Alone,
+  last `ts`, both included, to the fraction of a second the log gives) are digested, and each
+  gap is labelled with the stages running at its start. Alone,
   it lists the sessions whose span overlaps the run and prints the `atel scope create` line that
   would freeze them. `telemetry` never runs that line; creating a scope is the operator's step.
   A session ingested after the run can carry its ingest time as `started_at` and is missed; add
@@ -51,18 +52,26 @@ It runs `atel --json --project DIR` with `scope show`, `sessions` and `actions` 
 argument list with no shell and a 30-second limit per call. It never runs a command that writes
 or captures.
 
+Every path is resolved as the file system reads it, with each link followed before a `..` is
+applied, and is also checked as written with its `..` collapsed. This holds for the config's own
+folder, each protected repo's `path`, the `--run` log, the project and a session's working
+directory, so `hop/../vault` where `hop` is a link is protected where it really lies.
+
 Before atel starts, it resolves the project, `.atel`, the database and the scope manifest. If any
 of them lies inside a protected repo, leaves the project through a link, or cannot be checked,
 the answer is "not available" and atel is never started. The same holds when `atel` is not on
 `PATH`, the project has no `.atel/events.sqlite`, the scope is missing or empty, or atel exits
-non-zero, times out or prints output this version does not read. atel's own messages are not
-passed on. A `--run` log inside a protected repo, reached directly or through a link, gets the
-same answer before it is opened.
+non-zero, times out or prints output this version does not read: among others an action `state`
+other than `proposed`, `denied`, `started` and `result_observed`, or a `source_timestamp` that is
+present (not null) but not a time. Neither falls back to another value. atel's own messages are
+not passed on. A `--run` log inside a protected repo, reached directly or through a link, gets
+the same answer before it is opened.
 
 A session whose working directory is missing or inside a protected repo is dropped before any of
 its actions are requested. An action whose preview names a protected repo, by its absolute path
-or by its folder name as a path component, is dropped before anything else is done with it. A
-folder name shared with an unprotected folder drops more than it must.
+or by its folder name as a path component (the name as written and the name of the folder it
+resolves to), is dropped before anything else is done with it. A folder name shared with an
+unprotected folder drops more than it must.
 
 ## What a digest holds
 
@@ -72,7 +81,10 @@ preview, argument, path, output or generation time is printed or stored.
 - A shell tool's preview is parsed with a restricted grammar: quotes, backslash escapes, and
   `&&`, `||`, `;` and `|` between simple commands. Anything else (a substitution, redirection,
   comment, brace, background `&`, unmatched quote, keyword or line break) leaves the whole action
-  unparsed. So does a preview that reaches the 160-character cut.
+  unparsed. So does a preview that reaches the 160-character cut, or one of any tool that says
+  it was cut: `[truncated`, `(truncated`, `<truncated` in any case, an ellipsis character `…`,
+  or a trailing `...` (a `...` inside a word, as in `git diff main...HEAD`, is read). An
+  unparsed action is counted in coverage and is never a failure, a retry or an id in a row.
 - Leading `NAME=value` assignments are skipped. The shape is the command's program, with its
   subcommand when the table lists it (`git push`, `gh pr`), its inline form for an interpreter
   (`python3 -c`, `node -e`), or `script:.sh` and `script:.py` for a script path. An unlisted
@@ -96,7 +108,8 @@ The sections, each sorted by its first count and then by shape and cut at 20 row
    changed it, and the longest run.
 4. Ad hoc scripts: per inline-interpreter shape, runs and sessions.
 5. Gaps: within a session, adjacent actions at least `--gap-seconds` apart; the count, the total
-   and the five longest, with the shape on each side.
+   and the five longest, with the shape on each side. Gaps are ranked by their exact length and
+   then printed in whole seconds, so a 300.9 s gap comes before a 300.1 s one.
 6. Candidates: `adhoc-repeat` for an inline script run at least `--min-repeats` times,
    `retry-chain` for a longest retry run of 2 or more, and `always-fails` for a shape with at
    least `--min-repeats` failures and no ok. They are printed for a person to act on; `telemetry`

@@ -306,6 +306,9 @@ attempts, not their sum, so per-stage totals can exceed `--wall`.
 
 `--stage-duration` has a key for every stage with a `started` event, `0` included. The other flags
 leave out a key whose value is 0. Without units, duration, queue and gate wait sum to `--wall`.
+`scorecard record` takes `--wall` once. It checks every key, then stores the other maps without
+their zero keys and leaves off a map left empty, so a hand-written `--stage-queue S=0` adds no
+row to `garden --timing`.
 
 When a `ts` does not parse, or is earlier than the line before it, no timing flag is printed. One
 warning goes to stderr, for example

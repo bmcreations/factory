@@ -106,6 +106,10 @@ LABELS = frozenset(
      *MODULE_LABELS.values(), *(label for subs in SUBCOMMAND_LABELS.values() for label in subs.values())})
 
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# A preview that says it was cut: `[truncated]`, `(truncated …)`, `<truncated>`, an ellipsis character, or a
+# trailing `...`. A `...` inside a word, as in `git diff main...HEAD`, is not a marker.
+TRUNCATED_RE = re.compile(r"[\[(<]\s*truncated\b|…|\.\.\.\s*$", re.IGNORECASE)
+STATES = frozenset({"proposed", "denied", "started", "result_observed"})
 REJECTED = set("&<>()`$#{}!")  # unquoted: background, redirection, subshell, substitution, comment, braces
 
 
@@ -250,8 +254,9 @@ def command_shape(words: list[tuple[str, str]]) -> str:
 
 def action_shapes(tool: str, preview: str) -> list[str]:
     """The distinct labels of one action, in order of first appearance. Raises Unparsed for a
-    preview that reaches atel's cut or does not parse; no text from it is kept."""
-    if len(preview) >= PREVIEW_LIMIT:
+    preview that reaches atel's cut, carries a truncation marker, or does not parse; no text from
+    it is kept."""
+    if len(preview) >= PREVIEW_LIMIT or TRUNCATED_RE.search(preview):
         raise Unparsed
     if tool not in SHELL_TOOLS:
         return [TOOL_LABELS.get(tool, OTHER)]
@@ -297,25 +302,32 @@ def in_git_tree(folder: str) -> bool:
 
 def config_roots(config: Path) -> list[str]:
     """The roots the guard hook resolves repo paths against: R, the folder the config was found
-    from, and R', the main checkout when R is a linked worktree."""
-    path = os.path.abspath(config)
-    parent = os.path.dirname(path)
-    if os.path.basename(path) == "factory.yml" and os.path.basename(parent) in ("docs", "factory"):
-        parent = os.path.dirname(parent)
-    root = os.path.realpath(parent)
-    roots = [root]
-    answer = git_dirs(root)
-    if answer in (None, "fail"):
-        if in_git_tree(root):  # git should have answered: R' may be missing
-            raise NotAvailable("git did not say where the config's checkout is")
-    elif answer[0] != answer[1]:
-        roots.append(os.path.dirname(answer[1]))
+    from, and R', the main checkout when R is a linked worktree. R is the folder the config is
+    read from on disk, with every link resolved before a `..` is applied; the folder the path
+    names when its `..` are collapsed first is a root as well, so a path that reads differently
+    each way protects both."""
+    path = os.path.join(os.getcwd(), os.fspath(config))
+    roots: list[str] = []
+    for parent in (os.path.realpath(os.path.dirname(path)), os.path.dirname(os.path.normpath(path))):
+        if os.path.basename(path) == "factory.yml" and os.path.basename(parent) in ("docs", "factory"):
+            parent = os.path.dirname(parent)
+        root = os.path.realpath(parent)
+        if root in roots:
+            continue
+        roots.append(root)
+        answer = git_dirs(root)
+        if answer in (None, "fail"):
+            if in_git_tree(root):  # git should have answered: R' may be missing
+                raise NotAvailable("git did not say where the config's checkout is")
+        elif answer[0] != answer[1] and os.path.dirname(answer[1]) not in roots:
+            roots.append(os.path.dirname(answer[1]))
     return roots
 
 
 def protected_repos(data: dict, config: Path) -> list[dict]:
-    """Per repo with `never: read` or `kind: secret`: its folders (resolved and as written,
-    against each root) and its folder name."""
+    """Per repo with `never: read` or `kind: secret`: its folders against each root, resolved on
+    disk (links before `..`, as the guard hook does) and as written with `..` collapsed; and the
+    folder names of both, for the preview filter."""
     repos = [r for r in data.get("repos") or [] if r.get("never") == "read" or r.get("kind") == "secret"]
     if not repos:
         return []
@@ -324,12 +336,13 @@ def protected_repos(data: dict, config: Path) -> list[dict]:
     for r in repos:
         folders: list[str] = []
         for root in roots:
-            lexical = os.path.normpath(os.path.join(root, os.path.expanduser(r["path"])))
-            for d in (os.path.realpath(lexical), lexical):
+            joined = os.path.join(root, os.path.expanduser(r["path"]))
+            for d in (os.path.realpath(joined), os.path.normpath(joined)):
                 if d not in folders:
                     folders.append(d)
-        name = os.path.basename(os.path.normpath(r["path"]))
-        out.append({"folders": folders, "name": name if name not in ("", ".", "..") else None})
+        names = [os.path.basename(os.path.normpath(r["path"]))] + [os.path.basename(d) for d in folders]
+        out.append({"folders": folders,
+                    "names": [n for n in dict.fromkeys(names) if n not in ("", ".", "..")]})
     return out
 
 
@@ -343,8 +356,9 @@ def preview_protected(preview: str, protected: list[dict]) -> bool:
     for r in protected:
         if any(d in preview for d in r["folders"]):
             return True
-        if r["name"] and re.search(r"(?<![A-Za-z0-9._-])" + re.escape(r["name"]) + r"(?![A-Za-z0-9._-])", preview):
-            return True
+        for name in r["names"]:
+            if re.search(r"(?<![A-Za-z0-9._-])" + re.escape(name) + r"(?![A-Za-z0-9._-])", preview):
+                return True
     return False
 
 
@@ -473,11 +487,13 @@ def list_actions(atel: str, project: str, session: str, through: int) -> list[di
             if not isinstance(a, dict) or not isinstance(a.get("id"), str) or not a["id"] \
                     or not is_int(a.get("sequence")) or not after < a["sequence"] <= through \
                     or a.get("session_id") != session or not isinstance(a.get("tool_name"), str) \
-                    or not isinstance(a.get("preview", ""), str) or not isinstance(a.get("state"), str) \
+                    or not isinstance(a.get("preview", ""), str) or a.get("state") not in STATES \
                     or not isinstance(a.get("agent_id", ""), str) \
                     or ("exit_code" in a and a["exit_code"] is not None and not is_int(a["exit_code"])) \
                     or ("tool_error" in a and a["tool_error"] is not None and type(a["tool_error"]) is not bool) \
-                    or not isinstance(first, dict) or parse_instant(first.get("received_at")) is None:
+                    or not isinstance(first, dict) or parse_instant(first.get("received_at")) is None \
+                    or (first.get("source_timestamp") is not None
+                        and parse_instant(first["source_timestamp"]) is None):
                 raise NotAvailable(BAD_OUTPUT)
             after = a["sequence"]
             out.append(a)
@@ -502,8 +518,12 @@ def load_run(arg: str, config: Path, data: dict) -> dict:
     problem = ts_problem(path, events)
     if problem:
         raise FactoryError(problem.replace("; timing left out", "; the run's window cannot be read"))
-    times = [calendar.timegm(parse_time(ev["ts"]).utctimetuple()) for ev in events]
-    return {"times": times, "trace": trace, "run": run, "start": events[0]["ts"], "end": events[-1]["ts"]}
+    instants = [parse_time(ev["ts"]) for ev in events]
+    times = [calendar.timegm(t.utctimetuple()) for t in instants]
+    first, last = instants[0], instants[-1]
+    return {"times": times, "trace": trace, "run": run, "start": events[0]["ts"], "end": events[-1]["ts"],
+            "start_ns": times[0] * 10**9 + first.microsecond * 1000,
+            "end_ns": times[-1] * 10**9 + last.microsecond * 1000}
 
 
 def step_stages(step: dict, run) -> list[str]:
@@ -536,7 +556,8 @@ def stages_at(window: dict, ns: int) -> list[str]:
 
 
 def in_window(window: dict, ns: int) -> bool:
-    return window["times"][0] * 10**9 <= ns < (window["times"][-1] + 1) * 10**9
+    """From the run's first `ts` to its last, both included."""
+    return window["start_ns"] <= ns <= window["end_ns"]
 
 
 # --------------------------------------------------------------------------
@@ -645,11 +666,11 @@ def digest(scope: str, through: int, sessions: list[dict], dropped: int, actions
             if b["at"] - a["at"] >= gap_seconds * 10**9:
                 gap = {"seconds": (b["at"] - a["at"]) // 10**9, "session": session, "after": a["shapes"][0],
                        "before": b["shapes"][0], "ids": ids([a, b]),
-                       "_key": (a["at"], session, a["sequence"], b["sequence"])}
+                       "_key": (a["at"] - b["at"], a["at"], session, a["sequence"], b["sequence"])}
                 if window is not None:
                     gap["stages"] = stages_at(window, a["at"])
                 gaps.append(gap)
-    gaps.sort(key=lambda g: (-g["seconds"], *g["_key"]))
+    gaps.sort(key=lambda g: g["_key"])  # by the exact length, longest first; whole seconds are for display
     gap_total = sum(g["seconds"] for g in gaps)
     for g in gaps:
         del g["_key"]
@@ -855,8 +876,9 @@ def cmd_telemetry(args) -> int:
         protected = protected_repos(data, config)
         window = None
         if args.run is not None:
-            run_path = os.path.abspath(args.run)
-            if path_protected(os.path.realpath(run_path), protected) or path_protected(run_path, protected):
+            # the file open() reads (links resolved before `..`), and the path as written
+            if path_protected(os.path.realpath(args.run), protected) \
+                    or path_protected(os.path.abspath(args.run), protected):
                 raise NotAvailable("the run log is inside a repo telemetry leaves out")
             window = load_run(args.run, config, data)
         real, database = check_project(project, args.scope, protected)
@@ -883,11 +905,11 @@ def cmd_telemetry(args) -> int:
 
 def overlap(args, atel: str, real: str, project: str, window: dict, protected: list[dict]) -> int:
     """--run alone: the sessions whose span overlaps the run, and the line that would freeze them."""
-    start, end = window["times"][0] * 10**9, (window["times"][-1] + 1) * 10**9
+    start, end = window["start_ns"], window["end_ns"]
     rows, dropped = [], 0
     for s in sorted(list_sessions(atel, real), key=lambda s: (parse_instant(s["started_at"]), s["id"])):
         began, ended = parse_instant(s["started_at"]), parse_instant(s.get("ended_at"))
-        if began >= end or (ended is not None and ended < start):
+        if began > end or (ended is not None and ended < start):
             continue
         if session_dropped(s, protected):
             dropped += 1

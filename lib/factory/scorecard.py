@@ -710,7 +710,9 @@ def timing_fields(args, data: dict, ran: list[str]) -> dict:
         if given:
             raise FactoryError(f"{', '.join(given)}: timing needs --wall; give all of a run's timing flags or none")
         return {}
-    wall = count_value(args.wall, "--wall", zero=True)
+    if len(args.wall) > 1:
+        raise FactoryError(f"--wall: given {len(args.wall)} times; a run has one wall time")
+    wall = count_value(args.wall[0], "--wall", zero=True)
     stages = stage_map(data)
     gate_stage = {g.get("id"): g.get("stage") for g in gates_of(data)}
     out: dict = {"run_wall_s": wall}
@@ -732,6 +734,8 @@ def timing_fields(args, data: dict, ran: list[str]) -> dict:
         for k, v in values.items():
             if v > wall:
                 raise FactoryError(f"{flag} {k}: {v} seconds is more than --wall {wall}")
+        if field != "stage_duration_s":  # a stage that started has a duration, 0 included; elsewhere 0 is absent
+            values = {k: v for k, v in values.items() if v}
         if values:
             out[field] = values
     duration, retry = out.get("stage_duration_s", {}), out.get("stage_retry_s", {})

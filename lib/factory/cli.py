@@ -116,7 +116,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--loop", action="append", metavar="STAGE=N", help="run record: times a stage was re-run by on_fail")
     sr.add_argument("--strike", action="append", metavar="STAGE=N", help="run record: strikes in a stage")
     sr.add_argument("--wake", action="append", metavar="STAGE=N", help="run record: wake-ups of the main session in a stage")
-    sr.add_argument("--wall", metavar="N", help="run record: seconds from the run log's first event to its last")
+    sr.add_argument("--wall", action="append", metavar="N",
+                    help="run record: seconds from the run log's first event to its last (once)")
     sr.add_argument("--stage-duration", action="append", metavar="STAGE=N", help="run record: seconds a stage was running")
     sr.add_argument("--stage-retry", action="append", metavar="STAGE=N", help="run record: of those, seconds on a retry")
     sr.add_argument("--stage-queue", action="append", metavar="STAGE=N",
