@@ -5,7 +5,7 @@ import unittest
 
 import yaml
 
-from tests.helpers import DEFAULT, LIB, REPO, run
+from tests.helpers import DEFAULT, LIB, REPO, run, untimed
 from tests.test_next import ALPHA, Run
 
 if str(LIB) not in sys.path:
@@ -720,7 +720,7 @@ class Compatibility(Units):
         self.go("ship", "ship", "started", "passed")
         self.next_is("done")
         code, out, err = self.n("scorecard-args")
-        self.assertEqual((code, out), (0, "--status completed --stages start,build,check,ship "
+        self.assertEqual((code, untimed(out)), (0, "--status completed --stages start,build,check,ship "
                                           "--gate ship-go=approved --loop build=1\n"), err)
         state = self.dir / "state"
         code, _, err = run("scorecard", "--state-dir", state, "record", "--task", "t1", "--config", self.cfg,
@@ -740,7 +740,7 @@ class Compatibility(Units):
             self.flunk("build", "build-s1")
         self.go("build", "build-s2", "started", "passed")
         code, out, _ = self.n("scorecard-args")
-        self.assertEqual((code, out), (0, "--status failed --stages start,build --loop build=3 --strike build=2\n"))
+        self.assertEqual((code, untimed(out)), (0, "--status failed --stages start,build --loop build=3 --strike build=2\n"))
 
 
 class UnitUsage(Units):

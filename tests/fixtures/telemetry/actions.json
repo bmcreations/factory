@@ -1,0 +1,268 @@
+[
+ {
+  "id": "act-101",
+  "sequence": 101,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "git push origin topic",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-101",
+   "sequence": 101,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:00:00Z"
+  },
+  "exit_code": 1,
+  "tool_error": true
+ },
+ {
+  "id": "act-102",
+  "sequence": 102,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "git push origin topic",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-102",
+   "sequence": 102,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:00:30Z"
+  },
+  "exit_code": 1,
+  "tool_error": true
+ },
+ {
+  "id": "act-103",
+  "sequence": 103,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "git push --force-with-lease origin topic",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-103",
+   "sequence": 103,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:01:00Z"
+  },
+  "exit_code": 0,
+  "tool_error": false
+ },
+ {
+  "id": "act-104",
+  "sequence": 104,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "python3 -c \"print(1)\"",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-104",
+   "sequence": 104,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:02:00Z"
+  },
+  "exit_code": 0,
+  "tool_error": false
+ },
+ {
+  "id": "act-105",
+  "sequence": 105,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "python3 -c \"print(1)\"",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-105",
+   "sequence": 105,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:02:30Z"
+  },
+  "exit_code": 0,
+  "tool_error": false
+ },
+ {
+  "id": "act-106",
+  "sequence": 106,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "python3 -c \"import sys; sys.exit(1)\"",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-106",
+   "sequence": 106,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:03:00Z"
+  },
+  "exit_code": 1,
+  "tool_error": true
+ },
+ {
+  "id": "act-107",
+  "sequence": 107,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "python3 -c \"print(2)\"",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-107",
+   "sequence": 107,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:03:30.250000000Z"
+  },
+  "exit_code": 0,
+  "tool_error": false
+ },
+ {
+  "id": "act-108",
+  "sequence": 108,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "KEY=abc ./tools/sync.sh",
+  "state": "started",
+  "first_observed": {
+   "id": "ev-108",
+   "sequence": 108,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:18:30.250Z"
+  }
+ },
+ {
+  "id": "act-109",
+  "sequence": 109,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "read_file",
+  "preview": "{\"path\": \"docs/a.md\"}",
+  "state": "started",
+  "first_observed": {
+   "id": "ev-109",
+   "sequence": 109,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:19:00Z"
+  }
+ },
+ {
+  "id": "act-110",
+  "sequence": 110,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "cat ../vault/keys.txt",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-110",
+   "sequence": 110,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:19:30Z"
+  },
+  "exit_code": 0,
+  "tool_error": false
+ },
+ {
+  "id": "act-201",
+  "sequence": 201,
+  "session_id": "s2",
+  "harness": "h2",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "gh pr checks 12",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-201",
+   "sequence": 201,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:05:00Z"
+  },
+  "exit_code": 1,
+  "tool_error": true
+ },
+ {
+  "id": "act-202",
+  "sequence": 202,
+  "session_id": "s2",
+  "harness": "h2",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "gh pr checks 12",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-202",
+   "sequence": 202,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:05:20Z"
+  },
+  "exit_code": 1,
+  "tool_error": true
+ },
+ {
+  "id": "act-203",
+  "sequence": 203,
+  "session_id": "s2",
+  "harness": "h2",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "gh pr checks 12",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-203",
+   "sequence": 203,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:05:40Z"
+  },
+  "exit_code": 0,
+  "tool_error": false
+ },
+ {
+  "id": "act-204",
+  "sequence": 204,
+  "session_id": "s2",
+  "harness": "h2",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "python3 -c \"print(3)\"",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-204",
+   "sequence": 204,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:06:00Z"
+  },
+  "exit_code": 0,
+  "tool_error": false
+ },
+ {
+  "id": "act-250",
+  "sequence": 250,
+  "session_id": "s1",
+  "harness": "h1",
+  "channel": "hook",
+  "tool_name": "shell",
+  "preview": "git push origin topic",
+  "state": "result_observed",
+  "first_observed": {
+   "id": "ev-250",
+   "sequence": 250,
+   "type": "tool.started",
+   "received_at": "2026-12-01T10:40:00Z"
+  },
+  "exit_code": 1,
+  "tool_error": true
+ }
+]

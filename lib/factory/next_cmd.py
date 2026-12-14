@@ -1,6 +1,7 @@
 """next subcommand: replay a run log through transition rules."""
 from __future__ import annotations
 
+import calendar
 import fcntl
 import hashlib
 import json
@@ -23,7 +24,7 @@ from .common import (
 )
 from .globs import glob_compile, glob_match
 from .plan import build_plan, declared_facts
-from .scorecard import StrictValidator, plugin_version, warn
+from .scorecard import StrictValidator, parse_time, plugin_version, warn
 from .validate import check_config, gates_of, json_path, matches, stage_map
 
 # --------------------------------------------------------------------------
@@ -884,6 +885,107 @@ def replay_run(path: Path, events: list[dict], data: dict, trace: list[dict] | N
     return run
 
 
+# --------------------------------------------------------------------------
+# timing: each interval between two events, counted by the step after the first
+# --------------------------------------------------------------------------
+
+# record field, scorecard-args flag, and the key of an interval that feeds it
+TIMING_MAPS = (("stage_duration_s", "--stage-duration", "duration"), ("stage_retry_s", "--stage-retry", "retry"),
+               ("stage_queue_s", "--stage-queue", "queue"), ("gate_wait_s", "--gate-wait", "gates"),
+               ("human_wait_s", "--human-wait", "human"), ("role_wait_s", "--role-wait", "role"))
+
+
+def ts_problem(path: Path, events: list[dict]) -> str | None:
+    """The warning for the first `ts` that does not parse or is earlier than the line before it;
+    None when every `ts` can be timed. Equal times are fine."""
+    prev = None
+    for n, ev in enumerate(events, 1):
+        t = parse_time(ev.get("ts"))
+        if t is None:
+            return f"{path}:{n}: ts does not parse; timing left out"
+        if prev is not None and t < prev:
+            return f"{path}:{n}: ts is earlier than line {n - 1}; timing left out"
+        prev = t
+    return None
+
+
+def _first(items) -> list:
+    return list(dict.fromkeys(items))
+
+
+def run_intervals(events: list[dict], trace: list[dict], run: RunState) -> list[dict]:
+    """One entry per pair of consecutive events: `start` and `end` in whole seconds since the epoch,
+    and the stages and gates the interval counts toward, from the step after the earlier event
+    (`trace[i]["next"]`, as `replay_run` builds it). Call only when `ts_problem` found nothing."""
+    times = [calendar.timegm(parse_time(ev["ts"]).utctimetuple()) for ev in events]
+    starts: dict[tuple[str, str], int] = {}  # (stage, unit id) -> started events so far
+
+    def retry(uid: str) -> bool:
+        return starts.get((run.unit_stage(uid), uid), 0) >= 2
+
+    out = []
+    for i, ev in enumerate(events[:-1]):
+        if ev["event"] == "stage" and ev["result"] == "started":
+            key = (ev["stage"], ev.get("unit") or ev["stage"])
+            starts[key] = starts.get(key, 0) + 1
+        step = trace[i]["next"]
+        got: dict[str, list[str]] = {k: [] for _f, _flag, k in TIMING_MAPS}
+        kind = step["action"]
+        if kind == "run" and step["state"] == "running":
+            got["duration"] = [step["stage"]]
+            got["retry"] = [step["stage"]] if retry(step["stage"]) else []
+        elif kind == "run":
+            got["queue"] = [step["stage"]]
+        elif kind == "loop":
+            got["queue"] = [step["to"]]
+        elif kind == "rescope":
+            got["queue"] = [step["stage"]]
+        elif kind == "wait":
+            got["gates"] = [step["gate"]]
+            got["human" if step["approver"] == "human" else "role"] = [step["stage"]]
+        elif kind == "units":
+            running = _first(run.unit_stage(u) for u in step["running"])
+            got["duration"] = running
+            got["retry"] = _first(run.unit_stage(u) for u in step["running"] if retry(u))
+            got["queue"] = [s for s in _first(run.unit_stage(u) for u in step["ready"]) if s not in running]
+            got["gates"] = list(step["gates"])
+            for s in _first(run.gates[g]["stage"] for g in step["gates"]):
+                human = any(run.gates[g]["approver"] == "human" for g in step["gates"] if run.gates[g]["stage"] == s)
+                got["human" if human else "role"].append(s)
+        # stop, done: nothing; no event can follow them
+        out.append({"start": times[i], "end": times[i + 1], **got})
+    return out
+
+
+def run_timing(events: list[dict], trace: list[dict], run: RunState) -> dict:
+    """The seven timing fields of a run record. `stage_duration_s` has a key for every stage that
+    started, 0 included, in the order of first start; the other maps leave out zeros and are left
+    out when empty. Keys come in the order each first received an interval."""
+    intervals = run_intervals(events, trace, run)
+    maps: dict[str, dict[str, int]] = {f: {} for f, _flag, _k in TIMING_MAPS}
+    maps["stage_duration_s"] = {s: 0 for s in run.started}
+    for iv in intervals:
+        for field, _flag, key in TIMING_MAPS:
+            for k in iv[key]:
+                maps[field][k] = maps[field].get(k, 0) + iv["end"] - iv["start"]
+    first = calendar.timegm(parse_time(events[0]["ts"]).utctimetuple())
+    last = calendar.timegm(parse_time(events[-1]["ts"]).utctimetuple())
+    out: dict = {"run_wall_s": last - first}
+    for field, _flag, _k in TIMING_MAPS:
+        kept = maps[field] if field == "stage_duration_s" else {k: v for k, v in maps[field].items() if v}
+        if kept:
+            out[field] = kept
+    return out
+
+
+def timing_args(fields: dict) -> list[str]:
+    out = ["--wall", str(fields["run_wall_s"])]
+    for field, flag, _k in TIMING_MAPS:
+        for k, v in fields.get(field, {}).items():
+            out += [flag, f"{k}={v}"]
+    return out
+
+
 def read_json_file(arg: str, what: str):
     try:
         return json.loads(Path(arg).read_text(encoding="utf-8"))
@@ -1129,7 +1231,8 @@ def cmd_next(args) -> int:
         version = events[0].get("log_version", 1)
         if write:
             ev, shown = record_event(args, data, version)
-        trace: list[dict] | None = [] if args.since is not None else None
+        timed = args.next_cmd == "scorecard-args"
+        trace: list[dict] | None = [] if args.since is not None or timed else None
         run = replay_run(path, events, data, trace=trace)
         act = run.action()
         if args.next_cmd is None and args.next_unit is not None:
@@ -1164,7 +1267,13 @@ def cmd_next(args) -> int:
             elif not finished and not args.aborted:
                 reason = "the run is open; pass --aborted to record it as aborted"
             else:
-                sys.stdout.write(" ".join(run.scorecard_args(act)) + "\n")
+                line = run.scorecard_args(act)
+                problem = ts_problem(path, events)
+                if problem:
+                    warn([problem])
+                else:
+                    line += timing_args(run_timing(events, trace, run))
+                sys.stdout.write(" ".join(line) + "\n")
                 return OK
             sys.stdout.write(f"refused: scorecard-args: {reason}; next: {action_text(act)}\n")
             return FINDINGS

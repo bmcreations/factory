@@ -6,7 +6,7 @@
     factory check-doc [DOC] [--config PATH] [--unmarked]
     factory plan --ask ID [--fact KEY=BOOL ...] [--platforms A,B] [--board-file PATH]
     factory scorecard [--policy PATH] [--state-dir DIR] init|record|amend|status|promote|demote
-    factory garden [--policy PATH] [--state-dir DIR] [--config PATH] [--json] [propose|mark|verify]
+    factory garden [--policy PATH] [--state-dir DIR] [--config PATH] [--json] [--timing | propose|mark|verify]
     factory migrate [PATH] [--write | --check]
     factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] [--config PATH] [--fact NAME=true|false ...] [--json]
     factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...] [--input CHECK=PATH ...] [--files FILE] [--strict] [--json]
@@ -15,6 +15,7 @@
     factory next --run FILE [--config PATH] record (--stage ID --result R | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ... | --external TOPIC [--key KEY] [--status S] [--data JSON])
     factory next --run FILE [--config PATH] scorecard-args [--aborted]
     factory guard [--config PATH] [--json]
+    factory telemetry (--scope NAME [--run FILE] [--min-repeats N] [--gap-seconds N] | --run FILE) [--project DIR] [--config PATH] [--json]
     factory doctor [--manifest PATH] [--root DIR] [--platform NAME] [--json]
     factory sync-tools --target TARGETS [--manifest PATH] [--root DIR] [--scope project|user] [--platform NAME] [--write]
     factory bench validate|prepare|audit|probe|package|score|record|status ...

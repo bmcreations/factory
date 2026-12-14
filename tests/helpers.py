@@ -38,6 +38,12 @@ def default_minus_hand_edits():
     return "".join(out)
 
 
+def untimed(out: str) -> str:
+    """A scorecard-args line without its timing flags. Logs written through `next record` carry
+    wall-clock times, so tests that do not set the times compare only the part before --wall."""
+    return out.split(" --wall ", 1)[0].rstrip("\n") + "\n" if out else out
+
+
 def _cli_main():
     if str(LIB) not in sys.path:
         sys.path.insert(0, str(LIB))
