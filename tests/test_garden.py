@@ -845,3 +845,83 @@ class Backouts(Garden):
                              "verify", str(entry["id"]))
         self.assertIn(code, (0, 1), err)
         self.assertIn("verdict", json.loads(out))
+
+
+class Inspect(unittest.TestCase):
+    """`factory inspect garden ARGS` parses with the garden parser and runs nothing."""
+
+    PROPOSE = ("propose", "--stage", "review", "--finding", "stage/verify:fail_rate", "--edit-file", "e.txt",
+               "--metric", "stage/verify:fail_rate", "--direction", "down", "--target", "0.30", "--min-runs", "030")
+
+    def inspect(self, *args):
+        code, out, err = run("inspect", "garden", *args)
+        return code, (json.loads(out) if code == 0 else out), err
+
+    def test_propose_values_are_what_core_stores_and_by_note_words_stay_values(self):
+        for by, note in (("mark", "applied"), ("propose", "mark"), ("applied", "propose")):
+            with self.subTest(by=by, note=note):
+                code, doc, err = self.inspect("--state-dir", "s", *self.PROPOSE, "--by", by, "--note", note)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(doc["command"], ["garden", "propose"])
+                self.assertFalse(doc["help"])
+                v = doc["values"]
+                self.assertEqual((v["by"], v["note"], v["state_dir"]), (by, note, "s"))
+                self.assertEqual((v["target"], v["min_runs"], v["direction"]), (0.3, 30, "down"))
+                self.assertNotIn("cmd", v)
+
+    def test_mark_reads_id_and_state_and_leaves_words_in_by_and_note_alone(self):
+        cases = ((("mark", "+7", "applied", "--by", "propose"), (7, "applied", "propose", None)),
+                 (("mark", "7", "kept", "--note", "applied", "--by", "mark"), (7, "kept", "mark", "applied")),
+                 (("mark", "--by", "applied", "7", "withdrawn"), (7, "withdrawn", "applied", None)))
+        for args, want in cases:
+            with self.subTest(args=args):
+                code, doc, err = self.inspect(*args)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(doc["command"], ["garden", "mark"])
+                v = doc["values"]
+                self.assertEqual((v["id"], v["state"], v["by"], v["note"]), want)
+
+    def test_no_subcommand_and_report_flags(self):
+        code, doc, err = self.inspect("--timing", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["command"], ["garden", None])
+        self.assertTrue(doc["values"]["timing"])
+        self.assertTrue(doc["values"]["json"])
+
+    def test_help_is_reported_not_printed(self):
+        for args in (("-h",), ("mark", "-h", "7", "applied"), ("propose", "--help")):
+            with self.subTest(args=args):
+                code, doc, err = self.inspect(*args)
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(doc, {"command": None, "help": True, "values": None})
+
+    def test_a_line_garden_rejects_exits_2_with_the_same_message(self):
+        for args in (("prop", "--stage", "x"), ("mark", "7", "applied"), ("mark", "-1", "applied", "--by", "B"),
+                     ("mark", "7", "8", "applied", "--by", "B"), (*self.PROPOSE[:-1], "0", "--by", "B"),
+                     ("--bogus", "verify", "1")):
+            with self.subTest(args=args):
+                code, out, err = self.inspect(*args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual((code, err), run("garden", *args)[::2])
+                self.assertIn("factory: ", err)
+
+    def test_only_garden_is_inspected(self):
+        for args in ((), ("scorecard", "status"), ("--state-dir", "s", "garden")):
+            with self.subTest(args=args):
+                code, out, err = run("inspect", *args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("factory: inspect reads only a garden command line", err)
+
+    def test_inspect_runs_nothing_and_touches_no_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state, cfg, edit = root / "state", root / "missing.yml", root / "edit.txt"
+            with mock.patch("factory.cli.cmd_garden") as cmd:
+                for args in (("--state-dir", state, "--config", cfg, *self.PROPOSE[:5], "--edit-file", edit,
+                              *self.PROPOSE[7:], "--by", "B"),
+                             ("--state-dir", state, "--config", cfg, "mark", "7", "applied", "--by", "B"),
+                             ("--state-dir", state, "--html", root / "out.html", "verify", "7")):
+                    code, doc, err = self.inspect(*args)
+                    self.assertEqual(code, 0, err)
+                cmd.assert_not_called()
+            self.assertEqual(list(root.iterdir()), [])

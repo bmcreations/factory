@@ -1,7 +1,9 @@
 """garden subcommand: findings from run records, improvements, and per-model slicing."""
 from __future__ import annotations
 
+import calendar
 import json
+import re
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 from . import scorecard as sc
 from .common import FINDINGS, FactoryError, OK, load_roles
 from .garden_html import _garden_html_payload, _threshold_text, _write_garden_html
+from .next_cmd import open_run_log, parse_run_log, replay_run, run_intervals, ts_problem
 from .plan import resolve_role
 from .scorecard import (
     COUNT_MAPS,
@@ -745,8 +748,9 @@ def cmd_garden_timing(args) -> int:
     for flag, value in (("--html", args.html), ("--model", args.model), ("--role", args.role)):
         if value:
             raise FactoryError(f"--timing cannot be combined with {flag}")
+    attribution = timing_attribution_args(args)
     policy = read_policy(args.policy, GARDEN_POLICY_SCHEMA, "garden policy") if args.policy else None
-    _path, _digest, data = record_config(args.config, run=True, who="garden")
+    _path, digest, data = record_config(args.config, run=True, who="garden")
     ramp = Ramp(Path(args.state_dir) if args.state_dir else default_state_dir())
     runs: list[dict] = []
     if ramp.log_path.exists():
@@ -756,8 +760,359 @@ def cmd_garden_timing(args) -> int:
         if policy:
             runs = runs[-policy["findings"]["window"]:]
     report = timing_report(runs, data)
-    sys.stdout.write(json.dumps({"timing": report}) + "\n" if args.json else timing_text(report))
+    if attribution:
+        report["attribution"] = attribution_report(runs, attribution, data, digest)
+    text = "" if args.json else timing_text(report)
+    if attribution and not args.json:
+        text += "\n" + attribution_text(report["attribution"])
+    sys.stdout.write(json.dumps({"timing": report}) + "\n" if args.json else text)
     return OK
+
+
+# --------------------------------------------------------------------------
+# garden --timing attribution: explicit --link groups and --phase labels, read from run logs.
+# Opt in only: nothing here runs, and nothing in the report changes, without one of its flags.
+# --------------------------------------------------------------------------
+
+PHASE_LABEL = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+STAGE_ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+TOPIC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")  # run-log.v2 external topic
+EVENT_FIELD = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
+
+
+def parse_phases(raws: list[str]) -> list[dict]:
+    """--phase LABEL=STAGE[,STAGE...] or LABEL=external:TOPIC..external:TOPIC, labels unique."""
+    out, seen = [], set()
+    for raw in raws:
+        label, sep, spec = raw.partition("=")
+        if not sep or not PHASE_LABEL.match(label) or not spec:
+            raise FactoryError(f"--phase {raw}: give LABEL=STAGE[,STAGE...] or LABEL=external:TOPIC..external:TOPIC, "
+                               "LABEL in lowercase letters, digits and single hyphens")
+        if label in seen:
+            raise FactoryError(f"--phase {raw}: label {label!r} given twice")
+        seen.add(label)
+        if ".." in spec:
+            ends = spec.split("..")
+            topics = [e[len("external:"):] for e in ends if e.startswith("external:")]
+            if len(ends) != 2 or len(topics) != 2 or not all(TOPIC.match(t) for t in topics):
+                raise FactoryError(f"--phase {raw}: an interval is external:TOPIC..external:TOPIC")
+            out.append({"label": label, "rule": spec, "topics": topics})
+            continue
+        stages = spec.split(",")
+        bad = [s for s in stages if not STAGE_ID.match(s)]
+        if bad:
+            raise FactoryError(f"--phase {raw}: {bad[0]!r} is not a stage id")
+        out.append({"label": label, "rule": spec, "stages": set(stages)})
+    return out
+
+
+def parse_links(raws: list[str]) -> list[list[str]]:
+    groups: list[list[str]] = []
+    owner: dict[str, str] = {}
+    for raw in raws:
+        tasks = list(dict.fromkeys(t.strip() for t in raw.split(",")))
+        if any(not t for t in tasks) or len(tasks) < 2:
+            raise FactoryError(f"--link {raw}: give two or more distinct task ids, comma separated")
+        for t in tasks:
+            if t in owner:
+                raise FactoryError(f"--link {raw}: {t} is already in --link {owner[t]}; a run belongs to one group")
+            owner[t] = raw
+        groups.append(tasks)
+    return groups
+
+
+def timing_attribution_args(args) -> dict | None:
+    """The parsed attribution flags, or None when none was given. Refuses them without --timing."""
+    links, phases, logs = getattr(args, "link", None), getattr(args, "phase", None), getattr(args, "run_logs", None)
+    if not (links or phases or logs) and getattr(args, "event_time", None) is not None:
+        raise FactoryError("--event-time: only with --timing and a --phase external pair")
+    if not (links or phases or logs):
+        return None
+    if not getattr(args, "timing", False):
+        given = [f for f, v in (("--run-logs", logs), ("--link", links), ("--phase", phases)) if v]
+        raise FactoryError(f"{', '.join(given)}: only with --timing")
+    if not (links or phases):
+        raise FactoryError("--run-logs: give --link or --phase to read the logs for")
+    if not logs:
+        raise FactoryError(f"{'--link' if links else '--phase'}: needs --run-logs DIR, the directory of run logs")
+    if not Path(logs).is_dir():
+        raise FactoryError(f"--run-logs {logs}: not a directory")
+    parsed = parse_phases(phases or [])
+    event_time = getattr(args, "event_time", None)
+    if event_time is not None:
+        if not any("topics" in p for p in parsed):
+            raise FactoryError("--event-time: only with a --phase LABEL=external:TOPIC..external:TOPIC")
+        if not EVENT_FIELD.match(event_time):
+            raise FactoryError(f"--event-time {event_time}: give one top-level payload field name")
+    return {"dir": Path(logs), "links": parse_links(links or []), "phases": parsed, "event_time": event_time}
+
+
+def _epoch(ts: str) -> int:
+    return calendar.timegm(sc.parse_time(ts).utctimetuple())
+
+
+def run_log_path(logs: Path, task: str) -> tuple[Path | None, str | None]:
+    """DIR/<task>/run.jsonl, else DIR/<task>.jsonl; never a search. A task id that is not one plain
+    path segment names no log, and a task with both files is left out rather than guessed."""
+    if Path(task).name != task or task in (".", ".."):
+        return None, "no-log"
+    found = [p for p in (logs / task / "run.jsonl", logs / f"{task}.jsonl") if p.is_file()]
+    if len(found) == 2:
+        return None, "two-logs"
+    return (found[0], None) if found else (None, "no-log")
+
+
+def read_run_log(logs: Path, task: str, record: dict) -> tuple[dict | None, str | None]:
+    """The run's events and span and None, or None and why the log cannot stand for the record. Its
+    start event must name the record's project and factory_sha256 where the record has them, and its
+    first-to-last `ts` must equal the record's run_wall_s."""
+    path, reason = run_log_path(logs, task)
+    if path is None:
+        return None, reason
+    try:
+        fh = open_run_log(path, False)
+        try:
+            raw = fh.read()
+        finally:
+            fh.close()
+        events = parse_run_log(path, raw)
+    except (FactoryError, OSError):
+        return None, "bad-log"
+    if ts_problem(path, events):
+        return None, "bad-ts"
+    for field, reason in (("project", "project-mismatch"), ("factory_sha256", "pin-mismatch")):
+        if field in record and events[0].get(field) != record[field]:
+            return None, reason
+    span = (_epoch(events[0]["ts"]), _epoch(events[-1]["ts"]))
+    if span[1] - span[0] != record["run_wall_s"]:
+        return None, "wall-mismatch"
+    return {"path": path, "events": events, "span": span}, None
+
+
+def stage_intervals(log: dict, data: dict, digest: str) -> tuple[list[dict] | None, str | None]:
+    """The run's timed intervals from `run_intervals`, replayed against the config garden read, and
+    None; or None and why not. The log must have been written under that same config (its start
+    event's factory_sha256), since another config can give other stages."""
+    if log["events"][0].get("factory_sha256") != digest:
+        return None, "config-mismatch"
+    trace: list[dict] = []
+    try:
+        run = replay_run(log["path"], log["events"], data, trace)
+    except FactoryError:
+        return None, "replay-refused"
+    return run_intervals(log["events"], trace, run), None
+
+
+def _union(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[list[int]] = []
+    for a, b in sorted(intervals):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
+
+
+def _length(intervals: list[tuple[int, int]]) -> int:
+    return sum(b - a for a, b in _union(intervals))
+
+
+def _minus(intervals: list[tuple[int, int]], taken: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """`intervals` less `taken`, a union (sorted and disjoint)."""
+    out = []
+    for a, b in _union(intervals):
+        for c, d in taken:
+            if d <= a or c >= b:
+                continue
+            if c > a:
+                out.append((a, c))
+            a = max(a, d)
+            if a >= b:
+                break
+        if a < b:
+            out.append((a, b))
+    return out
+
+
+def phase_intervals(phase: dict, log: dict, event_time: str | None) -> dict:
+    """A label's intervals in one run. Stages: the intervals `run_intervals` counts toward any of the
+    stages' duration, as `stage_duration_s` does. Topics: an `external` event on the first topic opens
+    an interval for its `key`, and the next one on the second topic with the same key closes it, so
+    intervals of different keys never pair with each other. Their times are the lines' `ts`, or with
+    `event_time` the payload field of that name; a pair either end of which has no such time, or
+    ends before it starts, is `untimed`. An interval still open at the last event is `open`. Neither
+    counts any seconds."""
+    if "stages" in phase:
+        return {"intervals": [(iv["start"], iv["end"]) for iv in log["intervals"]
+                              if phase["stages"] & set(iv["duration"])], "open": 0, "untimed": 0}
+    first, second = phase["topics"]
+    closed, began, untimed = [], {}, 0
+
+    def when(ev: dict) -> int | None:
+        if event_time is None:
+            return _epoch(ev["ts"])
+        value = ev.get("payload", {}).get(event_time)
+        return _epoch(value) if sc.parse_time(value) is not None else None
+
+    for ev in log["events"]:
+        if ev.get("event") != "external":
+            continue
+        key = ev.get("key")
+        if ev.get("topic") == second and key in began:
+            a, b = began.pop(key), when(ev)
+            if a is None or b is None or b < a:
+                untimed += 1
+            else:
+                closed.append((a, b))
+        elif ev.get("topic") == first and key not in began:
+            began[key] = when(ev)
+    return {"intervals": closed, "open": len(began), "untimed": untimed}
+
+
+def _within(intervals: list[tuple[int, int]], spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The parts of `intervals` inside `spans`, a union."""
+    return [(max(a, c), min(b, d)) for a, b in intervals for c, d in spans if min(b, d) > max(a, c)]
+
+
+def attribution_report(runs: list[dict], opts: dict, data: dict, digest: str) -> dict:
+    """Group walls counted once and optional phase seconds, for the measured runs of the report.
+    A run is used only when its log stands for its record (`read_run_log`); every other run is listed
+    with a reason and keeps its recorded wall in the separate total (as `excluded_wall_s`). Stage
+    labels also need the log replayed under the config garden read; a run that cannot be is left
+    out of the phases only. A linked task with no measured record adds nothing and is listed."""
+    measured = {r["task"]: r for r in runs if isinstance(r.get("run_wall_s"), int) and isinstance(r.get("task"), str)}
+    separate = sum(r["run_wall_s"] for r in runs if isinstance(r.get("run_wall_s"), int))
+    cache: dict[str, tuple] = {}
+
+    def load(task: str) -> tuple[dict | None, str | None]:
+        if task not in cache:
+            cache[task] = read_run_log(opts["dir"], task, measured[task]) if task in measured else (None, "no-record")
+        return cache[task]
+
+    def phase_load(task: str) -> tuple[dict | None, str | None]:
+        log, reason = load(task)
+        if log is None or not any("stages" in p for p in opts["phases"]):
+            return log, reason
+        if "intervals" not in log:
+            log["intervals"], log["replay"] = stage_intervals(log, data, digest)
+        return (None, log["replay"]) if log["replay"] else (log, None)
+
+    def left_out(tasks, how=load) -> list[dict]:
+        return [{"task": t, "reason": how(t)[1], "wall_s": measured[t]["run_wall_s"] if t in measured else None}
+                for t in tasks if how(t)[0] is None]
+
+    groups, grouped = [], set()
+    for tasks in opts["links"]:
+        covered = [t for t in tasks if load(t)[0] is not None]
+        excluded = left_out(tasks)
+        spans = [load(t)[0]["span"] for t in covered]
+        own = sum(measured[t]["run_wall_s"] for t in covered)
+        union = _length(spans)
+        reach = (max(b for _a, b in spans) - min(a for a, _b in spans)) if spans else 0
+        groups.append({"runs": tasks, "covered": covered, "excluded": excluded,
+                       "coverage": "complete" if not excluded else "partial" if covered else "none",
+                       "separate_s": own, "union_s": union, "overlap_s": own - union, "gap_s": reach - union,
+                       "excluded_wall_s": sum(e["wall_s"] or 0 for e in excluded),
+                       "missing_records": [e["task"] for e in excluded if e["reason"] == "no-record"]})
+        grouped.update(tasks)
+    overlap = sum(g["overlap_s"] for g in groups)
+    out: dict = {"separate_wall_s": separate, "attributed_wall_s": separate - overlap, "overlap_s": overlap,
+                 "excluded_wall_s": sum(g["excluded_wall_s"] for g in groups),
+                 "missing_records": [t for g in groups for t in g["missing_records"]], "groups": groups}
+    if not opts["phases"]:
+        return out
+    members = [[t for t in tasks if t in measured] for tasks in opts["links"]]
+    members += [[t] for t in measured if t not in grouped]
+    units = [u for u in ([t for t in m if phase_load(t)[0] is not None] for m in members) if u]
+    excluded = [e for m in members for e in left_out(m, phase_load)]
+    labels = [{"label": p["label"], "rule": p["rule"], "seconds": 0, "shared_s": 0, "runs_with": 0, "intervals": 0,
+               "open": 0, "untimed": 0, "outside_s": 0}
+              for p in opts["phases"]]
+    base = 0
+    for unit in units:
+        spans = _union([load(t)[0]["span"] for t in unit])
+        base += _length(spans)
+        taken: list[tuple[int, int]] = []
+        for p, row in zip(opts["phases"], labels):
+            found: list[tuple[int, int]] = []
+            claimed: list[tuple[int, int]] = []
+            for t in unit:
+                log = load(t)[0]
+                got = phase_intervals(p, log, opts["event_time"])
+                mine_raw = [iv for iv in got["intervals"] if iv[1] > iv[0]]
+                found += mine_raw
+                # payload times can fall outside the run that logged them; only the part inside that
+                # run's own span counts, even when a linked run was running then
+                claimed += _within(mine_raw, [log["span"]])
+                for k in ("open", "untimed"):
+                    row[k] += got[k]
+                row["intervals"] += len(got["intervals"])
+                row["runs_with"] += int(bool(got["intervals"]))
+            claimed = _union(claimed)
+            # seconds + shared_s + outside_s is the union of the label's intervals before clipping
+            row["outside_s"] += _length(found) - _length(claimed)
+            mine = _minus(claimed, taken)
+            row["seconds"] += _length(mine)
+            row["shared_s"] += _length(claimed) - _length(mine)
+            taken = _union(taken + claimed)
+    out["phases"] = {"base_s": base, "units": len(units), "runs": sum(len(u) for u in units), "excluded": excluded,
+                     "excluded_wall_s": sum(e["wall_s"] for e in excluded), "event_time": opts["event_time"],
+                     "labels": labels, "unlabelled_s": base - sum(r["seconds"] for r in labels)}
+    return out
+
+
+def _rows(rows: list[list[str]], right: int) -> list[str]:
+    """The first column left-aligned, the next `right` columns right-aligned, the rest left-aligned;
+    two spaces apart, trailing spaces trimmed."""
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    out = []
+    for r in rows:
+        cells = [c.rjust(w) if 1 <= i <= right else c.ljust(w) for i, (c, w) in enumerate(zip(r, widths))]
+        out.append("  ".join(cells).rstrip())
+    return out
+
+
+def _left_out(items: list[dict]) -> str:
+    return ", ".join(f"{e['task']} ({e['reason']}" + (f", {minutes(e['wall_s'])} min" if e["wall_s"] is not None else "")
+                     + ")" for e in items)
+
+
+def attribution_text(rep: dict) -> str:
+    n = len(rep["groups"])
+    lines = [] if not n else [
+        f"attribution: {n} --link group{'' if n == 1 else 's'}, wall {minutes(rep['separate_wall_s'])} min "
+        f"separate, {minutes(rep['attributed_wall_s'])} min with each group counted once "
+        f"({minutes(rep['overlap_s'])} min overlap removed)"]
+    if n and (rep["excluded_wall_s"] or rep["missing_records"]):
+        lines.append(f"not attributed: {minutes(rep['excluded_wall_s'])} min of linked runs left out, still counted "
+                     f"separately; {len(rep['missing_records'])} linked task(s) with no measured record")
+    if rep["groups"]:
+        rows = [["link", "runs", "covered", "separate", "union", "overlap", "gap", "excluded", "coverage"]]
+        for i, g in enumerate(rep["groups"], 1):
+            rows.append([str(i), str(len(g["runs"])), str(len(g["covered"])), minutes(g["separate_s"]),
+                         minutes(g["union_s"]), minutes(g["overlap_s"]), minutes(g["gap_s"]),
+                         minutes(g["excluded_wall_s"]), g["coverage"]])
+        lines += _rows(rows, 7)
+        for i, g in enumerate(rep["groups"], 1):
+            lines.append(f"link {i}: {', '.join(g['runs'])}")
+            if g["excluded"]:
+                lines.append(f"link {i} left out: {_left_out(g['excluded'])}")
+    ph = rep.get("phases")
+    if ph:
+        lines += ([""] if lines else []) + [f"phases: {ph['runs']} run{'' if ph['runs'] == 1 else 's'} with logs in {ph['units']} "
+                      f"unit{'' if ph['units'] == 1 else 's'}, {minutes(ph['base_s'])} min; a second claimed by two "
+                      "labels goes to the one given first"]
+        rows = [["phase", "runs", "intervals", "minutes", "shared", "outside", "open", "untimed", "rule"]]
+        rows += [[r["label"], str(r["runs_with"]), str(r["intervals"]),
+                  minutes(r["seconds"]) if r["runs_with"] else "missing", minutes(r["shared_s"]),
+                  minutes(r["outside_s"]), str(r["open"]), str(r["untimed"]), r["rule"]] for r in ph["labels"]]
+        rows.append(["unlabelled", "", "", minutes(ph["unlabelled_s"]), "", "", "", "", ""])
+        lines += _rows(rows, 7)
+        if ph["event_time"]:
+            lines.append(f"external pairs timed by payload field {ph['event_time']!r}, not the line ts")
+        if ph["excluded"]:
+            lines.append(f"phases left out ({minutes(ph['excluded_wall_s'])} min): {_left_out(ph['excluded'])}")
+    return "\n".join(lines) + "\n"
 
 
 def cmd_garden(args) -> int:
@@ -765,6 +1120,7 @@ def cmd_garden(args) -> int:
     to the ramp log under its lock; verify reads like the table does."""
     if getattr(args, "timing", False):
         return cmd_garden_timing(args)
+    timing_attribution_args(args)  # refuses --run-logs, --link and --phase without --timing
     if args.garden_cmd == "models":
         return cmd_garden_models(args)
     if args.garden_cmd in ("propose", "mark", "verify"):

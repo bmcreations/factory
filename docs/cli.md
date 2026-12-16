@@ -12,6 +12,8 @@ bin/factory plan --ask ID [--fact NAME=true|false ...] [--platforms a,b] [--boar
 bin/factory migrate [PATH] [--write | --check]
 bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|postmerge|status|promote|demote
 bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--model M [--role R]] [--json | --html PATH] [propose|mark|verify|models]
+bin/factory inspect garden [ARGS ...]
+bin/factory garden --timing [--json] [--run-logs DIR [--link TASK,TASK...]... [--phase LABEL=RULE]... [--event-time FIELD]]
 bin/factory bench validate|prepare|audit|probe|package|score|record|status ...
 bin/factory bench variant propose|record|compose|status ...
 bin/factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...]
@@ -19,6 +21,7 @@ bin/factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact 
 bin/factory derive (--base REF | --repo ID=REF ... | --files FILE) [--root DIR] [--config PATH]
                    [--fact NAME=true|false ...] [--json]
 bin/factory next --run FILE [--config PATH] [--json [--since SEQ]] [--unit ID]
+bin/factory next --run FILE [--config PATH] --graph [--at SEQ] [--path PATH ...]
 bin/factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms a,b]
 bin/factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
                  | --gate ID=OUTCOME | --rescope STAGE | --fact NAME=true|false ...
@@ -53,7 +56,7 @@ bin/factory sync-tools --target claude|codex|cursor|antigravity|t3 [--manifest P
 | `garden` | Reads the run records for the project in `factory.yml` (optionally filtered with `--model M [--role R]`) and prints, per stage, role, gate and skip rule, each metric as k/n, and per review category the runs it came up in. With `--policy` it marks rows over a threshold as findings and rows under the minimum count as not enough data; without it, counts only. `--html PATH` (or `-` for stdout) writes a self-contained HTML Run Matrix and interactive Run Replay report. The `run` `backout_rate` row reads the `postmerge` events: the share of settled runs backed out for a defect, with the runs not yet settled on a `pending` line under it. `models` slices and compares live-run metrics across models (with an incumbent-vs-candidate delta when two `--model` flags are given). `propose` registers an edit to `factory.yml` with the metric it should move, `mark` records it applied, kept, reverted or withdrawn, and `verify` compares the runs before and after it and prints a verdict and a proposal. Only `propose` and `mark` write, and only to the ramp log; nothing edits `factory.yml`. See [`garden.md`](../skills/factory/references/garden.md). |
 | `preflight` | Run before the reviewer is dispatched. Lints the spec header (`GOAL`, `DONE MEANS`, `NEVER`, `OWNER`, in order, each with content) and, for each check of the stage (`review` by default) whose `when` holds, confirms the input its `decided_by` names exists: a non-empty `--input` file for `evidence`, the `--files` list for `diff`, a passing header for `reviewer`. A check without `decided_by` is reported `undeclared` and warns. It never decides whether a check passed. `--header-only` runs only the lint and reads no `factory.yml`. See [`preflight.md`](../skills/factory/references/preflight.md). |
 | `derive` | Run once the diff exists, before verify. Reads the changed files (`git diff REF...HEAD` for `--base` or per `--repo`, or a `--files` list) and matches them against each fact's `derive` rule: its own globs, the hotspot globs, or the globs of more than one platform under `platforms.paths`. Prints one `--fact` line per fact that has a value, for `plan` and `preflight`. A hit only raises a fact to true, an explicit `false` that a hit raises is marked `raised`, and stderr says which file and glob did it. See [`derive.md`](../skills/factory/references/derive.md). |
-| `next` | Replays a run log (JSONL, `../schema/run-log.v2.schema.json`; a run started before 0.4.15 replays under `run-log.v1.schema.json`) against the `factory.yml` it started with and prints the one next step: `run`, `loop`, `rescope`, `wait`, `stop` or `done`. `--json --since SEQ` replays once and prints `{tip, entries}` for every `seq > SEQ`. `start` pins the file's SHA-256 and a changed file is refused; `record` appends one stage result, gate answer, rescope, fact or `--external` signal only when the transition rules allow it, and counts strikes per `on_fail` target. `record --units FILE` (or `--units --from-plan FILE`, from a `plan --board-file` file) splits stages into units with their own `needs` and `scope`; then `record --stage S --unit ID` records one unit's result, a failed one with `--verdict`, `--reason`, `--evidence` and optional `--scope`, which routes the failure to the units it names. `record --units --expand UNIT --add GLOB ... --reason TEXT` adds globs to a running unit's `scope` without restarting the run, and changes nothing but routing. `next --unit ID` prints that unit's step (`hold` when its needs have not passed), and `next` prints a `units` line; `scorecard-args` prints the flags `scorecard record` takes for the run. Only `start` and `record` write, and only to the run log. See [`next.md`](../skills/factory/references/next.md). |
+| `next` | Replays a run log (JSONL, `../schema/run-log.v2.schema.json`; a run started before 0.4.15 replays under `run-log.v1.schema.json`) against the `factory.yml` it started with and prints the one next step: `run`, `loop`, `rescope`, `wait`, `stop` or `done`. `--json --since SEQ` replays once and prints `{tip, entries}` for every `seq > SEQ`. `start` pins the file's SHA-256 and a changed file is refused; `record` appends one stage result, gate answer, rescope, fact or `--external` signal only when the transition rules allow it, and counts strikes per `on_fail` target. `record --units FILE` (or `--units --from-plan FILE`, from a `plan --board-file` file) splits stages into units with their own `needs` and `scope`; then `record --stage S --unit ID` records one unit's result, a failed one with `--verdict`, `--reason`, `--evidence` and optional `--scope`, which routes the failure to the units it names. `record --units --expand UNIT --add GLOB ... --reason TEXT` adds globs to a running unit's `scope` without restarting the run, and changes nothing but routing. `next --unit ID` prints that unit's step (`hold` when its needs have not passed), and `next` prints a `units` line. `next --graph` prints one JSON object: `tip`, `at`, `units_on` and, per unit, its `stage`, `needs` (with the order rules applied), `declared_needs`, `scope`, `status` and `scope_history` (the seq and globs of its declaration and each expansion). `--at SEQ` replays only seq 1 to SEQ. Each `--path` adds which declared units own that path by `scope`, plus `unowned`, `overlaps` and `unscoped` (units with no `scope`, which own no path here). Python callers get the same from `factory.replay_file`, `RunState.units_query`, `scope_at` and `owners`; `owners(paths, seq, cutoffs)` judges each path by the scopes as they stood at `seq`, or for a unit named in `cutoffs` at its own seq, so a later expansion does not reach back. `scorecard-args` prints the flags `scorecard record` takes for the run. Only `start` and `record` write, and only to the run log. See [`next.md`](../skills/factory/references/next.md). |
 | `guard` | Validates the file as `validate` does, then prints `guard: N rules from <file>` and one line per rule the [guard hook](guard.md) enforces: `never-edit` and `never-read` per repo that declares `never`, `checkout` per `kind: orchestrator` repo. `--json` prints the object the hook caches. It runs no git; the only paths it resolves are the repo folders for `[guard-same-folder]`. Exits 1 when the file does not validate. |
 | `doctor` | Reads a portable, secret-free MCP & skill manifest (`factory/mcps.{yml,json}` against `../schema/mcps.v1.schema.json`) and reports skill symlink status, `factory` skill presence, T3 Antigravity config links (`rules`, `skills.json`), stdio binary availability, and MCP registration across Claude Code, Codex CLI, Cursor, and Antigravity. Exits 1 when any `required: true` MCP, declared skill symlink, or T3 Antigravity link is missing, 2 on IO/schema/secret errors, 3 on unsupported `version`. |
 | `sync-tools` | Non-destructively merges declared MCPs from `factory/mcps.{yml,json}` (filtered by `platforms`) into project-local (default) or `--scope user` configs for `claude`, `codex` (TOML-aware), `cursor`, `antigravity` (`.agents/mcp_config.json` or `~/.gemini/config/mcp_config.json`, plus symlinking `~/.gemini/config/{rules,skills.json}` into T3 Antigravity userdata `config/` when `--scope user`), or prints `t3_mcp_server_update` JSON payloads for `t3`. Dry-run by default; pass `--write` to modify files. |
@@ -62,11 +65,85 @@ bin/factory sync-tools --target claude|codex|cursor|antigravity|t3 [--manifest P
 Exit codes: 0 clean, 1 findings, 2 usage, I/O or parse error, 3 unsupported `version`. `garden`, and
 `scorecard record` for a run, exit 2 when their `factory.yml` does not load or validate, an
 unsupported `version` included; for them 3 means an unsupported policy `version`.
-`next` exits 1 on a `wait` for a human, a `stop` and a refused event; 2 when its `factory.yml` does
+`next` exits 1 on a `wait` for a human, a `stop` and a refused event, and `next --graph` exits 1 when a `--path` is unowned or owned by more than one unit; 2 when its `factory.yml` does
 not validate or is not the file the run started with; 3 for a version 1 file or a run log whose
-`log_version` is not 1 or 2. `start` writes `log_version: 2`; a run on `log_version: 1` refuses `--units` and
+`log_version` is not 1 or 2. `next --graph` with `start`, `record`, `scorecard-args`, `--json`, `--since` or `--unit`, `--at` or `--path` without `--graph`, and an `--at` outside the log exit 2. `start` writes `log_version: 2`; a run on `log_version: 1` refuses `--units` and
 `--unit` with exit 1.
 `constraints add`, `renew` and `retire` exit 1 when the evidence does not hold or the id is not active, and 2 on a duplicate id, a glob that cannot match a path, or a line that fails the schema; `list` and `match` exit 0 on an empty result and `list` exits 2 on an unknown id; `plan` exits 2 when the constraints file fails its schema. A line whose `v` is not 1 exits 3.
+
+## Garden inspection
+
+`factory inspect garden ARGS...` parses `factory garden ARGS...` with the parser `garden` uses and
+runs nothing: no config is resolved and no file or lock is opened. A wrapper that must approve
+`garden propose` or `garden mark ID applied` before it runs can read the command the way Core will,
+so a word such as `applied` given to `--note` is not taken for the state.
+
+```sh
+$ bin/factory inspect garden mark 7 kept --note applied --by alice | jq -c '[.command, .values.state, .values.note]'
+[["garden","mark"],"kept","applied"]
+```
+
+`values` holds every option of `garden` and of the chosen subcommand under its argparse name, with
+the types `garden` stores (`target` a number, `min_runs` and `id` integers); `command` ends in null
+when no subcommand is given. An option added to `garden` shows up in `values` with no change to
+`inspect`. A help flag gives `{"command": null, "help": true, "values": null}`
+and prints no help. A line `garden` would reject exits 2 with the same usage line and
+`factory: MESSAGE`, and so does any word after `inspect` other than `garden`.
+
+## Timing attribution
+
+`garden --timing` adds each run's `run_wall_s`, so two runs that worked at the same time count
+their shared minutes twice. Run records keep no start or end time, so garden cannot see the
+overlap from the records alone. It can read it from the run logs, and only does so when you ask:
+
+```
+bin/factory garden --timing --run-logs DIR --link run-a,run-b \
+    --phase build=implement --phase batches=external:batch.open..external:batch.close --event-time at
+```
+
+`--run-logs DIR` holds one log per task, as `DIR/<task>/run.jsonl` or `DIR/<task>.jsonl`. The task
+id must be one path segment; garden never searches. A task with both files is left out as
+`two-logs`.
+
+`--link` names runs that belong together, one group per flag. A run belongs to at most one group,
+and runs are never grouped without the flag. Each group's wall is the union of its logs' spans,
+from the first `ts` to the last. `attributed_wall_s` is the separate total less the overlap of each
+group.
+
+A linked run is used only when its log stands for its record. Otherwise it is listed with a reason:
+
+| Reason | Meaning |
+|---|---|
+| `no-record` | no measured run record for the task in the report |
+| `no-log`, `two-logs` | no log, or both layouts, under `--run-logs` |
+| `bad-log`, `bad-ts` | the log does not parse, or a `ts` does not parse or goes backwards |
+| `project-mismatch`, `pin-mismatch` | the log's start event names another project or `factory_sha256` than the record |
+| `wall-mismatch` | first to last `ts` differs from the record's `run_wall_s` |
+
+A left-out run keeps its recorded wall in the separate total, and nothing is removed for it. Each
+group reports its `coverage` (`complete`, `partial` or `none`), `excluded_wall_s` for the left-out
+runs it has records for, and `missing_records` for the ones it does not.
+
+`--phase` splits the measured time by label, per group and per unlinked run:
+
+- `LABEL=STAGE[,STAGE...]` takes the intervals `next scorecard-args` counts toward those stages'
+  `stage_duration_s`, from the same replay. The log must have been started under the `factory.yml`
+  garden reads (`config-mismatch` otherwise) and must replay (`replay-refused`). Such a run is left
+  out of the phases only; its wall still groups.
+- `LABEL=external:A..external:B` takes the time from an `external` event on topic `A` to the next
+  one on topic `B` with the same `key`. Pairs of different keys never match. A pair still open at
+  the end is counted in `open` and adds nothing. These labels need no replay.
+
+When two labels claim the same second, the label given first gets it and the other reports it as
+`shared_s`. The labels and `unlabelled_s` add up to `base_s`, the union of the spans.
+
+`--event-time FIELD` times external pairs by a payload field instead of the line's `ts`, for
+signals recorded after the fact. A pair whose field is missing, does not parse, or ends before it
+starts is counted in `untimed`. Time outside the log's span is counted in `outside_s` and not in
+the label.
+
+Without these flags the text and JSON are unchanged. With them, the text gains an `attribution:`
+section and the JSON a `timing.attribution` object. Bad flags exit 2; everything else exits 0.
 
 ## Upgrading to 0.4.16
 

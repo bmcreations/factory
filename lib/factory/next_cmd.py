@@ -51,6 +51,7 @@ run, loop, rescope, wait, stop or done; on a run with units, `units` or one unit
 
   factory next --run FILE [--config PATH] [--json [--since N]]
   factory next --run FILE [--config PATH] --unit ID [--json]
+  factory next --run FILE [--config PATH] --graph [--at SEQ] [--path PATH ...]
   factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms A,B]
   factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed [--unit ID]
       | --stage ID --unit ID --result failed --verdict WORD --reason TEXT --evidence REF [--scope PATH ...]
@@ -60,7 +61,8 @@ run, loop, rescope, wait, stop or done; on a run with units, `units` or one unit
   factory next --run FILE [--config PATH] scorecard-args [--aborted]
 
 Only start and record write, and only to the run log, one line per call. Exit codes: 0 go on;
-1 wait on a human, stop, or a refused event; 2 usage, IO, a config that does not validate or
+1 wait on a human, stop, a refused event, or a --graph --path that no unit or
+more than one unit owns; 2 usage, IO, a config that does not validate or
 is not the one the run started with, or a log that does not replay; 3 unsupported version."""
 _run_log_schemas: dict[int, dict] = {}
 
@@ -258,6 +260,7 @@ class RunState:
         # id, and a stage with no declared units is the one unit named after it
         self.units_on = False
         self.declared: dict[str, dict] = {}  # unit id -> {id, stage, needs, scope}, in declaration order
+        self.scope_log: dict[str, list[tuple[int | None, list[str]]]] = {}  # unit id -> (seq, globs added), oldest first
         self.active: set[str] = set()  # the running units
         self.last_failure: dict[str, dict] = {}  # per target unit: the failure that last raised its fails
         self.cause: dict[str, tuple[str, dict | None]] = {}  # per sent-back unit: (routed, failure or None)
@@ -360,8 +363,11 @@ class RunState:
         self.check_open(act)
         if kind == "units" and "expand" in ev:
             self.expand(ev["expand"])
+            self.scope_log[ev["expand"]["unit"]].append((ev.get("seq"), list(ev["expand"]["add"])))
         elif kind == "units":
             self.declare(ev["units"])
+            for u in ev["units"]:
+                self.scope_log[u["id"]] = [(ev.get("seq"), list(u["scope"]))]
         elif self.units_on:
             self._apply_units(ev)
         elif kind == "stage":
@@ -606,6 +612,44 @@ class RunState:
         # A new dict and list: the earlier units event shares the old scope list.
         self.declared = {**self.declared, uid: {**self.declared[uid], "scope": [*cur, *add]}}
         self._graph = None
+
+    # ---------------------------------------------------------------- read-only queries
+
+    def scope_at(self, uid: str, seq: int | None = None) -> list[str] | None:
+        """The scope of declared unit `uid` as it stood after line `seq` (now when None), or None
+        when the unit had not been declared by then."""
+        steps = [add for at, add in self.scope_log.get(uid, []) if seq is None or at is None or at <= seq]
+        return [g for add in steps for g in add] if steps else None
+
+    def units_query(self) -> list[dict]:
+        """One record per unit of the graph, in graph order: stage, needs (with the order rules
+        applied) and the needs as declared, scope now and how it grew, and status: the unit's
+        action, or for a run action its state (ready or running). Empty on a run without units."""
+        if not self.units_on:
+            return []
+        out = []
+        for uid, u in self.graph().items():
+            act = self.unit_action(uid)
+            status = act["state"] if act["action"] == "run" else act["action"]
+            out.append({"id": uid, "stage": u["stage"], "declared": u["declared"], "needs": list(u["needs"]),
+                        "declared_needs": list(self.declared[uid]["needs"]) if u["declared"] else [],
+                        "scope": list(u["scope"]), "status": status,
+                        "scope_history": [{"seq": at, "add": list(add)} for at, add in self.scope_log.get(uid, [])]})
+        return out
+
+    def owners(self, paths: list[str], seq: int | None = None,
+               cutoffs: dict[str, int] | None = None) -> dict:
+        """Which declared units own each path by scope as it stood after line `seq`, or for a unit
+        named in `cutoffs`, after its own line there. A unit with an empty scope owns no path
+        here; it is listed under `unscoped`, and so is left to the caller. `unowned` lists paths
+        no unit owns, `overlaps` paths more than one unit owns."""
+        cutoffs = cutoffs or {}
+        scopes = {u: self.scope_at(u, cutoffs.get(u, seq)) for u in self.scope_log}
+        scopes = {u: sc for u, sc in scopes.items() if sc is not None}
+        owned = {p: [u for u, sc in scopes.items() if any(glob_match(g, p) for g in sc)] for p in paths}
+        return {"paths": owned, "unowned": [p for p, us in owned.items() if not us],
+                "overlaps": {p: us for p, us in owned.items() if len(us) > 1},
+                "unscoped": [u for u, sc in scopes.items() if not sc]}
 
     def units_of(self, stage: str) -> list[str]:
         return [u for u, x in self.graph().items() if x["stage"] == stage]
@@ -926,6 +970,23 @@ def replay_run(path: Path, events: list[dict], data: dict, trace: list[dict] | N
         if trace is not None:
             trace.append({"seq": ev["seq"], "event": ev, "next": run.action()})
     return run
+
+
+def replay_file(path: Path | str, config: str | Path | None = None,
+                upto: int | None = None) -> tuple[RunState, list[dict]]:
+    """Replay a run log read-only, as `factory next --run` does: the config (`config`, else
+    discovered as for --config), the log under a shared lock, the pin, then every event, or the
+    first `upto` (seq 1 to upto). Returns the state and every event of the log, so len() is the
+    tip. Raises FactoryError."""
+    path = Path(path)
+    conf, digest = next_config(None if config is None else str(config))
+    with open_run_log(path, False) as fh:
+        events = parse_run_log(path, fh.read())
+    check_pin(conf, digest, events[0])
+    data = next_load(conf)
+    if upto is not None and not 1 <= upto <= len(events):
+        raise FactoryError(f"--at {upto}: {path} holds seq 1 to {len(events)}")
+    return replay_run(path, events[:upto] if upto is not None else events, data), events
 
 
 # --------------------------------------------------------------------------
@@ -1285,6 +1346,20 @@ def next_start(args) -> int:
     return OK
 
 
+def next_graph(args) -> int:
+    """`factory next --graph`: the unit graph and, with --path, who owns each path. Reads only."""
+    run, events = replay_file(args.run, args.config, args.next_at)
+    out = {"tip": len(events), "at": args.next_at or len(events),
+           "units_on": run.units_on, "units": run.units_query()}
+    findings = False
+    if args.next_paths:
+        own = run.owners(args.next_paths)
+        out.update(own)
+        findings = bool(own["unowned"] or own["overlaps"])
+    sys.stdout.write(json.dumps(out) + "\n")
+    return FINDINGS if findings else OK
+
+
 def cmd_next(args) -> int:
     if args.json and args.next_cmd:
         raise FactoryError(f"--json goes with `factory next` alone, not with {args.next_cmd}")
@@ -1292,6 +1367,14 @@ def cmd_next(args) -> int:
         raise FactoryError("--since goes with `factory next --json` alone")
     if args.next_unit is not None and (args.next_cmd or args.since is not None):
         raise FactoryError("--unit goes with `factory next [--json]` alone; record takes its own --unit")
+    graph = getattr(args, "next_graph", False)
+    if not graph and (getattr(args, "next_at", None) is not None or getattr(args, "next_paths", None)):
+        raise FactoryError("--at and --path go with `factory next --graph`")
+    if graph:
+        if args.next_cmd or args.json or args.since is not None or args.next_unit is not None:
+            raise FactoryError("--graph goes with `factory next --run FILE [--config PATH]` alone, "
+                               "plus --at and --path")
+        return next_graph(args)
     if args.next_cmd == "start":
         return next_start(args)
     path = Path(args.run)
