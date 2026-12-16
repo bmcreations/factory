@@ -171,6 +171,22 @@ def build_parser() -> argparse.ArgumentParser:
     ga.add_argument("--role", metavar="ROLE", help="with --model, restrict match to runs where MODEL filled ROLE")
     ga.add_argument("--timing", action="store_true",
                     help="where measured runs spent their time, per stage and per gate, in minutes")
+    ga.add_argument("--run-logs", metavar="DIR",
+                    help="with --timing and --link or --phase: the directory holding each run's log, as "
+                         "DIR/<task>/run.jsonl or DIR/<task>.jsonl")
+    ga.add_argument("--link", action="append", metavar="TASK,TASK[,...]",
+                    help="with --timing: count these runs' wall once, as the union of their run logs' spans "
+                         "(repeatable, one group each; runs are never grouped without it)")
+    ga.add_argument("--phase", action="append", metavar="LABEL=STAGE[,...]|LABEL=external:TOPIC..external:TOPIC",
+                    help="with --timing: seconds per label, from the stages' running time as stage_duration_s "
+                         "counts it, or between two external topics with the same key; repeatable, the first label given wins a "
+                         "shared second")
+    ga.add_argument("--event-time", metavar="FIELD",
+                    help="with --phase external pairs: time each end by this payload field (ISO 8601) instead "
+                         "of the line ts; a pair without one is counted as untimed")
+    # --phase and --run-logs made the abbreviations --p and --r ambiguous; keep them as before
+    ga.add_argument("--p", dest="policy", help=argparse.SUPPRESS)
+    ga.add_argument("--r", dest="role", help=argparse.SUPPRESS)
     gsub = ga.add_subparsers(dest="garden_cmd", parser_class=Parser)
     gmod = gsub.add_parser("models", help="slice and compare live-run metrics by model (optionally scoped to a role)")
     gmod.add_argument("--role", dest="models_role", metavar="ROLE", help="compare models that filled this role")
@@ -249,6 +265,11 @@ def build_parser() -> argparse.ArgumentParser:
     nx.add_argument("--since", type=int_arg, metavar="SEQ",
                     help="with --json: replay once and print {tip, entries} for every seq > SEQ")
     nx.add_argument("--unit", dest="next_unit", metavar="ID", help="print one unit's step instead of the run's")
+    nx.add_argument("--graph", dest="next_graph", action="store_true",
+                    help="print the units as JSON: stage, needs, scope, status; reads only")
+    nx.add_argument("--at", dest="next_at", type=int_arg, metavar="SEQ", help="with --graph: replay seq 1 to SEQ only")
+    nx.add_argument("--path", dest="next_paths", action="append", metavar="PATH",
+                    help="with --graph: which units own PATH by scope; repeatable; exit 1 when one is unowned or shared")
     nsub = nx.add_subparsers(dest="next_cmd", parser_class=Parser)
     ns = nsub.add_parser("start", help="write line 1 of a new run log, pinning the config's SHA-256")
     ns.add_argument("--ask", required=True, help="an ask id from factory.yml")
@@ -461,7 +482,40 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+INSPECT_USAGE = "usage: factory inspect garden [ARGS ...]\n"
+
+
+def inspect_argv(argv: list[str]) -> tuple[int, str, str]:
+    """Parse `factory garden ARGV...` without running it: (exit code, stdout, stderr).
+
+    Nothing is resolved or opened, so a wrapper can read what Core will read before it lets the
+    command run. A help request answers {"help": true} instead of printing the help."""
+    import contextlib
+    import io
+    import json
+
+    if not argv or argv[0] != "garden":
+        return USAGE, "", INSPECT_USAGE + "factory: inspect reads only a garden command line\n"
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            args = build_parser().parse_args(list(argv))
+    except SystemExit as exc:
+        if exc.code == 0:  # argparse printed help
+            return 0, json.dumps({"command": None, "help": True, "values": None}) + "\n", ""
+        return USAGE, "", err.getvalue()
+    values = {k: v for k, v in vars(args).items() if k not in ("cmd", "garden_cmd")}
+    doc = {"command": ["garden", args.garden_cmd], "help": False, "values": values}
+    return 0, json.dumps(doc, default=str) + "\n", ""
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["inspect"]:
+        code, out, err = inspect_argv(argv[1:])
+        sys.stdout.write(out)
+        sys.stderr.write(err)
+        return code
     args = build_parser().parse_args(argv)
     try:
         if args.cmd == "validate":

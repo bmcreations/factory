@@ -517,3 +517,326 @@ class Classifier(Timed):
                 self.assertEqual(total, f["--wall"][""])
                 for stage, retry in f.get("--stage-retry", {}).items():
                     self.assertLessEqual(retry, f["--stage-duration"][stage])
+
+
+SECOND_FACTS = ("risky=false", "needs_audit=false", "docs_only=false")
+# FIRST_STEPS cut after the first gate, then two external signals: an aborted run of 5000 s
+CUT_STEPS = FIRST_STEPS[:3] + ("external:ci/build", "external:ci/done")
+CUT_AT = (0, 60, 660, 4260, 4900, 5000)
+
+
+class Attribution(Timed):
+    """garden --timing --link/--phase: linked runs counted once, labels from the run logs, opt in only."""
+
+    def setUp(self):
+        super().setUp()
+        self.logs = self.dir / "logs"
+        self.logs.mkdir()
+
+    def make(self, task, shift=0, layout="current", record=True, cut=False):
+        """A run log shifted by `shift` seconds, recorded as `task` and copied under --run-logs."""
+        if cut:
+            self.build("draft-first", FIRST_FACTS, CUT_STEPS, tuple(a + shift for a in CUT_AT))
+            line = self.timed_line("--aborted")
+        else:
+            self.build("change", SECOND_FACTS, SECOND_STEPS, tuple(a + shift for a in SECOND_AT))
+            line = self.timed_line()
+        if record:
+            code, _, err = self.record_line(line, task=task)
+            self.assertEqual(code, 0, err)
+        dest = self.logs / task / "run.jsonl" if layout == "current" else self.logs / f"{task}.jsonl"
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_bytes(self.log.read_bytes())
+        return dest
+
+    def attr(self, *extra):
+        code, out, err = self.garden("--timing", "--json", "--run-logs", self.logs, *extra)
+        self.assertEqual((code, err), (0, ""), out)
+        return json.loads(out)["timing"]["attribution"]
+
+    def group(self, *extra):
+        rep = self.attr(*extra)
+        self.assertEqual(len(rep["groups"]), 1)
+        return rep, rep["groups"][0]
+
+    def test_without_the_flags_the_report_is_unchanged(self):
+        self.make("a")
+        self.make("b", 1000, layout="legacy")
+        plain_text, plain_json = self.garden("--timing"), self.garden("--timing", "--json")
+        self.assertEqual(plain_text[0], 0)
+        code, out, err = self.garden("--timing", "--run-logs", self.logs, "--link", "a,b")
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith(plain_text[1] + "\n"), out)
+        got = json.loads(self.garden("--timing", "--json", "--run-logs", self.logs, "--link", "a,b")[1])
+        del got["timing"]["attribution"]
+        self.assertEqual(got, json.loads(plain_json[1]))
+        self.assertNotIn("attribution", plain_json[1])
+
+    def test_partial_overlap_counted_once(self):
+        self.make("a")
+        self.make("b", 1000, layout="legacy")  # both layouts in one group
+        rep, g = self.group("--link", "a,b")
+        self.assertEqual((rep["separate_wall_s"], rep["attributed_wall_s"], rep["overlap_s"]), (3240, 2620, 620))
+        self.assertEqual((g["covered"], g["coverage"], g["union_s"], g["gap_s"]), (["a", "b"], "complete", 2620, 0))
+        self.assertEqual((g["excluded"], g["excluded_wall_s"], rep["missing_records"]), ([], 0, []))
+
+    def test_nested_run_adds_nothing(self):
+        self.make("outer", cut=True)
+        self.make("inner", 1000)
+        rep, g = self.group("--link", "inner,outer")
+        self.assertEqual((rep["separate_wall_s"], rep["attributed_wall_s"], g["union_s"]), (6620, 5000, 5000))
+
+    def test_disjoint_runs_keep_both_walls_and_show_the_gap(self):
+        self.make("a")
+        self.make("b", 5000)
+        rep, g = self.group("--link", "a,b")
+        self.assertEqual((rep["attributed_wall_s"], rep["overlap_s"], g["union_s"], g["gap_s"]), (3240, 0, 3240, 3380))
+
+    def test_overlapping_runs_are_not_grouped_without_link(self):
+        self.make("a")
+        self.make("b", 1000)
+        rep = self.attr("--phase", "work=build")
+        self.assertEqual((rep["separate_wall_s"], rep["attributed_wall_s"], rep["groups"]), (3240, 3240, []))
+        self.assertEqual((rep["phases"]["units"], rep["phases"]["base_s"]), (2, 3240))
+
+    def test_unusable_members_are_left_out_and_disclosed(self):
+        self.make("good")
+        self.make("nolog", 100).unlink()
+        mismatch = self.make("mismatch", 200)
+        mismatch.write_text(mismatch.read_text().rsplit("\n", 2)[0] + "\n")  # drop the last event
+        badts = self.make("badts", 300)
+        lines = badts.read_text().splitlines()
+        lines[1], lines[2] = lines[1].replace(lines[1].split('"ts": "')[1].split('"')[0], "2025-01-01T00:00:00+00:00"), lines[2]
+        badts.write_text("\n".join(lines) + "\n")
+        badlog = self.make("badlog", 400)
+        badlog.write_text("not json\n")
+        self.make("norecord", 500, record=False)
+        rep, g = self.group("--link", "good,nolog,mismatch,badts,badlog,norecord")
+        self.assertEqual(g["coverage"], "partial")
+        self.assertEqual({e["task"]: e["reason"] for e in g["excluded"]},
+                         {"nolog": "no-log", "mismatch": "wall-mismatch", "badts": "bad-ts", "badlog": "bad-log",
+                          "norecord": "no-record"})
+        self.assertEqual((g["covered"], g["separate_s"], g["union_s"], g["overlap_s"]), (["good"], 1620, 1620, 0))
+        self.assertEqual((g["excluded_wall_s"], rep["excluded_wall_s"]), (4 * 1620, 4 * 1620))
+        self.assertEqual(rep["missing_records"], ["norecord"])
+        # left-out walls stay in the separate total; nothing is removed for them
+        self.assertEqual((rep["separate_wall_s"], rep["attributed_wall_s"]), (5 * 1620, 5 * 1620))
+
+    def test_no_member_usable(self):
+        self.make("a").unlink()
+        self.make("b", 100).unlink()
+        rep, g = self.group("--link", "a,b")
+        self.assertEqual((g["coverage"], g["union_s"], g["overlap_s"], g["excluded_wall_s"]), ("none", 0, 0, 3240))
+        self.assertEqual(rep["attributed_wall_s"], 3240)
+
+    def test_layouts_and_direct_paths_only(self):
+        self.make("both")
+        (self.logs / "both.jsonl").write_bytes((self.logs / "both" / "run.jsonl").read_bytes())
+        self.make("legacy", 100, layout="legacy")
+        rep, g = self.group("--link", "both,legacy,../legacy")
+        self.assertEqual({e["task"]: e["reason"] for e in g["excluded"]},
+                         {"both": "two-logs", "../legacy": "no-record"})
+        self.assertEqual(g["covered"], ["legacy"])
+
+    def test_stage_labels_match_stage_duration(self):
+        self.make("a")
+        self.make("b", 1000)
+        recs = [r for r in self.records() if "stage_duration_s" in r]
+        self.assertEqual(len(recs), 2)
+        ph = self.attr("--phase", "work=build")["phases"]
+        self.assertEqual(ph["labels"][0]["seconds"], sum(r["stage_duration_s"]["build"] for r in recs))
+        self.assertEqual(ph["unlabelled_s"], ph["base_s"] - ph["labels"][0]["seconds"])
+
+    def test_first_label_wins_a_shared_second(self):
+        self.make("a")
+        ph = self.attr("--phase", "work=build", "--phase", "after=build,check,ship", "--phase", "none=audit")["phases"]
+        rows = {r["label"]: r for r in ph["labels"]}
+        self.assertEqual((rows["work"]["seconds"], rows["work"]["shared_s"]), (580, 0))
+        self.assertEqual((rows["after"]["seconds"], rows["after"]["shared_s"]), (600, 580))
+        self.assertEqual((rows["none"]["seconds"], rows["none"]["runs_with"]), (0, 0))
+        self.assertEqual(sum(r["seconds"] for r in ph["labels"]) + ph["unlabelled_s"], ph["base_s"])
+
+    def test_linked_runs_give_labels_once(self):
+        self.make("a")
+        self.make("b")  # the same times: every second shared
+        ph = self.attr("--link", "a,b", "--phase", "work=build")["phases"]
+        self.assertEqual((ph["units"], ph["runs"], ph["base_s"], ph["labels"][0]["seconds"]), (1, 2, 1620, 580))
+
+    def test_external_pairs(self):
+        self.make("cut", cut=True)
+        ph = self.attr("--phase", "ci=external:ci/build..external:ci/done",
+                       "--phase", "never=external:ci/done..external:ci/merged")["phases"]
+        rows = {r["label"]: r for r in ph["labels"]}
+        self.assertEqual((rows["ci"]["seconds"], rows["ci"]["open"]), (100, 0))
+        self.assertEqual((rows["never"]["seconds"], rows["never"]["open"], rows["never"]["runs_with"]), (0, 1, 0))
+
+    def test_stage_labels_need_a_replayable_log(self):
+        path = self.make("a")
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        events[8]["stage"] = "ship"  # ship starts before its gate: valid lines the replay refuses
+        path.write_text("".join(json.dumps(e) + "\n" for e in events))
+        ph = self.attr("--phase", "work=build")["phases"]
+        self.assertEqual([(e["task"], e["reason"]) for e in ph["excluded"]], [("a", "replay-refused")])
+        self.assertEqual((ph["units"], ph["excluded_wall_s"]), (0, 1620))
+        ph = self.attr("--phase", "ci=external:ci/build..external:ci/done")["phases"]
+        self.assertEqual((ph["units"], ph["excluded"]), (1, []))  # topic pairs read ts only
+
+    def test_text(self):
+        self.make("a")
+        self.make("b", 1000)
+        self.make("c", 2000).unlink()
+        code, out, err = self.garden("--timing", "--run-logs", self.logs, "--link", "a,b,c", "--phase", "work=build")
+        self.assertEqual((code, err), (0, ""))
+        tail = out[out.index("attribution:"):]
+        self.assertEqual(tail, """\
+attribution: 1 --link group, wall 81.0 min separate, 70.7 min with each group counted once (10.3 min overlap removed)
+not attributed: 27.0 min of linked runs left out, still counted separately; 0 linked task(s) with no measured record
+link  runs  covered  separate  union  overlap  gap  excluded  coverage
+1        3        2      54.0   43.7     10.3  0.0      27.0  partial
+link 1: a, b, c
+link 1 left out: c (no-log, 27.0 min)
+
+phases: 2 runs with logs in 1 unit, 43.7 min; a second claimed by two labels goes to the one given first
+phase       runs  intervals  minutes  shared  outside  open  untimed  rule
+work           2          8     19.3     0.0      0.0     0        0  build
+unlabelled                      24.3
+phases left out (27.0 min): c (no-log, 27.0 min)
+""")
+
+    def externals(self, task, *signals, start=0):
+        """A run of external signals (topic, key, payload, seconds), recorded as `task`, starting at `start`."""
+        self.log.unlink(missing_ok=True)
+        self.start("draft-first", *FIRST_FACTS)
+        self.steps("draft:started")
+        for topic, key, payload, _at in signals:
+            args = ("--external", topic) + (("--key", key) if key else ()) + ("--data", json.dumps(payload))
+            code, out, err = self.record(*args)
+            self.assertEqual((code, err), (0, ""), out)
+        self.retime(start, start, *(s[3] for s in signals))
+        code, _, err = self.record_line(self.timed_line("--aborted"), task=task)
+        self.assertEqual(code, 0, err)
+        dest = self.logs / task / "run.jsonl"
+        dest.parent.mkdir()
+        dest.write_bytes(self.log.read_bytes())
+
+    def at(self, seconds):
+        return {"at": (BASE + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")}
+
+    def test_external_pairs_match_by_key(self):
+        self.externals("k", ("batch.open", "x", {}, 10), ("batch.open", "y", {}, 20),
+                       ("batch.close", "x", {}, 30), ("batch.close", "z", {}, 40), ("batch.close", "y", {}, 60),
+                       ("batch.open", "w", {}, 70), ("batch.close", None, {}, 80))
+        row = self.attr("--phase", "s=external:batch.open..external:batch.close")["phases"]["labels"][0]
+        # x 10-30 and y 20-60, never x 10 to y's done; z never started; w never done; keyless never started
+        self.assertEqual((row["intervals"], row["seconds"], row["open"], row["untimed"]), (2, 50, 1, 0))
+
+    def test_event_time_reads_the_payload(self):
+        self.externals("e", ("batch.open", "a", self.at(100), 100), ("batch.close", "a", self.at(250), 300),
+                       ("batch.open", "b", {}, 400), ("batch.close", "b", self.at(450), 500),
+                       ("batch.open", "c", {"at": "soon"}, 600), ("batch.close", "c", self.at(650), 700),
+                       ("batch.open", "d", self.at(800), 800), ("batch.close", "d", self.at(790), 900),
+                       ("batch.open", "f", self.at(-50), 950), ("batch.close", "f", self.at(50), 1000))
+        rule = "s=external:batch.open..external:batch.close"
+        by_ts = self.attr("--phase", rule)["phases"]["labels"][0]
+        self.assertEqual((by_ts["seconds"], by_ts["intervals"], by_ts["untimed"]), (200 + 100 + 100 + 100 + 50, 5, 0))
+        ph = self.attr("--phase", rule, "--event-time", "at")["phases"]
+        row = ph["labels"][0]
+        # a: 150 s; b: no start time; c: start does not parse; d: ends before it starts; f: half before the log
+        self.assertEqual((row["seconds"], row["intervals"], row["untimed"], row["outside_s"]), (200, 2, 3, 50))
+        self.assertEqual((ph["event_time"], ph["base_s"] - row["seconds"]), ("at", ph["unlabelled_s"]))
+        code, out, err = self.garden("--timing", "--run-logs", self.logs, "--phase", rule, "--event-time", "at")
+        self.assertIn("external pairs timed by payload field 'at', not the line ts", out)
+
+    def test_a_payload_time_counts_only_inside_its_own_run(self):
+        # linked a 0-100 s and b 100-200 s; b's only pair is timed 10-50 s, inside a's span but not b's
+        self.externals("a", ("batch.open", "q", {}, 100))
+        self.externals("b", ("batch.open", "r", self.at(10), 150), ("batch.close", "r", self.at(50), 200), start=100)
+        ph = self.attr("--link", "a,b", "--phase", "s=external:batch.open..external:batch.close",
+                       "--event-time", "at")["phases"]
+        row = ph["labels"][0]
+        self.assertEqual((row["seconds"], row["outside_s"], row["open"]), (0, 40, 1))
+        self.assertEqual((ph["base_s"], ph["unlabelled_s"]), (200, 200))
+
+    def test_clipped_intervals_are_deduplicated_then_ranked(self):
+        # linked a 0-100 s and b 50-200 s. a: x 60-90, w 80-140 (100-140 past a's end).
+        # b: y 60-90 (x again), z 250-300 (past both), v 10-40 (inside a's span, before b's).
+        self.externals("a", ("batch.open", "x", self.at(60), 10), ("batch.close", "x", self.at(90), 20),
+                       ("batch.open", "w", self.at(80), 30), ("batch.close", "w", self.at(140), 100))
+        self.externals("b", ("batch.open", "y", self.at(60), 60), ("batch.close", "y", self.at(90), 70),
+                       ("batch.open", "z", self.at(250), 80), ("batch.close", "z", self.at(300), 90),
+                       ("batch.open", "v", self.at(10), 100), ("batch.close", "v", self.at(40), 200), start=50)
+        rule = "external:batch.open..external:batch.close"
+        ph = self.attr("--link", "a,b", "--phase", f"s={rule}", "--phase", f"t={rule}", "--event-time", "at")["phases"]
+        first, second = ph["labels"]
+        # credited: a 60-100, b 60-90, once: 40 s. Raw union 10-40, 60-140, 250-300 is 160 s, so 120 s outside.
+        self.assertEqual((first["seconds"], first["shared_s"], first["outside_s"], first["intervals"]), (40, 0, 120, 5))
+        self.assertEqual((second["seconds"], second["shared_s"], second["outside_s"]), (0, 40, 120))
+        self.assertEqual((ph["base_s"], ph["unlabelled_s"]), (200, 160))
+
+    def restart(self, path, **over):
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        events[0] |= over
+        path.write_text("".join(json.dumps(e) + "\n" for e in events))
+
+    def test_a_log_from_another_project_or_config_is_left_out(self):
+        self.make("a")
+        self.restart(self.make("b", 1000), project="other")
+        self.restart(self.make("c", 2000), factory_sha256="d" * 64)
+        rep, g = self.group("--link", "a,b,c")
+        self.assertEqual({e["task"]: e["reason"] for e in g["excluded"]}, {"b": "project-mismatch", "c": "pin-mismatch"})
+        self.assertEqual((g["coverage"], g["excluded_wall_s"], rep["overlap_s"]), ("partial", 3240, 0))
+        self.assertEqual((rep["separate_wall_s"], rep["attributed_wall_s"]), (4860, 4860))
+
+    def test_stage_labels_need_the_config_the_log_was_written_under(self):
+        self.make("a")
+        self.make("b", 1000)
+        self.cfg.write_text(self.cfg.read_text() + "\n# edited\n")
+        rep = self.attr("--link", "a,b", "--phase", "work=build",
+                        "--phase", "never=external:batch.open..external:batch.close")
+        # the wall still groups: the logs match their records
+        self.assertEqual((rep["groups"][0]["coverage"], rep["attributed_wall_s"]), ("complete", 2620))
+        ph = rep["phases"]
+        self.assertEqual([(e["task"], e["reason"]) for e in ph["excluded"]],
+                         [("a", "config-mismatch"), ("b", "config-mismatch")])
+        self.assertEqual((ph["units"], ph["base_s"], ph["excluded_wall_s"]), (0, 0, 3240))
+        # external pairs alone read no stages, so the config does not matter
+        ph = self.attr("--link", "a,b", "--phase", "never=external:batch.open..external:batch.close")["phases"]
+        self.assertEqual((ph["units"], ph["base_s"], ph["excluded"]), (1, 2620, []))
+
+    def test_policy_and_role_abbreviations_still_parse(self):
+        self.make("a")
+        self.assertEqual(self.garden("--p", POLICY), self.garden("--policy", POLICY))
+        self.assertEqual(self.garden("--model", "m", "--r", "x"), self.garden("--model", "m", "--role", "x"))
+        self.assertEqual(self.garden("--p", POLICY)[0], 0)
+
+    def test_usage_errors(self):
+        self.make("a")
+        self.make("b", 100)
+        logs = str(self.logs)
+        cases = (
+            (("--run-logs", logs, "--link", "a,b"), "only with --timing"),
+            (("--timing", "--run-logs", logs), "give --link or --phase"),
+            (("--timing", "--link", "a,b"), "needs --run-logs"),
+            (("--timing", "--phase", "w=build"), "needs --run-logs"),
+            (("--timing", "--run-logs", self.dir / "absent", "--link", "a,b"), "not a directory"),
+            (("--timing", "--run-logs", logs, "--link", "a"), "two or more"),
+            (("--timing", "--run-logs", logs, "--link", "a,a"), "two or more"),
+            (("--timing", "--run-logs", logs, "--link", "a,,b"), "two or more"),
+            (("--timing", "--run-logs", logs, "--link", "a,b", "--link", "b,c"), "already in"),
+            (("--timing", "--run-logs", logs, "--phase", "Work=build"), "LABEL="),
+            (("--timing", "--run-logs", logs, "--phase", "w"), "LABEL="),
+            (("--timing", "--run-logs", logs, "--phase", "w=build", "--phase", "w=check"), "given twice"),
+            (("--timing", "--run-logs", logs, "--phase", "w=Build"), "not a stage id"),
+            (("--timing", "--run-logs", logs, "--phase", "w=stage:build..external:x"), "external:TOPIC"),
+            (("--timing", "--run-logs", logs, "--phase", "w=external:a..external:b..external:c"), "external:TOPIC"),
+            (("--event-time", "at"), "only with --timing"),
+            (("--timing", "--run-logs", logs, "--phase", "w=build", "--event-time", "at"), "external:TOPIC"),
+            (("--timing", "--run-logs", logs, "--link", "a,b", "--event-time", "at"), "external:TOPIC"),
+            (("--timing", "--run-logs", logs, "--phase", "w=external:a..external:b", "--event-time", "a.b"),
+             "payload field"),
+        )
+        for extra, reason in cases:
+            with self.subTest(extra=extra):
+                code, out, err = self.garden(*extra)
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertIn(reason, err)
