@@ -406,13 +406,24 @@
       "additionalProperties": false
     },
     "units": {
-      "description": "Declares units of one or more stages, written by `record --units`.",
+      "description": "Declares units of one or more stages, written by `record --units`; or, with `expand`, adds globs to one running unit's scope, written by `record --units --expand`.",
       "type": "object",
       "required": [
         "seq",
         "ts",
-        "event",
-        "units"
+        "event"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "units"
+          ]
+        },
+        {
+          "required": [
+            "expand"
+          ]
+        }
       ],
       "properties": {
         "seq": {
@@ -431,6 +442,41 @@
           "items": {
             "$ref": "#/$defs/unit"
           }
+        },
+        "expand": {
+          "description": "The globs added to one declared unit's scope, and why. Only the added globs are logged; the scope it ends with is rebuilt on replay.",
+          "type": "object",
+          "required": [
+            "unit",
+            "add",
+            "reason"
+          ],
+          "properties": {
+            "unit": {
+              "$ref": "#/$defs/unit_id"
+            },
+            "add": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "not": {"pattern": "[\\u0000-\\u001f]"}
+              }
+            },
+            "reason": {
+              "description": "One line on why the unit needs the paths: not blank, no CR or LF anywhere. The CR/LF rule is a `not` because Python's `$` also matches before a trailing newline.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "pattern": "\\S",
+              "not": {"pattern": "[\\n\\r]"}
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

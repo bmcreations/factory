@@ -12,7 +12,7 @@ factory next --run FILE [--config PATH] --unit ID [--json]
 factory next --run FILE [--config PATH] start --ask ID [--fact NAME=true|false ...] [--platforms A,B]
 factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed
     | --gate ID=raised|approved|rejected|overridden | --rescope STAGE | --fact NAME=true|false ...
-    | --units FILE | --units --from-plan FILE
+    | --units FILE | --units --from-plan FILE | --units --expand UNIT --add GLOB ... --reason TEXT
     | --external TOPIC [--key KEY] [--status ok|passed|failed|info] [--data JSON])
 factory next --run FILE [--config PATH] scorecard-args [--aborted]
 ```
@@ -35,7 +35,7 @@ and `event`.
 | `stage` | `stage`, `result`; with units `unit`, and on a failure `verdict`, `reason`, `evidence`, `scope` | `record --stage ID [--unit ID] --result R` |
 | `gate` | `gate`, `outcome`, `unit` (optional) | `record --gate ID=OUTCOME [--unit ID]` |
 | `rescope` | `stage`, `unit` (optional) | `record --rescope STAGE [--unit ID]` |
-| `units` | `units`: `{id, stage, needs, scope}` each | `record --units FILE` (see Units) |
+| `units` | `units`: `{id, stage, needs, scope}` each; or `expand`: `{unit, add, reason}` | `record --units FILE`, `record --units --expand UNIT ...` (see Units) |
 | `fact` | `facts` | `record --fact ...` |
 | `external` | `topic`, `key` (optional), `status`, `payload` | `record --external TOPIC [--key KEY] [--status S] [--data JSON]` |
 
@@ -138,6 +138,37 @@ outside the plan, a need that names no unit or a later stage's unit, a cycle, a 
 its target behind it, or a glob that matches no path exits 2 and writes nothing. Every check runs on
 the graph as it stands after the file, so a second file cannot replace a unit an earlier one needs.
 
+**Declare before the first start.** For a stage meant to run as units, record every start with its
+unit id (`--stage implement --unit implement-s0 --result started`), never bare. Before the units are
+declared that start is refused and writes nothing (exit 1, the run declares no units; exit 2, an
+unknown unit, once another stage has units), so a missed `record --units` costs one retry, not a new
+run. A bare `--stage S` start gets no such check, and neither does `--unit S` with the stage id
+once another stage has units: each starts the stage's one implicit unit, after which the stage can
+no longer be declared.
+
+**Widening a running unit.** When a running unit's work turns out to need paths outside its `scope`,
+add them instead of starting a new run:
+
+```sh
+factory next --run FILE record --units --expand implement-s2 \
+    --add "src/gamma/**" --reason "the fix needs the shared gamma module"
+```
+
+The log gains one `units` line with `expand: {unit, add, reason}`, and from that line on the unit's
+`scope` is its declared globs plus the added ones. Nothing else changes: its attempts, strikes,
+needs, gates and timing, every other unit, and every result already recorded, including a failure
+already routed. The only effect is on later routing: a failure that names a gained path goes to this
+unit (`routed=scope`) where it would have gone to every candidate, so fewer units rework it. The
+`reason` on the line is what a reviewer checks that against.
+
+It is refused with exit 1, writing nothing, on a run with no units, on a `log_version: 1` run, and
+for a unit that is not running: ready, held, waiting on a gate or a rescope, stopped, or passed (a
+passed result stands for the scope it had). It exits 2, writing nothing, for an unknown unit; an
+undeclared stage's unit or a unit with no `scope`, which already own every path; a glob already in
+the scope, given twice, that matches no path, or whose first segment has a wildcard (`**`,
+`**/*.py`, `*.md`), since such a glob reaches across the repository; more than 16 globs in all; and a `--reason` that is not one line of at most 500 characters. A factory
+without `--expand` exits 2 on a log that holds an expand line, so update every reader first.
+
 **Results.** Once units are declared, every `--stage S` event names one with `--unit ID` (an
 undeclared stage's unit is the stage id). A failed result says why:
 
@@ -220,8 +251,8 @@ next --unit verify   next: hold stage=verify unit=verify needs=implement-s2
 ```
 
 Exit codes add: 1 for a `units` line with a stopped unit or human gate, a refused unit event, and
-`--units` or `--unit` on a `log_version: 1` run; 2 for a units file that fails a check, an unknown
-unit, and `next --unit` on a run with no units.
+`--units` or `--unit` on a `log_version: 1` run; 2 for a units file or an `--expand` that fails a
+check, an unknown unit, and `next --unit` on a run with no units.
 
 ## Output and exit codes
 

@@ -880,6 +880,271 @@ class Replay(Units):
         self.assertEqual(inproc[-1]["next"]["held"], 3)
 
 
+WHY = "the fix needs the shared gamma module"
+
+
+class Expand(Units):
+    """record --units --expand: a running unit's scope gains globs; nothing else changes."""
+
+    append = Replay.append
+    does_not_replay = Replay.does_not_replay
+
+    def widen(self, unit, *add, reason=WHY):
+        code, out, err = self.record("--units", "--expand", unit, "--add", *add, "--reason", reason)
+        self.assertEqual((code, err), (0, ""), out)
+
+    def refused_widen(self, unit, *add, want):
+        before = self.log.read_bytes()
+        code, out, err = self.record("--units", "--expand", unit, "--add", *add, "--reason", WHY)
+        self.assertEqual(code, 1, err)
+        self.assertTrue(out.startswith(f"refused: --units --expand {unit}: "), out)
+        self.assertIn(want, out)
+        self.assertEqual(self.log.read_bytes(), before)
+
+    def s2_running(self):
+        """The three slices declared; s0 and s1 passed, s2 running."""
+        self.start("change")
+        self.declare(SLICES)
+        self.go("build", "build-s0", "started", "passed")
+        self.go("build", "build-s1", "started", "passed")
+        self.go("build", "build-s2", "started")
+
+    def test_a_running_unit_gains_globs_and_keeps_everything_else(self):
+        self.s2_running()
+        before = self.state()
+        lines = self.log.read_text().splitlines()
+        self.widen("build-s2", "src/gamma/**", "lib/gamma.py")
+        added = self.log.read_text().splitlines()
+        self.assertEqual(added[:-1], lines)
+        line = json.loads(added[-1])
+        self.assertEqual(set(line), {"seq", "ts", "event", "expand"})
+        self.assertEqual((line["seq"], line["event"]), (len(lines) + 1, "units"))
+        self.assertEqual(line["expand"], {"unit": "build-s2", "add": ["src/gamma/**", "lib/gamma.py"], "reason": WHY})
+        after = self.state()
+        self.assertEqual(after.declared["build-s2"]["scope"], ["src/beta/**", "src/gamma/**", "lib/gamma.py"])
+        # the declaring event keeps the scope it logged, in the log and in the events replay was given
+        self.assertEqual(json.loads(lines[1])["units"][2]["scope"], ["src/beta/**"])
+        events = parse_run_log(self.log, self.log.read_bytes())
+        replay_run(self.log, events, next_load(self.cfg))
+        self.assertEqual(events[1]["units"][2]["scope"], ["src/beta/**"])
+        self.assertEqual(before.declared["build-s2"]["scope"], ["src/beta/**"])
+        for name in ("active", "passed", "fails", "rescopes", "strikes", "cleared", "raised", "sent_back",
+                     "cause", "started", "failed", "answers", "facts", "kept"):
+            with self.subTest(name):
+                self.assertEqual(getattr(after, name), getattr(before, name))
+        self.assertEqual({u: x["needs"] for u, x in after.graph().items()},
+                         {u: x["needs"] for u, x in before.graph().items()})
+        self.assertEqual({u: after.unit_action(u) for u in after.graph()},
+                         {u: before.unit_action(u) for u in before.graph()})
+        for u in ("build-s0", "build-s1"):
+            self.assertEqual(after.declared[u], before.declared[u])
+        self.unit_is("build-s2", "run stage=build unit=build-s2 attempt=1 of=2 state=running")
+
+    def test_a_widen_after_a_failure_keeps_its_counts_and_routes(self):
+        self.slices_passed()
+        self.go("check", "check", "started")
+        self.flunk("check", "check", "src/gamma/x.py")
+        self.go("build", "build-s0", "started", "passed")
+        self.go("build", "build-s2", "started")
+        before = self.state()
+        self.widen("build-s2", "src/gamma/**")
+        after = self.state()
+        self.assertEqual(after.fails, {"build-s0": 1, "build-s1": 1, "build-s2": 1})
+        for name in ("active", "passed", "fails", "rescopes", "strikes", "sent_back", "cause", "started", "failed"):
+            with self.subTest(name):
+                self.assertEqual(getattr(after, name), getattr(before, name))
+        # the failure already routed stays routed to every candidate; nothing passes on the wider scope
+        self.unit_is("build-s1", "loop from=check to=build-s1 attempt=2 of=2 verdict=tests-failed "
+                                 "evidence=out/check.log routed=all")
+        self.unit_is("build-s2", "run stage=build unit=build-s2 attempt=2 of=2 state=running")
+        self.unit_is("check", "hold stage=check unit=check needs=build-s1,build-s2")
+        self.refused_widen("build-s1", "src/gamma/**", want="unit build-s1 is not running; start it first")
+
+    def test_a_failure_on_a_gained_path_routes_to_the_unit(self):
+        for widened, routed in ((False, "all"), (True, "scope")):
+            with self.subTest(widened=widened):
+                self.log.unlink(missing_ok=True)
+                self.s2_running()
+                if widened:
+                    self.widen("build-s2", "src/gamma/**")
+                self.go("build", "build-s2", "passed")
+                self.go("check", "check", "started")
+                self.flunk("check", "check", "src/gamma/x.py")
+                to = "build-s2" if widened else "build-s0"
+                self.unit_is(to, f"loop from=check to={to} attempt=2 of=2 verdict=tests-failed "
+                                 f"evidence=out/check.log routed={routed}")
+
+    def test_units_that_are_not_running_are_refused(self):
+        self.start("change")
+        self.declare(SLICES)
+        self.refused_widen("build-s0", "src/gamma/**", want="unit build-s0 is not running; start it first")
+        self.refused_widen("build-s1", "src/gamma/**", want="unit build-s1 waits for build-s0")
+        self.go("build", "build-s0", "started", "passed")
+        self.refused_widen("build-s0", "src/gamma/**", want="unit build-s0 has passed; its result stands")
+        for n in range(4):
+            if n == 2:
+                self.record("--rescope", "build", "--unit", "build-s1")
+            self.go("build", "build-s1", "started")
+            self.flunk("build", "build-s1")
+            if n == 1:
+                self.refused_widen("build-s1", "src/gamma/**", want="unit build-s1 waits for a rescope")
+        self.refused_widen("build-s1", "src/gamma/**", want="unit build-s1 has stopped")
+
+    def test_a_run_with_no_units_refuses(self):
+        self.start("change")
+        self.rec("build:started")
+        self.refused_widen("build", "src/gamma/**", want="this run declares no units")
+
+    def test_bad_units_and_globs_are_usage_errors(self):
+        self.start("change")
+        self.declare(SLICES + [{"id": "build-all", "stage": "build"}])
+        self.go("build", "build-s0", "started", "passed")
+        self.go("build", "build-s1", "started")
+        self.go("build", "build-all", "started")
+        many = [f"src/g{i}/**" for i in range(16)]
+        cases = {
+            "an unknown unit": (("nowhere", "src/x/**"), "unit nowhere: not a unit of this run"),
+            "a unit with no scope": (("build-all", "src/x/**"), "unit build-all: no scope, so it owns every path"),
+            "a glob already in scope": (("build-s1", "src/alpha/**"), "'src/alpha/**' is already in its scope"),
+            "a glob given twice": (("build-s1", "src/x/**", "src/x/**"), "--add names a glob twice"),
+            "a control character": (("build-s1", "bad\nname/**"), "does not fit run-log.v2.schema.json"),
+            "a glob that matches nothing": (("build-s1", "../x/**"), "'../x/**' can match no path"),
+            **{f"no literal first segment: {g}": (("build-s1", g), f"{g!r} has no literal first segment")
+               for g in ("**", "*/**", "**/*.py", "*.md", "src*/**")},
+            "over the cap": (("build-s1", *many), "its scope would hold 17 globs, over 16"),
+        }
+        for name, ((unit, *add), want) in cases.items():
+            with self.subTest(name):
+                self.usage("record", "--units", "--expand", unit, "--add", *add, "--reason", WHY, want=want)
+        self.unit_is("build-s1", "run stage=build unit=build-s1 attempt=1 of=2 state=running")
+
+    def test_the_one_unit_of_an_undeclared_stage_owns_every_path(self):
+        self.s2_running()
+        self.go("build", "build-s2", "passed")
+        self.go("check", "check", "started")
+        self.usage("record", "--units", "--expand", "check", "--add", "src/x/**", "--reason", WHY,
+                   want="unit check: the one unit of an undeclared stage owns every path")
+
+    def test_flag_misuse_is_a_usage_error(self):
+        self.s2_running()
+        units = str(self.units_file(SLICES))
+        add = ("--add", "src/gamma/**")
+        cases = {
+            "no --units": (("--expand", "build-s2", *add, "--reason", WHY), "--expand goes with --units alone"),
+            "with a FILE": (("--units", units, "--expand", "build-s2", *add, "--reason", WHY),
+                            "--expand goes with --units alone"),
+            "with --from-plan": (("--units", "--from-plan", units, "--expand", "build-s2", *add, "--reason", WHY),
+                                 "--expand goes with --units alone"),
+            "no --add": (("--units", "--expand", "build-s2", "--reason", WHY), "--expand needs --add"),
+            "no --reason": (("--units", "--expand", "build-s2", *add), "--expand needs --add GLOB ... and --reason"),
+            "--add alone": (("--units", *add), "--add goes with --units --expand UNIT"),
+            "two lines": (("--units", "--expand", "build-s2", *add, "--reason", "a\nb"), "--reason must be one"),
+            "an empty reason": (("--units", "--expand", "build-s2", *add, "--reason", " "), "--reason must be one"),
+            "a bad id": (("--units", "--expand", "a!b", *add, "--reason", WHY), "--expand must match"),
+            "with --unit": (("--units", "--expand", "build-s2", *add, "--reason", WHY, "--unit", "build-s2"),
+                            "--unit goes with --stage, --gate or --rescope, not --units"),
+            "with --stage": (("--stage", "build", "--result", "passed", "--expand", "build-s2", *add,
+                              "--reason", WHY), "record takes one event"),
+            "17 globs": (("--units", "--expand", "build-s2", "--add", *[f"g{i}/**" for i in range(17)],
+                          "--reason", WHY), "--add names 17 globs"),
+        }
+        for name, (args, want) in cases.items():
+            with self.subTest(name):
+                self.usage("record", *args, want=want)
+
+    def test_a_version_1_run_refuses(self):
+        self.write_log(self.first())
+        self.refused_widen("build", "src/gamma/**", want="this run is log_version 1")
+
+    def test_hand_written_expand_lines_that_do_not_replay(self):
+        declared = {"event": "units", "units": [dict(u) for u in SLICES]}
+        exp = {"unit": "build-s0", "add": ["src/gamma/**"], "reason": WHY}
+        start = {"event": "stage", "stage": "build", "unit": "build-s0", "result": "started"}
+        cases = {
+            "before any units": ([{"event": "units", "expand": exp}], ":2: this run declares no units"),
+            "a unit not running": ([declared, {"event": "units", "expand": exp}], ":3: "),
+            "a unit that passed": ([declared, start, dict(start, result="passed"), {"event": "units", "expand": exp}],
+                                   ":5: "),
+            "units and expand on one line": ([declared, start, {"event": "units", "units": [], "expand": exp}],
+                                             ":4: does not fit run-log.v2.schema.json"),
+            "nothing to add": ([declared, start, {"event": "units", "expand": dict(exp, add=[])}],
+                               ":4: does not fit run-log.v2.schema.json"),
+            "no reason": ([declared, start, {"event": "units", "expand": {"unit": "build-s0", "add": ["a/**"]}}],
+                          ":4: does not fit run-log.v2.schema.json"),
+            "a catch-all": ([declared, start, {"event": "units", "expand": dict(exp, add=["**/*"])}], ":4: "),
+            **{f"control in {g!r}": ([declared, start, {"event": "units", "expand": dict(exp, add=[g])}],
+                                     ":4: does not fit run-log.v2.schema.json")
+               for g in ("bad\nname/**", "src/\tfile", "src/file\n", "src/\x00file", "src/\x1ffile")},
+            **{f"a reason of {r!r}": ([declared, start, {"event": "units", "expand": dict(exp, reason=r)}],
+                                      ":4: does not fit run-log.v2.schema.json")
+               for r in (" ", "\t", "a\n", "a\r", "a\nb", "\n")},
+        }
+        for name, (events, want) in cases.items():
+            with self.subTest(name):
+                self.log.unlink(missing_ok=True)
+                self.start("change")
+                self.append(*events)
+                self.does_not_replay(want)
+
+    def test_an_expand_line_leaves_timing_as_it_was(self):
+        self.s2_running()
+        self.widen("build-s2", "src/gamma/**")
+        self.go("build", "build-s2", "passed")
+        self.go("check", "check", "started", "passed")
+        lines = [json.loads(x) for x in self.log.read_text().splitlines()]
+        t0 = lines[0]["ts"]
+        for i, e in enumerate(lines):  # a fixed minute apart, so each interval has a known length
+            e["ts"] = t0[:10] + f"T00:{i:02d}:00+00:00"
+
+        def flags_of(events):
+            self.log.write_text("".join(json.dumps(dict(e, seq=i)) + "\n" for i, e in enumerate(events, 1)))
+            code, out, err = self.n("scorecard-args", "--aborted")
+            self.assertEqual(code, 0, err)
+            return out
+
+        widened = flags_of(lines)
+        k = next(i for i, e in enumerate(lines) if "expand" in e)
+        # without the line, its interval joins the one before it: the step did not change
+        plain = flags_of(lines[:k] + lines[k + 1:])
+        self.assertEqual(widened, plain)
+        self.assertIn("--stage-duration build=", widened)
+
+    def test_the_events_server_replays_an_expand_both_ways(self):
+        sys.path.insert(0, str(REPO / "mcp"))
+        import events as evmod
+        self.s2_running()
+        cached = evmod.ReplayEngine(sys.executable, mode="inprocess")
+        cached.replay_all(self.log, self.cfg)
+        self.widen("build-s2", "src/gamma/**")
+        cached.replay_all(self.log, self.cfg)  # extends the cached state by the expand line
+        self.go("build", "build-s2", "passed")
+        self.go("check", "check", "started")
+        self.flunk("check", "check", "src/gamma/x.py")
+        incremental = cached.replay_all(self.log, self.cfg)
+        inproc = evmod.ReplayEngine(sys.executable, mode="inprocess").replay_all(self.log, self.cfg)
+        sub = evmod.ReplayEngine(sys.executable, mode="subprocess").replay_all(self.log, self.cfg)
+        self.assertEqual(incremental, inproc)
+        self.assertEqual(inproc, sub)
+        self.assertEqual(inproc[-1]["next"]["ready"], ["build-s2"])
+
+
+class EarlyStart(Units):
+    """A slice start that names its slice id is refused until the units are declared."""
+
+    def test_a_slice_start_before_its_units_writes_nothing(self):
+        self.start("change")
+        self.refused("--stage", "build", "--unit", "build-s0", "--result", "started",
+                     reason="this run declares no units")
+        self.declare(SLICES)
+        self.go("build", "build-s0", "started")
+
+    def test_a_slice_start_when_another_stage_has_units(self):
+        self.start("change")
+        self.declare([{"id": "check-1", "stage": "check", "needs": ["build"]}])
+        self.usage("record", "--stage", "build", "--unit", "build-s0", "--result", "started",
+                   want="unit build-s0: not a unit of this run")
+
+
 class Schema(unittest.TestCase):
     def test_version_2_is_version_1_plus_units(self):
         v1 = json.loads((REPO / "schema" / "run-log.v1.schema.json").read_text())
@@ -888,6 +1153,20 @@ class Schema(unittest.TestCase):
         for kind in ("external", "fact"):
             self.assertEqual(v1["$defs"][kind], v2["$defs"][kind])
         self.assertEqual(v2["$defs"]["start"]["properties"]["log_version"], {"const": 2})
+
+    def test_a_units_line_holds_units_or_expand(self):
+        line = {"seq": 2, "ts": "1970-01-01T00:00:00+00:00", "event": "units"}
+        exp = {"unit": "build-s0", "add": ["src/gamma/**"], "reason": "r"}
+        units = [{"id": "build-s0", "stage": "build", "needs": [], "scope": []}]
+        self.assertIsNone(run_log_problem(dict(line, units=units), 2))
+        self.assertIsNone(run_log_problem(dict(line, expand=exp), 2))
+        self.assertIsNotNone(run_log_problem(line, 2))
+        self.assertIsNotNone(run_log_problem(dict(line, units=units, expand=exp), 2))
+        self.assertIsNotNone(run_log_problem(dict(line, expand=exp), 1))
+        for reason in (" ", "\t", "a\n", "a\r", "a\r\n", "a\nb"):
+            with self.subTest(reason=reason):
+                self.assertIsNotNone(run_log_problem(dict(line, expand=dict(exp, reason=reason)), 2))
+        self.assertIsNone(run_log_problem(dict(line, expand=dict(exp, reason=" a ")), 2))
 
     def test_a_failed_unit_needs_all_three_failure_fields(self):
         ts = "1970-01-01T00:00:00+00:00"
