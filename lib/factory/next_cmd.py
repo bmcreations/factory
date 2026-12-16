@@ -22,7 +22,7 @@ from .common import (
     load_config,
     resolve_config,
 )
-from .globs import glob_compile, glob_match
+from .globs import glob_compile, glob_match, literal_prefix
 from .plan import build_plan, declared_facts
 from .scorecard import StrictValidator, parse_time, plugin_version, warn
 from .validate import check_config, gates_of, json_path, matches, stage_map
@@ -55,8 +55,8 @@ run, loop, rescope, wait, stop or done; on a run with units, `units` or one unit
   factory next --run FILE [--config PATH] record (--stage ID --result started|passed|failed [--unit ID]
       | --stage ID --unit ID --result failed --verdict WORD --reason TEXT --evidence REF [--scope PATH ...]
       | --gate ID=raised|approved|rejected|overridden [--unit ID] | --rescope STAGE [--unit ID]
-      | --units FILE | --units --from-plan FILE | --fact NAME=true|false ...
-      | --external TOPIC [--key KEY] [--status ok|passed|failed|info] [--data JSON])
+      | --units FILE | --units --from-plan FILE | --units --expand UNIT --add GLOB ... --reason TEXT
+      | --fact NAME=true|false ... | --external TOPIC [--key KEY] [--status ok|passed|failed|info] [--data JSON])
   factory next --run FILE [--config PATH] scorecard-args [--aborted]
 
 Only start and record write, and only to the run log, one line per call. Exit codes: 0 go on;
@@ -358,7 +358,9 @@ class RunState:
             raise Refused("this run declares no units; `record --units FILE` declares them")
         act = self.action()
         self.check_open(act)
-        if kind == "units":
+        if kind == "units" and "expand" in ev:
+            self.expand(ev["expand"])
+        elif kind == "units":
             self.declare(ev["units"])
         elif self.units_on:
             self._apply_units(ev)
@@ -562,6 +564,47 @@ class RunState:
                 self.active.add(self.running)
             self.running = None
         self.declared = declared
+        self._graph = None
+
+    def expand(self, exp: dict) -> None:
+        """An expand event: add globs to the scope of one running declared unit. The unit's
+        attempts, strikes, needs and timing stay as they are; only failure routing sees the
+        new paths, from this event on."""
+        if not self.units_on:
+            raise Refused("this run declares no units; `record --units FILE` declares them")
+        uid, add = exp["unit"], exp["add"]
+        graph = self.graph()
+        if uid not in graph:
+            if uid in self.declared:
+                raise FactoryError(f"unit {uid}: its stage {self.declared[uid]['stage']} is not in this run's plan")
+            raise FactoryError(f"unit {uid}: not a unit of this run")
+        if uid not in self.declared:
+            raise FactoryError(f"unit {uid}: the one unit of an undeclared stage owns every path; nothing to widen")
+        cur = self.declared[uid]["scope"]
+        if not cur:
+            raise FactoryError(f"unit {uid}: no scope, so it owns every path; nothing to widen")
+        act = self.unit_action(uid)
+        if not (act["action"] == "run" and act["state"] == "running"):
+            why = {"done": "has passed; its result stands for the scope it had",
+                   "stop": "has stopped", "rescope": "waits for a rescope",
+                   "wait": f"waits for gate {act.get('gate')}",
+                   "hold": f"waits for {', '.join(act.get('needs', []))}"}.get(act["action"], "is not running; start it first")
+            raise Refused(f"unit {uid} {why}; only a running unit's scope widens")
+        seen: set[str] = set()
+        for g in add:
+            if g in cur or g in seen:
+                raise FactoryError(f"unit {uid}: {g!r} is already in its scope")
+            seen.add(g)
+            compiled = glob_compile(g)
+            if compiled is None:
+                raise FactoryError(f"unit {uid}: {g!r} can match no path (a leading '/' or a '..' segment)")
+            if not literal_prefix(compiled):
+                raise FactoryError(f"unit {uid}: {g!r} has no literal first segment, so it reaches across the "
+                                   "repository; name the directory or file the unit gains")
+        if len(cur) + len(add) > UNIT_SCOPE_MAX:
+            raise FactoryError(f"unit {uid}: its scope would hold {len(cur) + len(add)} globs, over {UNIT_SCOPE_MAX}")
+        # A new dict and list: the earlier units event shares the old scope list.
+        self.declared = {**self.declared, uid: {**self.declared[uid], "scope": [*cur, *add]}}
         self._graph = None
 
     def units_of(self, stage: str) -> list[str]:
@@ -1036,6 +1079,31 @@ def check_units(units: list[dict], arg: str) -> None:
         raise FactoryError(f"--units {arg}: does not fit {RUN_LOG_SCHEMAS[2]}: {problem}")
 
 
+def check_reason(reason: str) -> None:
+    if not reason.strip() or "\n" in reason or "\r" in reason or len(reason) > REASON_MAX:
+        raise FactoryError(f"--reason must be one non-empty line of at most {REASON_MAX} characters")
+
+
+def expand_event(args) -> tuple[dict, str]:
+    """`--units --expand UNIT --add GLOB ... --reason TEXT`, checked against the log schema."""
+    if args.units is not True or args.from_plan is not None:
+        raise FactoryError("--expand goes with --units alone: record --units --expand UNIT --add GLOB ... --reason TEXT")
+    if not args.add or args.reason is None:
+        raise FactoryError("--expand needs --add GLOB ... and --reason TEXT")
+    if not UNIT_ID_RE.match(args.expand):
+        raise FactoryError(f"--expand must match {UNIT_ID_RE.pattern}")
+    check_reason(args.reason)
+    if len(set(args.add)) != len(args.add):
+        raise FactoryError("--add names a glob twice")
+    if len(args.add) > UNIT_SCOPE_MAX:
+        raise FactoryError(f"--add names {len(args.add)} globs; a unit's scope holds at most {UNIT_SCOPE_MAX}")
+    ev = {"event": "units", "expand": {"unit": args.expand, "add": list(args.add), "reason": args.reason}}
+    problem = run_log_problem({"seq": 2, "ts": "1970-01-01T00:00:00+00:00", **ev}, 2)
+    if problem:
+        raise FactoryError(f"--units --expand {args.expand}: does not fit {RUN_LOG_SCHEMAS[2]}: {problem}")
+    return ev, f"--units --expand {args.expand}"
+
+
 def failure_fields(args) -> dict:
     """--verdict, --reason, --evidence and --scope, checked; empty when none was given."""
     given = [f for f, v in (("--verdict", args.verdict), ("--reason", args.reason), ("--evidence", args.evidence),
@@ -1050,8 +1118,7 @@ def failure_fields(args) -> dict:
         raise FactoryError(f"a failed --unit result needs --verdict, --reason and --evidence; missing {', '.join(missing)}")
     if not VERDICT_RE.match(args.verdict):
         raise FactoryError(f"--verdict must be one word matching {VERDICT_RE.pattern}, got {args.verdict!r}")
-    if not args.reason.strip() or "\n" in args.reason or "\r" in args.reason or len(args.reason) > REASON_MAX:
-        raise FactoryError(f"--reason must be one non-empty line of at most {REASON_MAX} characters")
+    check_reason(args.reason)
     ev = args.evidence
     if (not ev or len(ev) > EVIDENCE_MAX or any(ord(c) < 32 for c in ev)
             or (ev.startswith("sha256:") and not EVIDENCE_SHA_RE.match(ev))):
@@ -1074,7 +1141,8 @@ def record_event(args, data: dict, version: int = RUN_LOG_VERSION) -> tuple[dict
     log, `--units --from-plan` that finds no step with more than one entry gives no event."""
     ext_given = (args.external is not None or args.key is not None
                  or args.status is not None or args.data is not None)
-    units_given = args.units is not None or args.from_plan is not None
+    expanding = args.expand is not None or args.add is not None
+    units_given = args.units is not None or args.from_plan is not None or expanding
     forms = [flag for flag, given in (("--stage", args.stage is not None or args.result is not None),
                                       ("--gate", args.gate is not None), ("--rescope", args.rescope is not None),
                                       ("--fact", bool(args.fact)), ("--external", ext_given),
@@ -1090,10 +1158,16 @@ def record_event(args, data: dict, version: int = RUN_LOG_VERSION) -> tuple[dict
         if not UNIT_ID_RE.match(args.unit):
             raise FactoryError(f"--unit must match {UNIT_ID_RE.pattern}")
     failure = failure_fields(args) if form == "--stage" else {}
-    if form != "--stage" and any(v is not None for v in (args.verdict, args.reason, args.evidence, args.scope)):
+    reason = None if form == "--units" and expanding else args.reason
+    if form != "--stage" and any(v is not None for v in (args.verdict, reason, args.evidence, args.scope)):
         raise FactoryError("--verdict, --reason, --evidence and --scope go with --stage ID --unit ID --result failed")
     unit = {"unit": args.unit} if args.unit is not None else {}
     shown_unit = f" --unit {args.unit}" if args.unit is not None else ""
+    if form == "--units" and expanding:
+        if args.expand is None:
+            raise FactoryError("--add goes with --units --expand UNIT")
+        ev, shown = expand_event(args)
+        return ({"event": "units", "units": []} if version < 2 else ev), shown
     if form == "--units":
         if args.units is None:
             raise FactoryError("--from-plan goes with --units: record --units --from-plan FILE")
