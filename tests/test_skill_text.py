@@ -100,6 +100,25 @@ class SkillText(unittest.TestCase):
         ):
             self.assertIn(token, start)
 
+    def test_status_note_is_created_at_dispatch_and_sender_check_comes_first(self):
+        skill = (REPO / "skills" / "factory" / "SKILL.md").read_text()
+        bullet = skill.split("- **Main session status.**", 1)[1].split("\n", 1)[0]
+        self.assertIn("when it briefs the orchestrator", bullet)
+        self.assertIn("A single-shot task gets none", bullet)
+        ref = (REPO / "skills" / "factory" / "references" / "main-session-status.md").read_text()
+        self.assertIn("Create it when the main session briefs the orchestrator", ref)
+        steps = ref.split("## After compaction", 1)[1]
+        steps = re.sub(r"\s+", " ", steps)
+        order = [steps.index(f" {n}. ") for n in range(1, 6)]
+        self.assertEqual(order, sorted(order))
+        by_number = {n: steps[order[n - 1]:(order[n] if n < 5 else len(steps))] for n in range(1, 6)}
+        self.assertIn("Human gates sender check", by_number[3])
+        self.assertIn("stay pending", by_number[3])
+        self.assertIn("do not call `factory next`", by_number[4])
+        self.assertLess(by_number[4].index("do not call `factory next`"), by_number[4].index("and run `factory next"))
+        self.assertIn("Rewrite the note", by_number[5])
+        self.assertNotIn("Rewrite", "".join(by_number[n] for n in range(1, 5)))
+
 
 if __name__ == "__main__":
     unittest.main()
