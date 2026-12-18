@@ -1090,6 +1090,88 @@ def timing_args(fields: dict) -> list[str]:
     return out
 
 
+# --------------------------------------------------------------------------
+# time before the start line: read from four external topics, never from a line's own ts
+# --------------------------------------------------------------------------
+
+# An external line is written after `start`, so its `ts` cannot say when something before `start`
+# happened. A stamp is one of these topics with that real time, ISO 8601, in payload[PRE_START_TIME].
+PRE_START_TOPICS = {"received": "request.received", "dispatched": "orchestrator.dispatched",
+                    "blocked": "run.blocked", "unblocked": "run.unblocked"}
+PRE_START_TIME = "at"
+PRE_START_PARTS = ("intake_s", "owner_wait_s", "spawn_s")
+
+
+def _covered(spans: list[tuple[int, int]], lo: int, hi: int) -> int:
+    """Seconds of lo..hi that any of `spans` covers, each second once."""
+    total, reach = 0, lo
+    for a, b in sorted(spans):
+        a, b = max(a, reach), min(b, hi)
+        if b > a:
+            total += b - a
+            reach = b
+    return total
+
+
+def pre_start(events: list[dict]) -> dict | None:
+    """The whole seconds before the `start` line that the log's stamps account for, or None when it
+    has no usable `request.received` stamp. Call only when `ts_problem` found nothing.
+
+    `pre_start_s` runs from the earliest `request.received` time at or before `start` to `start`.
+    Its parts add up to it: `owner_wait_s`, the seconds in it that a `run.blocked` to `run.unblocked`
+    pair of one `key` covers (a wait still open at `start` ends there); `intake_s`, the rest of the
+    stretch up to the earliest `orchestrator.dispatched` time in it, or up to `start` without one;
+    and `spawn_s`, the rest from that time to `start`. `owner_wait_s` is left out when no timed wait
+    reaches into the stretch (one that only touches an end of it does not) and `spawn_s` when no dispatch is timed in it. A stamp whose time is
+    missing or does not parse is no stamp, and a wait anywhere in the log either end of which has
+    none, or that ends before it starts, counts in `untimed` and adds no seconds. Nothing here reads
+    a line's `ts` but the start line's."""
+    start = calendar.timegm(parse_time(events[0]["ts"]).utctimetuple())
+
+    def at(ev: dict) -> int | None:
+        payload = ev.get("payload")
+        t = parse_time(payload.get(PRE_START_TIME)) if isinstance(payload, dict) else None
+        return None if t is None else calendar.timegm(t.utctimetuple())
+
+    stamps = [ev for ev in events if ev.get("event") == "external"]
+
+    def earliest(name: str, lo: int | None) -> int | None:
+        times = (at(ev) for ev in stamps if ev.get("topic") == PRE_START_TOPICS[name])
+        return min((t for t in times if t is not None and (lo is None or lo <= t) and t <= start), default=None)
+
+    received = earliest("received", None)
+    if received is None:
+        return None
+    dispatched = earliest("dispatched", received)
+    waits, began, untimed = [], {}, 0
+    for ev in stamps:
+        key = ev.get("key")
+        if ev.get("topic") == PRE_START_TOPICS["unblocked"] and key in began:
+            a, b = began.pop(key), at(ev)
+            if a is None or b is None or b < a:
+                untimed += 1
+            else:
+                waits.append((a, b))
+        elif ev.get("topic") == PRE_START_TOPICS["blocked"] and key not in began:
+            began[key] = at(ev)
+    for a in began.values():  # never answered in this log: open until `start` at least
+        if a is None:
+            untimed += 1
+        else:
+            waits.append((a, max(a, start)))
+    out = {"pre_start_s": start - received}
+    waited = _covered(waits, received, start)
+    split = start if dispatched is None else dispatched
+    before = _covered(waits, received, split)
+    out["intake_s"] = split - received - before
+    if any(a < start and b > received for a, b in waits):  # touching an end of the stretch is outside it
+        out["owner_wait_s"] = waited
+    if dispatched is not None:
+        out["spawn_s"] = start - dispatched - (waited - before)
+    out["untimed"] = untimed
+    return out
+
+
 def read_json_file(arg: str, what: str):
     try:
         return json.loads(Path(arg).read_text(encoding="utf-8"))

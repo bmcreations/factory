@@ -11,7 +11,9 @@ from pathlib import Path
 from . import scorecard as sc
 from .common import FINDINGS, FactoryError, OK, load_roles
 from .garden_html import _garden_html_payload, _threshold_text, _write_garden_html
-from .next_cmd import open_run_log, parse_run_log, replay_run, run_intervals, ts_problem
+from .next_cmd import (
+    PRE_START_PARTS, open_run_log, parse_run_log, pre_start, replay_run, run_intervals, ts_problem,
+)
 from .plan import resolve_role
 from .scorecard import (
     COUNT_MAPS,
@@ -824,17 +826,20 @@ def parse_links(raws: list[str]) -> list[list[str]]:
 def timing_attribution_args(args) -> dict | None:
     """The parsed attribution flags, or None when none was given. Refuses them without --timing."""
     links, phases, logs = getattr(args, "link", None), getattr(args, "phase", None), getattr(args, "run_logs", None)
-    if not (links or phases or logs) and getattr(args, "event_time", None) is not None:
+    before = bool(getattr(args, "pre_start", False))
+    if not (links or phases or logs or before) and getattr(args, "event_time", None) is not None:
         raise FactoryError("--event-time: only with --timing and a --phase external pair")
-    if not (links or phases or logs):
+    if not (links or phases or logs or before):
         return None
     if not getattr(args, "timing", False):
-        given = [f for f, v in (("--run-logs", logs), ("--link", links), ("--phase", phases)) if v]
+        given = [f for f, v in (("--run-logs", logs), ("--link", links), ("--phase", phases),
+                                ("--pre-start", before)) if v]
         raise FactoryError(f"{', '.join(given)}: only with --timing")
-    if not (links or phases):
-        raise FactoryError("--run-logs: give --link or --phase to read the logs for")
+    if not (links or phases or before):
+        raise FactoryError("--run-logs: give --link, --phase or --pre-start to read the logs for")
     if not logs:
-        raise FactoryError(f"{'--link' if links else '--phase'}: needs --run-logs DIR, the directory of run logs")
+        flag = "--link" if links else "--phase" if phases else "--pre-start"
+        raise FactoryError(f"{flag}: needs --run-logs DIR, the directory of run logs")
     if not Path(logs).is_dir():
         raise FactoryError(f"--run-logs {logs}: not a directory")
     parsed = parse_phases(phases or [])
@@ -844,7 +849,8 @@ def timing_attribution_args(args) -> dict | None:
             raise FactoryError("--event-time: only with a --phase LABEL=external:TOPIC..external:TOPIC")
         if not EVENT_FIELD.match(event_time):
             raise FactoryError(f"--event-time {event_time}: give one top-level payload field name")
-    return {"dir": Path(logs), "links": parse_links(links or []), "phases": parsed, "event_time": event_time}
+    return {"dir": Path(logs), "links": parse_links(links or []), "phases": parsed, "event_time": event_time,
+            "pre_start": before}
 
 
 def _epoch(ts: str) -> int:
@@ -974,6 +980,32 @@ def _within(intervals: list[tuple[int, int]], spans: list[tuple[int, int]]) -> l
     return [(max(a, c), min(b, d)) for a, b in intervals for c, d in spans if min(b, d) > max(a, c)]
 
 
+def pre_start_report(tasks: list[str], load, left_out) -> dict:
+    """Seconds before each run's `start` line, from the stamps in its log (`next_cmd.pre_start`).
+    Each run counts its own: a `--link` group changes nothing here. A run whose log cannot stand for
+    its record is `excluded` with the reason, and one whose log has no usable `request.received`
+    stamp is `unstamped`; neither adds seconds, so a total covers the `stamped` runs only, and a
+    part no stamped run has is left out of the totals as it is of the rows. The record's
+    `run_wall_s` still starts at the `start` line and is not part of `pre_start_s`."""
+    rows, unstamped = [], []
+    for task in tasks:
+        log = load(task)[0]
+        if log is None:
+            continue
+        got = pre_start(log["events"])
+        if got is None:
+            unstamped.append(task)
+        else:
+            rows.append({"task": task, "run_wall_s": log["span"][1] - log["span"][0], **got})
+    out = {"runs": len(rows) + len(unstamped), "stamped": len(rows), "unstamped": unstamped,
+           "excluded": left_out(tasks)}
+    for field in ("pre_start_s", *PRE_START_PARTS, "run_wall_s", "untimed"):
+        if field not in PRE_START_PARTS or any(field in r for r in rows):
+            out[field] = sum(r.get(field, 0) for r in rows)
+    out["rows"] = rows
+    return out
+
+
 def attribution_report(runs: list[dict], opts: dict, data: dict, digest: str) -> dict:
     """Group walls counted once and optional phase seconds, for the measured runs of the report.
     A run is used only when its log stands for its record (`read_run_log`); every other run is listed
@@ -1019,6 +1051,8 @@ def attribution_report(runs: list[dict], opts: dict, data: dict, digest: str) ->
     out: dict = {"separate_wall_s": separate, "attributed_wall_s": separate - overlap, "overlap_s": overlap,
                  "excluded_wall_s": sum(g["excluded_wall_s"] for g in groups),
                  "missing_records": [t for g in groups for t in g["missing_records"]], "groups": groups}
+    if opts.get("pre_start"):
+        out["pre_start"] = pre_start_report(list(measured), load, left_out)
     if not opts["phases"]:
         return out
     members = [[t for t in tasks if t in measured] for tasks in opts["links"]]
@@ -1112,6 +1146,24 @@ def attribution_text(rep: dict) -> str:
             lines.append(f"external pairs timed by payload field {ph['event_time']!r}, not the line ts")
         if ph["excluded"]:
             lines.append(f"phases left out ({minutes(ph['excluded_wall_s'])} min): {_left_out(ph['excluded'])}")
+    pre = rep.get("pre_start")
+    if pre:
+        lines += ([""] if lines else []) + [
+            f"before start: {pre['stamped']} of {pre['runs']} run{'' if pre['runs'] == 1 else 's'} with logs "
+            f"stamped, {minutes(pre['pre_start_s'])} min before their start lines "
+            f"(their wall from start: {minutes(pre['run_wall_s'])} min)"]
+        if rep["groups"]:
+            lines.append("each run counts its own stretch here; --link does not merge them")
+        if pre["rows"]:
+            rows = [["run", "before", "intake", "owner wait", "spawn", "wall", "untimed"]]
+            rows += [[r["task"], minutes(r["pre_start_s"])]
+                     + [minutes(r[p]) if p in r else "-" for p in PRE_START_PARTS]
+                     + [minutes(r["run_wall_s"]), str(r["untimed"])] for r in pre["rows"]]
+            lines += _rows(rows, 6)
+        if pre["unstamped"]:
+            lines.append(f"not stamped: {', '.join(pre['unstamped'])}")
+        if pre["excluded"]:
+            lines.append(f"before start left out: {_left_out(pre['excluded'])}")
     return "\n".join(lines) + "\n"
 
 
@@ -1120,7 +1172,7 @@ def cmd_garden(args) -> int:
     to the ramp log under its lock; verify reads like the table does."""
     if getattr(args, "timing", False):
         return cmd_garden_timing(args)
-    timing_attribution_args(args)  # refuses --run-logs, --link and --phase without --timing
+    timing_attribution_args(args)  # refuses --run-logs, --link, --phase, --event-time and --pre-start without --timing
     if args.garden_cmd == "models":
         return cmd_garden_models(args)
     if args.garden_cmd in ("propose", "mark", "verify"):

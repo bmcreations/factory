@@ -356,6 +356,11 @@ What the numbers do not say:
   counted only up to there.
 - Times are whole seconds, so one interval can be off by under a second. The buckets still sum
   exactly, because they split the same differences.
+- `--wall` starts at the `start` line, so the time between a request arriving and `next start` is
+  in no flag. To report it, record `external` lines on the topics `request.received`,
+  `orchestrator.dispatched`, `run.blocked` and `run.unblocked` (the last two with one `--key` per
+  question) with the real time in the payload, `--data '{"at":"<ISO 8601>"}'`, and read them with
+  `garden --timing --run-logs DIR --pre-start`. The record does not change.
 
 The caller still passes `--task`, `--config`, `--role-model`, `--review-finding`, `--wake`,
 `--spec-changed`, `--findings`, `--worst`, `--overridden`, `--stamp-file` and `--note`, and does not
