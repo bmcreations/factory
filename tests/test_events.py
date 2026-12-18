@@ -483,6 +483,29 @@ class RunEventsTest(unittest.TestCase):
         self.assertEqual(res_body["seq"], 1)
         self.assertEqual(res_body["next"]["stage"], "draft")
 
+    def test_factory_events_watch_replays_external_catch_up_on_a_log_version_2_run(self):
+        # A run started by the current writer is log_version 2; an external event after it must reach
+        # a watch attached with a cursor, so the catch-up is the tail after that cursor and nothing before it.
+        self.n("start", "--ask", "change")
+        self.assertEqual(json.loads(self.log.read_text(encoding="utf-8").splitlines()[0])["log_version"], 2)
+        self.n("record", "--stage", "build", "--result", "started")
+        self.n("record", "--external", "slice.done", "--key", "s1", "--status", "passed", "--data", '{"branch":"feat/s1"}')
+
+        client = self.start_client("--run", str(self.log), "--config", str(self.cfg))
+        client.request("initialize", {"protocolVersion": "2026-07-28"})
+        watch = client.request(
+            "tools/call",
+            {"name": "factory_events_watch", "arguments": {"run": str(self.log), "config": str(self.cfg),
+                                                          "name": "factory.run.event", "cursor": "1"}},
+        )
+        self.assertNotIn("error", watch, watch)
+        body = json.loads(watch["result"]["content"][0]["text"])
+        self.assertEqual(len(body["subscriptionIds"]), 1)
+        self.assertEqual(body["cursor"], "3")
+
+        catch_up = [client.next_notif()["params"]["event"]["cursor"] for _ in range(2)]
+        self.assertEqual(catch_up, ["2", "3"])
+
     def test_webhook_ssrf_guard_auto_secret_and_bad_status_resilience(self):
         # 1. Start a raw TCP socket that returns malformed garbage bytes (triggers http.client.BadStatusLine).
         bad_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
