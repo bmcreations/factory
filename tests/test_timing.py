@@ -875,8 +875,12 @@ class PreStart(Timed):
         self.assertEqual((rep["runs"], rep["excluded"]), (1, []))
         if not rep["rows"]:
             self.assertEqual((rep["stamped"], rep["unstamped"], rep["pre_start_s"]), (0, ["r"], 0))
+            self.assertFalse({"intake_s", "owner_wait_s", "spawn_s"} & set(rep))
             return None
         row = dict(rep["rows"][0])
+        # one stamped run: the totals are its row, a part it lacks left out of both
+        self.assertEqual({k: v for k, v in rep.items() if k.endswith("_s") or k == "untimed"},
+                         {k: v for k, v in row.items() if k != "task"})
         self.assertEqual((row.pop("task"), row.pop("run_wall_s"), rep["stamped"], rep["unstamped"]), ("r", 5, 1, []))
         self.assertEqual(sum(row.get(k, 0) for k in ("intake_s", "owner_wait_s", "spawn_s")), row["pre_start_s"])
         return row

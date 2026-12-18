@@ -174,6 +174,7 @@ For each run whose log stands for its record (the reasons table above), garden r
 
 The three parts add up to `pre_start_s`. A part with no stamp is left out, not reported as zero:
 `spawn_s` needs a dispatch stamp and `owner_wait_s` a timed wait that reaches into the stretch.
+The totals leave out a part that no stamped run has.
 
 A stamp is used only when its `at` parses. The line's own `ts` is never used in its place, since
 that would date the request after `start`. A `request.received` or dispatch stamp dated after

@@ -984,8 +984,9 @@ def pre_start_report(tasks: list[str], load, left_out) -> dict:
     """Seconds before each run's `start` line, from the stamps in its log (`next_cmd.pre_start`).
     Each run counts its own: a `--link` group changes nothing here. A run whose log cannot stand for
     its record is `excluded` with the reason, and one whose log has no usable `request.received`
-    stamp is `unstamped`; neither adds seconds, so a total covers the `stamped` runs only. The
-    record's `run_wall_s` still starts at the `start` line and is not part of `pre_start_s`."""
+    stamp is `unstamped`; neither adds seconds, so a total covers the `stamped` runs only, and a
+    part no stamped run has is left out of the totals as it is of the rows. The record's
+    `run_wall_s` still starts at the `start` line and is not part of `pre_start_s`."""
     rows, unstamped = [], []
     for task in tasks:
         log = load(task)[0]
@@ -999,7 +1000,8 @@ def pre_start_report(tasks: list[str], load, left_out) -> dict:
     out = {"runs": len(rows) + len(unstamped), "stamped": len(rows), "unstamped": unstamped,
            "excluded": left_out(tasks)}
     for field in ("pre_start_s", *PRE_START_PARTS, "run_wall_s", "untimed"):
-        out[field] = sum(r.get(field, 0) for r in rows)
+        if field not in PRE_START_PARTS or any(field in r for r in rows):
+            out[field] = sum(r.get(field, 0) for r in rows)
     out["rows"] = rows
     return out
 
