@@ -1152,6 +1152,8 @@ def attribution_text(rep: dict) -> str:
             f"before start: {pre['stamped']} of {pre['runs']} run{'' if pre['runs'] == 1 else 's'} with logs "
             f"stamped, {minutes(pre['pre_start_s'])} min before their start lines "
             f"(their wall from start: {minutes(pre['run_wall_s'])} min)"]
+        if rep["groups"]:
+            lines.append("each run counts its own stretch here; --link does not merge them")
         if pre["rows"]:
             rows = [["run", "before", "intake", "owner wait", "spawn", "wall", "untimed"]]
             rows += [[r["task"], minutes(r["pre_start_s"])]
@@ -1170,7 +1172,7 @@ def cmd_garden(args) -> int:
     to the ramp log under its lock; verify reads like the table does."""
     if getattr(args, "timing", False):
         return cmd_garden_timing(args)
-    timing_attribution_args(args)  # refuses --run-logs, --link and --phase without --timing
+    timing_attribution_args(args)  # refuses --run-logs, --link, --phase, --event-time and --pre-start without --timing
     if args.garden_cmd == "models":
         return cmd_garden_models(args)
     if args.garden_cmd in ("propose", "mark", "verify"):

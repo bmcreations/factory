@@ -173,7 +173,8 @@ For each run whose log stands for its record (the reasons table above), garden r
 | `spawn_s` | from the dispatch to `start`, less the waiting in it |
 
 The three parts add up to `pre_start_s`. A part with no stamp is left out, not reported as zero:
-`spawn_s` needs a dispatch stamp and `owner_wait_s` a timed wait that reaches into the stretch.
+`spawn_s` needs a dispatch stamp and `owner_wait_s` a timed wait that reaches into the stretch. A
+wait that ends at the origin or begins at `start` only touches the stretch and does not count.
 The totals leave out a part that no stamped run has.
 
 A stamp is used only when its `at` parses. The line's own `ts` is never used in its place, since

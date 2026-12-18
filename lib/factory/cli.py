@@ -172,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
     ga.add_argument("--timing", action="store_true",
                     help="where measured runs spent their time, per stage and per gate, in minutes")
     ga.add_argument("--run-logs", metavar="DIR",
-                    help="with --timing and --link or --phase: the directory holding each run's log, as "
+                    help="with --timing and --link, --phase or --pre-start: the directory holding each run's log, as "
                          "DIR/<task>/run.jsonl or DIR/<task>.jsonl")
     ga.add_argument("--link", action="append", metavar="TASK,TASK[,...]",
                     help="with --timing: count these runs' wall once, as the union of their run logs' spans "

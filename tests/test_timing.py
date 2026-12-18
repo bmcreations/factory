@@ -919,6 +919,20 @@ not stamped: r
         self.assertEqual(self.one((RECEIVED, None, self.at(400)), (BLOCKED, "q1", self.at(800)),
                                   (UNBLOCKED, "q1", self.at(START + 100))), want)
 
+    def test_a_wait_that_ends_at_the_origin_is_outside_the_stretch(self):
+        self.assertEqual(self.one((BLOCKED, "q1", self.at(300)), (RECEIVED, None, self.at(400)),
+                                  (UNBLOCKED, "q1", self.at(400))),
+                         {"pre_start_s": 600, "intake_s": 600, "untimed": 0})
+
+    def test_an_open_wait_reaches_into_no_stretch_when_the_request_arrives_at_start(self):
+        self.assertEqual(self.one((BLOCKED, "q1", self.at(300)), (RECEIVED, None, self.at(START))),
+                         {"pre_start_s": 0, "intake_s": 0, "untimed": 0})
+
+    def test_a_zero_second_wait_inside_the_stretch_is_a_measured_zero(self):
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (BLOCKED, "q1", self.at(500)),
+                                  (UNBLOCKED, "q1", self.at(500))),
+                         {"pre_start_s": 600, "intake_s": 600, "owner_wait_s": 0, "untimed": 0})
+
     def test_waits_that_overlap_count_once_and_split_at_dispatch(self):
         # q1 500-700 and q2 600-800 cover 500-800; dispatch at 650 leaves 100 s of intake and 200 s of spawn
         self.assertEqual(self.one((RECEIVED, None, self.at(400)), (BLOCKED, "q1", self.at(500)),
@@ -981,7 +995,11 @@ not stamped: r
                          {"pre_start_s": 900, "intake_s": 650, "owner_wait_s": 150, "spawn_s": 100, "run_wall_s": 10,
                           "untimed": 0})
         self.assertEqual([r["task"] for r in rep["rows"]], ["a", "b"])
+        note = "each run counts its own stretch here; --link does not merge them\n"
+        linked = self.garden("--timing", "--run-logs", self.logs, "--pre-start", "--link", "a,b")[1]
+        self.assertEqual(linked[linked.index("before start:"):].splitlines(keepends=True)[1], note)
         code, out, err = self.garden("--timing", "--run-logs", self.logs, "--pre-start")
+        self.assertNotIn(note, out)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out[out.index("before start:"):], """\
 before start: 2 of 3 runs with logs stamped, 15.0 min before their start lines (their wall from start: 0.2 min)

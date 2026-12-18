@@ -1122,7 +1122,7 @@ def pre_start(events: list[dict]) -> dict | None:
     pair of one `key` covers (a wait still open at `start` ends there); `intake_s`, the rest of the
     stretch up to the earliest `orchestrator.dispatched` time in it, or up to `start` without one;
     and `spawn_s`, the rest from that time to `start`. `owner_wait_s` is left out when no timed wait
-    reaches into the stretch and `spawn_s` when no dispatch is timed in it. A stamp whose time is
+    reaches into the stretch (one that only touches an end of it does not) and `spawn_s` when no dispatch is timed in it. A stamp whose time is
     missing or does not parse is no stamp, and a wait anywhere in the log either end of which has
     none, or that ends before it starts, counts in `untimed` and adds no seconds. Nothing here reads
     a line's `ts` but the start line's."""
@@ -1164,7 +1164,7 @@ def pre_start(events: list[dict]) -> dict | None:
     split = start if dispatched is None else dispatched
     before = _covered(waits, received, split)
     out["intake_s"] = split - received - before
-    if any(a < start and b >= received for a, b in waits):
+    if any(a < start and b > received for a, b in waits):  # touching an end of the stretch is outside it
         out["owner_wait_s"] = waited
     if dispatched is not None:
         out["spawn_s"] = start - dispatched - (waited - before)
