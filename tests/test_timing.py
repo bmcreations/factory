@@ -815,7 +815,11 @@ phases left out (27.0 min): c (no-log, 27.0 min)
         logs = str(self.logs)
         cases = (
             (("--run-logs", logs, "--link", "a,b"), "only with --timing"),
-            (("--timing", "--run-logs", logs), "give --link or --phase"),
+            (("--timing", "--run-logs", logs), "give --link, --phase or --pre-start"),
+            (("--pre-start",), "--pre-start: only with --timing"),
+            (("--run-logs", logs, "--pre-start"), "--run-logs, --pre-start: only with --timing"),
+            (("--timing", "--pre-start"), "--pre-start: needs --run-logs"),
+            (("--timing", "--pre-start", "--run-logs", self.dir / "absent"), "not a directory"),
             (("--timing", "--link", "a,b"), "needs --run-logs"),
             (("--timing", "--phase", "w=build"), "needs --run-logs"),
             (("--timing", "--run-logs", self.dir / "absent", "--link", "a,b"), "not a directory"),
@@ -840,3 +844,166 @@ phases left out (27.0 min): c (no-log, 27.0 min)
                 code, out, err = self.garden(*extra)
                 self.assertEqual((code, out), (2, ""), err)
                 self.assertIn(reason, err)
+
+
+START = 1000
+RECEIVED, DISPATCHED, BLOCKED, UNBLOCKED = "request.received", "orchestrator.dispatched", "run.blocked", "run.unblocked"
+
+
+class PreStart(Timed):
+    """garden --timing --pre-start: seconds before a log's start line, from stamps that carry the
+    real time in payload.at. Every run here starts at START and writes its stamps 5 s later."""
+
+    externals, at, attr = Attribution.externals, Attribution.at, Attribution.attr
+
+    def setUp(self):
+        super().setUp()
+        self.logs = self.dir / "logs"
+        self.logs.mkdir()
+
+    def stamped(self, task, *stamps):
+        """A run whose external lines carry `stamps`: (topic, key, payload)."""
+        self.externals(task, *((topic, key, payload, START + 5) for topic, key, payload in stamps), start=START)
+
+    def pre(self, *extra):
+        return self.attr("--pre-start", *extra)["pre_start"]
+
+    def one(self, *stamps):
+        """The row of a single run with these stamps, without its task and wall; None when not stamped."""
+        self.stamped("r", *stamps)
+        rep = self.pre()
+        self.assertEqual((rep["runs"], rep["excluded"]), (1, []))
+        if not rep["rows"]:
+            self.assertEqual((rep["stamped"], rep["unstamped"], rep["pre_start_s"]), (0, ["r"], 0))
+            return None
+        row = dict(rep["rows"][0])
+        self.assertEqual((row.pop("task"), row.pop("run_wall_s"), rep["stamped"], rep["unstamped"]), ("r", 5, 1, []))
+        self.assertEqual(sum(row.get(k, 0) for k in ("intake_s", "owner_wait_s", "spawn_s")), row["pre_start_s"])
+        return row
+
+    def test_no_stamps(self):
+        self.assertIsNone(self.one(("ci/build", None, self.at(400))))
+        plain = self.garden("--timing", "--json")
+        self.assertNotIn("pre_start", plain[1])
+        code, out, err = self.garden("--timing", "--run-logs", self.logs, "--pre-start")
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith(self.garden("--timing")[1] + "\n"), out)
+        self.assertEqual(out[out.index("before start:"):], """\
+before start: 0 of 1 run with logs stamped, 0.0 min before their start lines (their wall from start: 0.0 min)
+not stamped: r
+""")
+
+    def test_received_only(self):
+        self.assertEqual(self.one((RECEIVED, None, self.at(400))), {"pre_start_s": 600, "intake_s": 600, "untimed": 0})
+
+    def test_received_and_dispatched(self):
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (DISPATCHED, None, self.at(900))),
+                         {"pre_start_s": 600, "intake_s": 500, "spawn_s": 100, "untimed": 0})
+
+    def test_a_blocked_span_before_start(self):
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (BLOCKED, "q1", self.at(500)),
+                                  (UNBLOCKED, "q1", self.at(700)), (DISPATCHED, None, self.at(900))),
+                         {"pre_start_s": 600, "intake_s": 300, "owner_wait_s": 200, "spawn_s": 100, "untimed": 0})
+
+    def test_a_wait_open_at_start_ends_there(self):
+        want = {"pre_start_s": 600, "intake_s": 400, "owner_wait_s": 200, "untimed": 0}
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (BLOCKED, "q1", self.at(800))), want)
+        # answered after start: the same wait, cut at start
+        (self.logs / "r" / "run.jsonl").unlink()
+        (self.logs / "r").rmdir()
+        self.state().joinpath("ramp-log.yml").unlink()
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (BLOCKED, "q1", self.at(800)),
+                                  (UNBLOCKED, "q1", self.at(START + 100))), want)
+
+    def test_waits_that_overlap_count_once_and_split_at_dispatch(self):
+        # q1 500-700 and q2 600-800 cover 500-800; dispatch at 650 leaves 100 s of intake and 200 s of spawn
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (BLOCKED, "q1", self.at(500)),
+                                  (BLOCKED, "q2", self.at(600)), (DISPATCHED, None, self.at(650)),
+                                  (UNBLOCKED, "q1", self.at(700)), (UNBLOCKED, "q2", self.at(800))),
+                         {"pre_start_s": 600, "intake_s": 100, "owner_wait_s": 300, "spawn_s": 200, "untimed": 0})
+
+    def test_an_unparseable_or_missing_at_is_no_stamp(self):
+        # the lines were written 5 s after start; that ts is never used in place of the payload time
+        for payload in ({"at": "soon"}, {}, {"at": 400}, {"when": self.at(400)["at"]}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(self.one((RECEIVED, None, payload)))
+                (self.logs / "r" / "run.jsonl").unlink()
+                (self.logs / "r").rmdir()
+                self.state().joinpath("ramp-log.yml").unlink()
+        # beside a good received stamp: no spawn from a bad dispatch, no seconds from a wait missing an end
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (DISPATCHED, None, {"at": "later"}),
+                                  (BLOCKED, "q1", self.at(500)), (UNBLOCKED, "q1", {}),
+                                  (BLOCKED, "q2", {"at": "x"}), (BLOCKED, "q3", self.at(700)),
+                                  (UNBLOCKED, "q3", self.at(650))),
+                         {"pre_start_s": 600, "intake_s": 600, "untimed": 3})
+
+    def test_a_stamp_dated_after_start_is_ignored(self):
+        # dated 3 s after start, on a line written 5 s after it
+        self.assertIsNone(self.one((RECEIVED, None, self.at(START + 3))))
+        (self.logs / "r" / "run.jsonl").unlink()
+        (self.logs / "r").rmdir()
+        self.state().joinpath("ramp-log.yml").unlink()
+        # a dispatch after start or before the request, and a wait that began after start, add nothing
+        self.assertEqual(self.one((RECEIVED, None, self.at(400)), (DISPATCHED, None, self.at(START + 2)),
+                                  (DISPATCHED, None, self.at(300)), (BLOCKED, "q1", self.at(START + 1)),
+                                  (UNBLOCKED, "q1", self.at(START + 4))),
+                         {"pre_start_s": 600, "intake_s": 600, "untimed": 0})
+
+    def test_the_earliest_received_stamp_before_start_is_the_origin(self):
+        self.assertEqual(self.one((RECEIVED, None, self.at(500)), (RECEIVED, None, self.at(START + 1)),
+                                  (RECEIVED, None, self.at(400)), (RECEIVED, None, {"at": "never"})),
+                         {"pre_start_s": 600, "intake_s": 600, "untimed": 0})
+
+    def test_the_record_and_the_plain_report_do_not_change(self):
+        self.stamped("r", (RECEIVED, None, self.at(400)), (DISPATCHED, None, self.at(900)))
+        self.assertEqual(timing(self.timed_line("--aborted")), "--wall 5 --stage-duration draft=5")
+        self.assertEqual(self.records()[-1]["run_wall_s"], 5)
+        self.assertNotIn("pre_start", json.dumps(self.records()))
+        with_flag = json.loads(self.garden("--timing", "--json", "--run-logs", self.logs, "--pre-start")[1])
+        del with_flag["timing"]["attribution"]
+        self.assertEqual(with_flag, json.loads(self.garden("--timing", "--json")[1]))
+
+    def test_totals_cover_the_stamped_runs_and_name_the_rest(self):
+        self.stamped("a", (RECEIVED, None, self.at(400)), (DISPATCHED, None, self.at(900)))
+        self.stamped("b", (RECEIVED, None, self.at(700)), (BLOCKED, "q", self.at(800)), (UNBLOCKED, "q", self.at(950)))
+        self.stamped("c", ("ci/build", None, {}))
+        self.stamped("d", (RECEIVED, None, self.at(100)))
+        (self.logs / "d" / "run.jsonl").unlink()
+        rep = self.pre("--link", "a,b")
+        self.assertEqual((rep["runs"], rep["stamped"], rep["unstamped"]), (3, 2, ["c"]))
+        self.assertEqual(rep["excluded"], [{"task": "d", "reason": "no-log", "wall_s": 5}])
+        # a linked group shares no seconds here: each run counts its own stretch
+        self.assertEqual({k: rep[k] for k in ("pre_start_s", "intake_s", "owner_wait_s", "spawn_s", "run_wall_s", "untimed")},
+                         {"pre_start_s": 900, "intake_s": 650, "owner_wait_s": 150, "spawn_s": 100, "run_wall_s": 10,
+                          "untimed": 0})
+        self.assertEqual([r["task"] for r in rep["rows"]], ["a", "b"])
+        code, out, err = self.garden("--timing", "--run-logs", self.logs, "--pre-start")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out[out.index("before start:"):], """\
+before start: 2 of 3 runs with logs stamped, 15.0 min before their start lines (their wall from start: 0.2 min)
+run  before  intake  owner wait  spawn  wall  untimed
+a      10.0     8.3           -    1.7   0.1        0
+b       5.0     2.5         2.5      -   0.1        0
+not stamped: c
+before start left out: d (no-log, 0.1 min)
+""")
+
+    def test_parts_add_up_for_generated_stamps(self):
+        from tests.helpers import _cli_main
+        _cli_main()  # puts lib/ on sys.path
+        from factory.next_cmd import pre_start
+
+        def ext(topic, seconds, key=None):
+            ev = {"event": "external", "topic": topic, "payload": self.at(seconds), "ts": BASE.isoformat()}
+            return ev | ({"key": key} if key else {})
+
+        marks = (300, 450, 600, 990, 1000, 1010)
+        start = {"event": "start", "ts": (BASE + timedelta(seconds=START)).isoformat()}
+        for d, b1, u1, b2, u2 in itertools.islice(itertools.product(marks, repeat=5), 0, None, 7):
+            with self.subTest(at=(d, b1, u1, b2, u2)):
+                got = pre_start([start, ext(RECEIVED, 400), ext(DISPATCHED, d), ext(BLOCKED, b1, "x"),
+                                 ext(BLOCKED, b2, "y"), ext(UNBLOCKED, u1, "x"), ext(UNBLOCKED, u2, "y")])
+                parts = [got.get(k, 0) for k in ("intake_s", "owner_wait_s", "spawn_s")]
+                self.assertEqual(sum(parts), got["pre_start_s"])
+                self.assertEqual(got["pre_start_s"], 600)
+                self.assertTrue(all(p >= 0 for p in parts), got)

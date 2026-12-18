@@ -184,7 +184,11 @@ def build_parser() -> argparse.ArgumentParser:
     ga.add_argument("--event-time", metavar="FIELD",
                     help="with --phase external pairs: time each end by this payload field (ISO 8601) instead "
                          "of the line ts; a pair without one is counted as untimed")
-    # --phase and --run-logs made the abbreviations --p and --r ambiguous; keep them as before
+    ga.add_argument("--pre-start", action="store_true",
+                    help="with --timing and --run-logs: seconds before each run log's start line, from its "
+                         "request.received, orchestrator.dispatched and run.blocked/run.unblocked stamps "
+                         "(external lines with the real time in payload.at)")
+    # --phase, --pre-start and --run-logs made the abbreviations --p and --r ambiguous; keep them as before
     ga.add_argument("--p", dest="policy", help=argparse.SUPPRESS)
     ga.add_argument("--r", dest="role", help=argparse.SUPPRESS)
     gsub = ga.add_subparsers(dest="garden_cmd", parser_class=Parser)

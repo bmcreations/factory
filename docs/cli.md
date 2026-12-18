@@ -13,7 +13,7 @@ bin/factory migrate [PATH] [--write | --check]
 bin/factory scorecard [--policy FILE] [--state-dir DIR] init|record|amend|postmerge|status|promote|demote
 bin/factory garden [--policy FILE] [--state-dir DIR] [--config PATH] [--model M [--role R]] [--json | --html PATH] [propose|mark|verify|models]
 bin/factory inspect garden [ARGS ...]
-bin/factory garden --timing [--json] [--run-logs DIR [--link TASK,TASK...]... [--phase LABEL=RULE]... [--event-time FIELD]]
+bin/factory garden --timing [--json] [--run-logs DIR [--link TASK,TASK...]... [--phase LABEL=RULE]... [--event-time FIELD] [--pre-start]]
 bin/factory bench validate|prepare|audit|probe|package|score|record|status ...
 bin/factory bench variant propose|record|compose|status ...
 bin/factory preflight SPEC [--header-only] [--config PATH] [--stage ID] [--fact NAME=true|false ...]
@@ -142,8 +142,55 @@ signals recorded after the fact. A pair whose field is missing, does not parse, 
 starts is counted in `untimed`. Time outside the log's span is counted in `outside_s` and not in
 the label.
 
+### Time before `start`
+
+`run_wall_s` runs from the log's `start` line to its last line, so the time between a request
+arriving and `next start` is in no record. A line's `ts` is when it was written, and nothing can be
+written before `start`. What a log can hold is an `external` line written after `start` that
+carries the earlier time in its payload:
+
+```
+bin/factory next record --external request.received --status info --data '{"at":"2026-01-01T09:50:00Z"}'
+bin/factory garden --timing --run-logs DIR --pre-start
+```
+
+`--pre-start` reads four topics, and only the `at` field of their payload (ISO 8601, UTC when it
+names no zone):
+
+| Topic | Stamps |
+|---|---|
+| `request.received` | when the request arrived. The earliest one at or before `start` is the origin |
+| `orchestrator.dispatched` | when the orchestrator was started. The earliest one between the origin and `start` counts |
+| `run.blocked`, `run.unblocked` | a wait on the owner, paired by `key` like a `--phase` external pair |
+
+For each run whose log stands for its record (the reasons table above), garden reports:
+
+| Field | Seconds |
+|---|---|
+| `pre_start_s` | from the origin to the `start` line |
+| `owner_wait_s` | of that stretch covered by a blocked to unblocked pair. Waits that overlap count once, and a wait not answered by `start` ends there |
+| `intake_s` | from the origin to the dispatch, or to `start` without one, less the waiting in it |
+| `spawn_s` | from the dispatch to `start`, less the waiting in it |
+
+The three parts add up to `pre_start_s`. A part with no stamp is left out, not reported as zero:
+`spawn_s` needs a dispatch stamp and `owner_wait_s` a timed wait that reaches into the stretch.
+
+A stamp is used only when its `at` parses. The line's own `ts` is never used in its place, since
+that would date the request after `start`. A `request.received` or dispatch stamp dated after
+`start` is ignored. A wait anywhere in the log with an end that has no usable `at`, or that ends
+before it begins, is counted in `untimed` and adds no seconds. A run with no usable
+`request.received` stamp is listed under `unstamped` and adds nothing, so the totals cover the
+`stamped` runs only and a run that was never stamped does not read as zero minutes.
+
+`run_wall_s` and every other recorded field stay as they are. `pre_start_s` is reported beside the
+wall and never added to it, and `next scorecard-args` prints the same line with or without stamps,
+so runs recorded before and after stamping began still compare. Each run counts its own stretch;
+`--link` does not merge them. `--phase LABEL=external:A..external:B --event-time at` on the same
+topics reports this time only as `outside_s`, because it lies outside the log's span.
+
 Without these flags the text and JSON are unchanged. With them, the text gains an `attribution:`
-section and the JSON a `timing.attribution` object. Bad flags exit 2; everything else exits 0.
+section, a `before start:` section for `--pre-start`, and the JSON a `timing.attribution` object.
+Bad flags exit 2; everything else exits 0.
 
 ## Upgrading to 0.4.16
 
