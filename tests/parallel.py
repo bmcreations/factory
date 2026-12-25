@@ -34,26 +34,42 @@ def load(names: list[str]) -> list[unittest.TestCase]:
     return list(cases(loader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))))
 
 
+def overrides(cls: type, hook: str) -> bool:
+    found = getattr(cls, hook)
+    return getattr(found, "__func__", found) is not getattr(unittest.TestCase, hook).__func__
+
+
 def units(tests: list[unittest.TestCase]) -> list[list[str]]:
-    """What one worker takes at a time: a test, or a whole class that has class fixtures."""
+    """What one worker takes at a time: a test, or the whole class or module that shares a fixture."""
     grouped: dict[str, list[str]] = {}
     for test in tests:
         cls = type(test)
-        shared = any(
-            getattr(cls, hook).__func__ is not getattr(unittest.TestCase, hook).__func__
-            for hook in ("setUpClass", "tearDownClass")
-        )
-        key = f"{cls.__module__}.{cls.__qualname__}" if shared else test.id()
+        module = sys.modules[cls.__module__]
+        if hasattr(module, "setUpModule") or hasattr(module, "tearDownModule"):
+            key = cls.__module__
+        elif overrides(cls, "setUpClass") or overrides(cls, "tearDownClass"):
+            key = f"{cls.__module__}.{cls.__qualname__}"
+        else:
+            key = test.id()
         grouped.setdefault(key, []).append(test.id())
     return list(grouped.values())
 
 
-def run_unit(ids: list[str]) -> tuple[int, int, bool, str]:
+def run_suite(suite: unittest.TestSuite) -> tuple[int, int, bool, str]:
     """(tests run, tests skipped, passed, the runner's report)."""
     out = io.StringIO()
-    suite = unittest.defaultTestLoader.loadTestsFromNames(ids)
+    expected = suite.countTestCases()
     result = unittest.TextTestRunner(stream=out, verbosity=0).run(suite)
-    return result.testsRun, len(result.skipped), result.wasSuccessful(), out.getvalue()
+    passed = result.wasSuccessful()
+    # A fixture that raises SkipTest runs none of its tests; nothing else may lose one.
+    if passed and result.testsRun != expected and not result.skipped:
+        passed = False
+        out.write(f"ran {result.testsRun} of {expected} tests\n")
+    return result.testsRun, len(result.skipped), passed, out.getvalue()
+
+
+def run_unit(ids: list[str]) -> tuple[int, int, bool, str]:
+    return run_suite(unittest.defaultTestLoader.loadTestsFromNames(ids))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,11 +84,17 @@ def main(argv: list[str] | None = None) -> int:
     if not tests:
         print("no tests found", file=sys.stderr)
         return 2
-    ran = skipped = 0
-    failed = False
+    # unittest's stand-ins for a module that failed to import or skipped itself: they hold the
+    # real traceback, and a worker can't load them by name.
+    stand_ins = [test for test in tests if type(test).__module__ == "unittest.loader"]
+    real = [test for test in tests if type(test).__module__ != "unittest.loader"]
+    ran, skipped, passed, report = run_suite(unittest.TestSuite(stand_ins))
+    failed = not passed
+    if failed:
+        sys.stderr.write(report)
     # spawn, so a worker starts clean on macOS and Linux alike.
     with ProcessPoolExecutor(max(1, args.jobs), mp_context=get_context("spawn")) as pool:
-        pending = {pool.submit(run_unit, ids): ids for ids in units(tests)}
+        pending = {pool.submit(run_unit, ids): ids for ids in units(real)}
         for future in as_completed(pending):
             try:
                 count, skips, passed, report = future.result()
@@ -86,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stderr.write(report)
     print(f"Ran {ran} of {len(tests)} tests in {time.monotonic() - started:.1f}s"
           f" on {args.jobs} workers, {skipped} skipped")
-    if failed or ran != len(tests):
+    if failed:
         print("FAILED")
         return 1
     print("OK")
