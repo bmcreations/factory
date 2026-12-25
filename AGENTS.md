@@ -34,7 +34,7 @@ a tool that validates and uses a `factory.yml`. The tool depends on PyYAML and j
 
 ```sh
 python3 -m pip install --require-hashes -r requirements.txt
-python3 -m unittest
+python3 -m tests.parallel    # python3 -m unittest runs the same tests in one process
 bin/factory validate skills/factory/references/factory.default.yml --strict
 claude plugin validate .
 ```
