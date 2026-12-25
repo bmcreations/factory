@@ -41,8 +41,8 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """SafeLoader that records repeated mapping keys instead of keeping the last."""
+class _UniqueKeys:
+    """Loader mixin that records repeated mapping keys instead of keeping the last."""
 
     duplicates: list[str]
 
@@ -62,6 +62,14 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
+class _UniqueKeyLoader(_UniqueKeys, yaml.SafeLoader):
+    """The pure-Python parser, whose error text `read_yaml` reports."""
+
+
+class _FastUniqueKeyLoader(_UniqueKeys, getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    """The libyaml parser when PyYAML was built with it, else the pure-Python one."""
+
+
 class Doc(dict):
     """A parsed mapping plus the duplicate keys the parser saw."""
 
@@ -79,12 +87,24 @@ def read_text_file(path: Path) -> str:
 
 def read_yaml(path: Path, duplicates: list[str] | None = None):
     text = read_text_file(path)
-    loader = _UniqueKeyLoader(text)
-    loader.duplicates = duplicates if duplicates is not None else []
     try:
-        return loader.get_single_data()
-    except yaml.YAMLError as exc:
-        raise FactoryError(f"{path}: not valid YAML: {exc}") from exc
+        data, repeated = _load_yaml(text, _FastUniqueKeyLoader)
+    except yaml.YAMLError:
+        # libyaml words its errors differently, so the message comes from the Python parser.
+        try:
+            data, repeated = _load_yaml(text, _UniqueKeyLoader)
+        except yaml.YAMLError as exc:
+            raise FactoryError(f"{path}: not valid YAML: {exc}") from exc
+    if duplicates is not None:
+        duplicates.extend(repeated)
+    return data
+
+
+def _load_yaml(text: str, loader_class):
+    loader = loader_class(text)
+    loader.duplicates = []
+    try:
+        return loader.get_single_data(), loader.duplicates
     finally:
         loader.dispose()
 

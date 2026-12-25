@@ -55,6 +55,9 @@ class ExitCodes(unittest.TestCase):
         code, _, err = run("validate", FIXTURES / "bad-yaml.yml")
         self.assertEqual(code, 2)
         self.assertIn("not valid YAML", err)
+        # The pure-Python parser's words and its quoted line, whichever parser read the file first.
+        self.assertIn("expected ',' or ']', but got '<stream end>'", err)
+        self.assertIn("project: [unclosed", err)
 
     def test_2_missing_file(self):
         code, _, _ = run("validate", FIXTURES / "nope.yml")
