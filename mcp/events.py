@@ -1014,6 +1014,41 @@ def record_external_via_cli(
     return result
 
 
+def trace_run_via_cli(
+    python_bin: str,
+    run_path: Path,
+    *,
+    config_path: Path | None = None,
+    telemetry_path: Path | None = None,
+    links_path: Path | None = None,
+    html_path: Path | None = None,
+) -> dict[str, Any]:
+    """Build a structured multi-lane trace of <run>.jsonl via `bin/factory trace --json`."""
+    cmd = [python_bin, str(FACTORY_BIN), "trace", "--run", str(run_path), "--json"]
+    if config_path is not None:
+        cmd.extend(["--config", str(config_path)])
+    if telemetry_path is not None:
+        cmd.extend(["--telemetry", str(telemetry_path)])
+    if links_path is not None:
+        cmd.extend(["--links", str(links_path)])
+    if html_path is not None:
+        cmd.extend(["--html", str(html_path)])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=NEXT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EventsError(f"factory trace failed: {exc}", code=-32603) from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        raise EventsError(f"factory trace failed: {detail}")
+    try:
+        out = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise EventsError(f"factory trace returned invalid JSON: {exc}") from exc
+    if html_path is not None:
+        out["htmlPath"] = str(html_path)
+    return out
+
+
 def action_summary(act: dict[str, Any]) -> str:
     kind = act.get("action")
     if kind == "run":
@@ -1960,6 +1995,21 @@ class FactoryEventsServer:
                         "description": "Inspect the watcher state, replay mode, dependency health, cursors, and active subscriptions.",
                         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
                     },
+                    {
+                        "name": "factory_events_trace",
+                        "description": "Build a structured multi-lane timeline trace (lanes, spans, handoff edges, idle gaps, waits, failures) for a run log, and optionally write an interactive HTML Run Debugger.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "run": {"type": "string", "minLength": 1},
+                                "config": {"type": "string", "minLength": 1},
+                                "telemetry": {"type": "string", "minLength": 1},
+                                "links": {"type": "string", "minLength": 1},
+                                "html": {"type": "string", "minLength": 1},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
                 ]
             }, [], False
 
@@ -2062,6 +2112,28 @@ class FactoryEventsServer:
                     "channelEnabled": self.channel,
                     "subscriptions": subs,
                 }
+            elif tname == "factory_events_trace":
+                allowed = {"run", "config", "telemetry", "links", "html"}
+                extra = set(targs) - allowed
+                if extra:
+                    raise EventsError(f"factory_events_trace: unknown argument(s): {', '.join(sorted(extra))}")
+                run_arg = targs.get("run")
+                cfg_arg = targs.get("config")
+                run_path = _canonical_path(run_arg) if run_arg else self.default_run
+                if not run_path:
+                    raise EventsError("factory_events_trace requires 'run' (or server --run flag)")
+                cfg_path = Path(os.path.realpath(str(cfg_arg))) if cfg_arg else self.default_config
+                tele_path = Path(os.path.realpath(str(targs["telemetry"]))) if targs.get("telemetry") else None
+                links_path = Path(os.path.realpath(str(targs["links"]))) if targs.get("links") else None
+                html_path = Path(str(targs["html"])).expanduser() if targs.get("html") else None
+                payload = trace_run_via_cli(
+                    self.python_bin,
+                    run_path,
+                    config_path=cfg_path,
+                    telemetry_path=tele_path,
+                    links_path=links_path,
+                    html_path=html_path,
+                )
             else:
                 raise EventsError(f"unknown tool: {tname!r}")
             return {"content": [{"type": "text", "text": json.dumps(payload)}]}, post_emit, list_changed

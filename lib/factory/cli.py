@@ -29,6 +29,7 @@ from .scorecard import (
 )
 from .telemetry import cmd_telemetry
 from .tools_cmd import cmd_doctor, cmd_sync_tools
+from .trace import cmd_trace
 from .validate import validate_file
 
 # --------------------------------------------------------------------------
@@ -483,6 +484,14 @@ def build_parser() -> argparse.ArgumentParser:
     bst.add_argument("--candidate", metavar="MODEL")
     bst.add_argument("--role")
     bst.add_argument("--json", action="store_true")
+
+    tr = sub.add_parser("trace", help="build a multi-lane timeline trace and interactive HTML debugger for one run log")
+    tr.add_argument("--run", required=True, metavar="FILE", help="the run log (JSONL) written by `factory next`")
+    tr.add_argument("--config", metavar="PATH", help="the pinned factory.yml that started the run (auto-discovered if beside --run)")
+    tr.add_argument("--telemetry", metavar="FILE", help="optional JSON tool-telemetry digest to attach per-worker stats")
+    tr.add_argument("--links", metavar="FILE", help="optional JSON map of worker/unit ids to model, effort, parent and thread_url")
+    tr.add_argument("--html", metavar="PATH", help="write a self-contained HTML Run Debugger to PATH (or - for stdout)")
+    tr.add_argument("--json", action="store_true", help="print the structured trace payload as JSON")
     return p
 
 
@@ -558,6 +567,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_sync_tools(args)
         if args.cmd == "bench":
             return cmd_bench(args)
+        if args.cmd == "trace":
+            return cmd_trace(args)
     except FactoryError as exc:
         sys.stderr.write(f"factory: {exc}\n")
         return exc.code

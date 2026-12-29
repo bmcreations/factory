@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Factory — Run Debugger</title>
+<style>
+  :root {
+    --paper: #f6f4ef;
+    --fg: #1f1e1b;
+    --fg-muted: #726e65;
+    --fg-soft: #a8a399;
+    --card-bg: #ffffff;
+    --lane-bg: #efede7;
+    --bdr: #e3dfd6;
+    --bdr-soft: #ebe8e0;
+    --ok: #15803d;
+    --ok-bg: #edf7f0;
+    --warn: #b45309;
+    --warn-bg: #fcf6ec;
+    --bad: #dc2626;
+    --bad-bg: #fef2f2;
+    --act: #4f46e5;
+    --act-bg: #eef2ff;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    --rail-w: 220px;
+    --row-h: 44px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--paper);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+    gap: 10px;
+  }
+  /* Header */
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .crumb {
+    display: flex; align-items: center; gap: 8px; min-width: 0;
+  }
+  .mark {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: var(--fg); color: var(--paper);
+    display: grid; place-items: center;
+    font-family: var(--mono); font-size: 11px; font-weight: 800; flex-shrink: 0;
+  }
+  .crumb-text { display: flex; flex-direction: column; min-width: 0; }
+  .crumb-path {
+    font-size: 13.5px; font-weight: 700; letter-spacing: -0.015em;
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .crumb-sep { color: var(--fg-soft); font-weight: 400; }
+  .crumb-sub { font-family: var(--mono); font-size: 10.5px; color: var(--fg-muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--bdr); background: var(--card-bg); color: var(--fg-muted);
+  }
+  .pill.completed { background: var(--ok-bg); color: var(--ok); border-color: rgba(21,128,61,0.25); }
+  .pill.failed { background: var(--bad-bg); color: var(--bad); border-color: rgba(220,38,38,0.25); }
+  .pill.open { background: var(--act-bg); color: var(--act); border-color: rgba(79,70,229,0.25); }
+
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg {
+    display: inline-flex; background: var(--lane-bg); border: 1px solid var(--bdr);
+    border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--fg-muted);
+    font-family: var(--sans); font-size: 11px; font-weight: 600;
+    padding: 4px 9px; border-radius: 6px; cursor: pointer;
+  }
+  .seg button.active {
+    background: var(--card-bg); color: var(--fg);
+    box-shadow: 0 1px 2px rgba(31,30,27,0.08);
+  }
+
+  /* KPI Strip */
+  .kpis {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+  }
+  .kpi {
+    background: var(--card-bg); border: 1px solid var(--bdr); border-radius: 10px;
+    padding: 8px 11px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .kpi-label { font-size: 10px; font-weight: 600; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  .kpi-val { font-size: 17px; font-weight: 750; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .kpi-sub { font-family: var(--mono); font-size: 10px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Workspace: Main + Optional Drawer */
+  .workspace {
+    display: flex; gap: 10px; flex: 1; min-height: 0; align-items: stretch;
+  }
+  .main-col {
+    display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: 0;
+  }
+
+  /* Timeline Card */
+  .card {
+    background: var(--card-bg); border: 1px solid var(--bdr); border-radius: 12px;
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .tl-wrap {
+    display: flex; position: relative; overflow: hidden;
+  }
+  .rail {
+    width: var(--rail-w); flex-shrink: 0;
+    border-right: 1px solid var(--bdr);
+    background: #fbfaf7;
+    z-index: 3;
+  }
+  .rail-hdr {
+    height: 30px; padding: 0 10px;
+    display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--bdr);
+    font-size: 10px; font-weight: 700; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .rail-row {
+    height: var(--row-h); padding: 0 10px;
+    display: flex; align-items: center; gap: 8px;
+    border-bottom: 1px solid var(--bdr-soft);
+    cursor: pointer; transition: background 0.12s;
+  }
+  .rail-row:hover, .rail-row.selected { background: var(--act-bg); }
+  .lane-dot {
+    width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 11px; font-weight: 700;
+  }
+  .lane-dot.human { background: #fef3c7; color: #92400e; }
+  .lane-dot.automation { background: #e0f2fe; color: #0369a1; }
+  .lane-dot.orchestrator { background: #1f1e1b; color: #f6f4ef; }
+  .lane-dot.worker { background: #eef2ff; color: #4338ca; }
+  .lane-meta { min-width: 0; flex: 1; }
+  .lane-name {
+    font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    display: flex; align-items: center; gap: 4px;
+  }
+  .lane-sub {
+    font-family: var(--mono); font-size: 9.5px; color: var(--fg-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .thread-link {
+    font-size: 11px; color: var(--act); text-decoration: none;
+    padding: 2px 5px; border-radius: 4px; border: 1px solid rgba(79,70,229,0.25);
+    background: #fff; flex-shrink: 0;
+  }
+  .thread-link:hover { background: var(--act); color: #fff; }
+
+  .canvas-scroll {
+    flex: 1; overflow-x: auto; overflow-y: hidden; position: relative;
+  }
+  .canvas-inner {
+    position: relative; min-width: 100%;
+  }
+  .ruler {
+    height: 30px; position: relative;
+    border-bottom: 1px solid var(--bdr);
+    background: #fbfaf7;
+    user-select: none; cursor: ew-resize;
+  }
+  .tick {
+    position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--bdr-soft);
+    padding: 7px 0 0 5px; font-family: var(--mono); font-size: 9.5px; color: var(--fg-muted);
+    pointer-events: none; white-space: nowrap;
+  }
+  .gap-band {
+    position: absolute; top: 0; bottom: 0;
+    background: repeating-linear-gradient(
+      -45deg, rgba(168,163,153,0.12), rgba(168,163,153,0.12) 4px,
+      transparent 4px, transparent 8px
+    );
+    border-left: 1px dashed var(--fg-soft);
+    border-right: 1px dashed var(--fg-soft);
+    pointer-events: none; z-index: 1;
+  }
+  .gap-pill {
+    position: absolute; top: 5px; left: 50%; transform: translateX(-50%);
+    font-family: var(--mono); font-size: 9px; color: var(--fg-muted);
+    background: var(--paper); border: 1px solid var(--bdr); border-radius: 4px;
+    padding: 1px 4px; white-space: nowrap;
+  }
+  .lanes-stage { position: relative; }
+  .lane-track {
+    height: var(--row-h); position: relative;
+    border-bottom: 1px solid var(--bdr-soft);
+  }
+  .lane-track.selected { background: rgba(79,70,229,0.04); }
+
+  /* Spans */
+  .span-bar {
+    position: absolute; top: 8px; height: 28px; min-width: 6px;
+    border-radius: 6px; cursor: pointer;
+    display: flex; align-items: center; padding: 0 7px; gap: 5px;
+    font-size: 11px; font-weight: 600; color: #fff;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    z-index: 2; transition: filter 0.1s, transform 0.1s;
+  }
+  .span-bar:hover { filter: brightness(1.06); z-index: 4; }
+  .span-bar.selected { outline: 2px solid var(--fg); outline-offset: 1px; z-index: 4; }
+  .span-bar.status-failed { background: #dc2626 !important; }
+  .span-bar.status-wait {
+    background: #fef3c7 !important; color: #92400e !important;
+    border: 1px solid rgba(180,83,9,0.35);
+  }
+  .span-bar.orch {
+    background: #fff !important; color: var(--fg) !important;
+    border: 1.5px solid var(--fg);
+  }
+  .span-bar.retry {
+    background-image: repeating-linear-gradient(
+      -45deg, rgba(255,255,255,0.16), rgba(255,255,255,0.16) 5px,
+      transparent 5px, transparent 10px
+    );
+  }
+  .setup-prefix {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    background: repeating-linear-gradient(
+      -45deg, rgba(0,0,0,0.22), rgba(0,0,0,0.22) 3px,
+      rgba(255,255,255,0.12) 3px, rgba(255,255,255,0.12) 6px
+    );
+    border-right: 1px solid rgba(255,255,255,0.45);
+    pointer-events: none;
+  }
+  .span-lbl { position: relative; z-index: 1; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Markers */
+  .marker-dot {
+    position: absolute; top: 50%; transform: translate(-50%, -50%);
+    width: 11px; height: 11px; border-radius: 50%;
+    border: 2px solid #fff; background: #0284c7;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    cursor: pointer; z-index: 3;
+  }
+  .marker-dot.gate { background: #d97706; border-radius: 3px; transform: translate(-50%, -50%) rotate(45deg); }
+  .marker-dot.passed { background: #15803d; }
+  .marker-dot.failed { background: #dc2626; }
+  .marker-dot.warn { background: #d97706; }
+
+  /* Edges SVG overlay */
+  .edges-svg {
+    position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  }
+
+  /* Playhead */
+  .playhead {
+    position: absolute; top: 0; bottom: 0; width: 2px;
+    background: #2563eb; pointer-events: none; z-index: 5;
+  }
+  .playhead-cap {
+    position: absolute; top: 2px; left: 50%; transform: translateX(-50%);
+    background: #2563eb; color: #fff; font-family: var(--mono); font-size: 9.5px; font-weight: 700;
+    padding: 2px 6px; border-radius: 5px; white-space: nowrap;
+  }
+
+  /* Scrubber bar */
+  .scrubber-bar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 12px; border-top: 1px solid var(--bdr); background: #fbfaf7;
+  }
+  .scrubber-bar input[type="range"] { flex: 1; accent-color: #2563eb; cursor: pointer; }
+  .scrubber-time { font-family: var(--mono); font-size: 11px; color: var(--fg-muted); min-width: 145px; text-align: right; }
+
+  /* Bottom Feed */
+  .feed-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; border-bottom: 1px solid var(--bdr); background: #fbfaf7;
+  }
+  .feed-title { font-size: 11.5px; font-weight: 700; }
+  .feed-filters { display: flex; gap: 4px; flex-wrap: wrap; }
+  .chip {
+    border: 1px solid var(--bdr); background: var(--card-bg); color: var(--fg-muted);
+    font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+  }
+  .chip.active { background: var(--fg); color: var(--paper); border-color: var(--fg); }
+  .feed-list { max-height: 240px; overflow-y: auto; }
+  .feed-row {
+    display: grid; grid-template-columns: 42px 74px 120px 1fr; gap: 8px;
+    padding: 6px 12px; border-bottom: 1px solid var(--bdr-soft);
+    font-size: 12px; cursor: pointer; align-items: baseline;
+  }
+  .feed-row:hover { background: #fbfaf7; }
+  .feed-row.near { background: #eff6ff; }
+  .feed-seq { font-family: var(--mono); font-size: 10.5px; color: var(--fg-soft); }
+  .feed-ts { font-family: var(--mono); font-size: 10.5px; color: var(--fg-muted); }
+  .feed-lane { font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--act); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .feed-sum { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Right-hand Inspector Drawer */
+  .drawer {
+    width: 340px; flex-shrink: 0;
+    background: var(--card-bg); border: 1px solid var(--bdr); border-radius: 12px;
+    display: none; flex-direction: column; overflow: hidden;
+  }
+  .drawer.open { display: flex; }
+  .drawer-hdr {
+    padding: 10px 12px; border-bottom: 1px solid var(--bdr); background: #fbfaf7;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .drawer-title { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drawer-close {
+    border: 0; background: transparent; color: var(--fg-muted);
+    font-size: 16px; cursor: pointer; padding: 2px 6px; border-radius: 4px;
+  }
+  .drawer-close:hover { background: var(--lane-bg); color: var(--fg); }
+  .drawer-body {
+    padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  }
+  .btn-thread {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 7px 10px; border-radius: 8px; text-decoration: none;
+    background: var(--act); color: #fff; font-weight: 650; font-size: 12px;
+  }
+  .btn-thread:hover { filter: brightness(1.08); }
+  .kv-grid { display: grid; grid-template-columns: 92px 1fr; gap: 4px 8px; font-size: 11.5px; }
+  .kv-k { color: var(--fg-muted); font-weight: 600; }
+  .kv-v { font-family: var(--mono); font-size: 11px; word-break: break-word; }
+  .sec-h {
+    font-size: 10px; font-weight: 700; color: var(--fg-muted);
+    text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px;
+  }
+  .mini-card {
+    border: 1px solid var(--bdr-soft); background: #fbfaf7; border-radius: 8px;
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .mini-row { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+  .mono { font-family: var(--mono); }
+
+  /* Floating Tooltip */
+  .tooltip {
+    position: fixed; z-index: 50; pointer-events: none; display: none;
+    max-width: 310px; background: #1f1e1b; color: #f6f4ef;
+    border-radius: 9px; padding: 9px 11px;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.24);
+    font-size: 11.5px; line-height: 1.4;
+  }
+  .tt-title { font-weight: 700; font-size: 12px; margin-bottom: 3px; }
+  .tt-sub { font-family: var(--mono); font-size: 10.5px; color: #d6d3cd; margin-bottom: 5px; }
+  .tt-tbl { border-top: 1px solid rgba(255,255,255,0.14); padding-top: 5px; margin-top: 5px; display: flex; flex-direction: column; gap: 2px; }
+  .tt-row { display: flex; justify-content: space-between; gap: 12px; font-family: var(--mono); font-size: 10.5px; }
+  .tt-muted { color: #a8a399; }
+
+  @media (max-width: 860px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workspace { flex-direction: column; }
+    .drawer { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="crumb">
+      <div class="mark">F</div>
+      <div class="crumb-text">
+        <div class="crumb-path" id="crumb-path"></div>
+        <div class="crumb-sub" id="crumb-sub"></div>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="gap-toggle">
+        <button data-mode="compressed" class="active">Compressed gaps</button>
+        <button data-mode="linear">Linear time</button>
+      </div>
+      <div class="seg" id="zoom-toggle">
+        <button data-zoom="1" class="active">Fit</button>
+        <button data-zoom="2">2×</button>
+        <button data-zoom="4">4×</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="workspace">
+    <div class="main-col">
+      <div class="card">
+        <div class="tl-wrap">
+          <div class="rail" id="rail"></div>
+          <div class="canvas-scroll" id="canvas-scroll">
+            <div class="canvas-inner" id="canvas-inner">
+              <div class="ruler" id="ruler"></div>
+              <div class="lanes-stage" id="lanes-stage"></div>
+              <div class="playhead" id="playhead"><div class="playhead-cap" id="playhead-cap">0s</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="scrubber-bar">
+          <input type="range" id="scrubber" min="0" max="1000" value="0" />
+          <div class="scrubber-time" id="scrubber-time"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="feed-hdr">
+          <div class="feed-title" id="feed-title">Run Events</div>
+          <div class="feed-filters" id="feed-filters"></div>
+        </div>
+        <div class="feed-list" id="feed-list"></div>
+      </div>
+    </div>
+
+    <aside class="drawer" id="drawer">
+      <div class="drawer-hdr">
+        <div class="drawer-title" id="drawer-title"></div>
+        <button class="drawer-close" id="drawer-close" title="Close">&times;</button>
+      </div>
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+  </div>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+const DATA = __TRACE_DATA_JSON__;
+
+const STAGE_COLORS = {
+  spec: "#6d28d9",
+  plan: "#6d28d9",
+  research: "#0369a1",
+  contract: "#b45309",
+  implement: "#2563eb",
+  verify: "#15803d",
+  parity: "#4338ca",
+  "hotspot-check": "#b91c1c",
+  review: "#be185d",
+  "open-pr": "#0284c7",
+  land: "#0f766e",
+  intake: "#92400e",
+  start: "#334155",
+};
+
+function stageColor(stage) {
+  const s = (stage || "").toLowerCase();
+  for (const [k, v] of Object.entries(STAGE_COLORS)) {
+    if (s.includes(k)) return v;
+  }
+  return "#4f46e5";
+}
+
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60), rem = s % 60;
+  if (m < 60) return rem ? `${m}m ${String(rem).padStart(2, "0")}s` : `${m}m`;
+  const h = Math.floor(m / 60), rm = m % 60;
+  return rm ? `${h}h ${String(rm).padStart(2, "0")}m` : `${h}h`;
+}
+
+function fmtClock(epochSec) {
+  const d = new Date(epochSec * 1000);
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+const state = {
+  compressGaps: (DATA.gaps || []).length > 0,
+  zoom: 1,
+  playheadTs: DATA.run.start_s,
+  selectedLane: null,
+  selectedSpanId: null,
+  feedFilter: "all",
+};
+
+// Build piece-wise time mapper (real epoch seconds -> [0..1] visual coordinate)
+function buildTimeMap() {
+  const t0 = DATA.run.start_s;
+  const t1 = Math.max(DATA.run.end_s, t0 + 1);
+  const gaps = state.compressGaps ? (DATA.gaps || []) : [];
+  const gapVisualWeight = Math.max(15, (t1 - t0) * 0.035);
+  const segs = [];
+  let cursor = t0;
+  let vCursor = 0;
+  for (const g of gaps) {
+    if (g.start_s > cursor) {
+      segs.push({ t0: cursor, t1: g.start_s, v0: vCursor, v1: vCursor + (g.start_s - cursor), isGap: false });
+      vCursor += (g.start_s - cursor);
+    }
+    segs.push({ t0: g.start_s, t1: g.end_s, v0: vCursor, v1: vCursor + gapVisualWeight, isGap: true, dur: g.duration_s });
+    vCursor += gapVisualWeight;
+    cursor = g.end_s;
+  }
+  if (t1 > cursor) {
+    segs.push({ t0: cursor, t1: t1, v0: vCursor, v1: vCursor + (t1 - cursor), isGap: false });
+    vCursor += (t1 - cursor);
+  }
+  const totalV = Math.max(1, vCursor);
+  function toPct(ts) {
+    if (ts <= t0) return 0;
+    if (ts >= t1) return 100;
+    for (const s of segs) {
+      if (ts >= s.t0 && ts <= s.t1) {
+        const frac = s.t1 === s.t0 ? 0 : (ts - s.t0) / (s.t1 - s.t0);
+        return ((s.v0 + frac * (s.v1 - s.v0)) / totalV) * 100;
+      }
+    }
+    return 100;
+  }
+  function fromPct(pct) {
+    const v = (Math.max(0, Math.min(100, pct)) / 100) * totalV;
+    for (const s of segs) {
+      if (v >= s.v0 && v <= s.v1) {
+        const frac = s.v1 === s.v0 ? 0 : (v - s.v0) / (s.v1 - s.v0);
+        return Math.round(s.t0 + frac * (s.t1 - s.t0));
+      }
+    }
+    return t1;
+  }
+  return { t0, t1, segs, totalV, toPct, fromPct };
+}
+
+function renderHeader() {
+  const r = DATA.run;
+  document.getElementById("crumb-path").innerHTML = `
+    <span>${esc(r.project || "factory")}</span>
+    <span class="crumb-sep">›</span>
+    <span>Runs</span>
+    <span class="crumb-sep">›</span>
+    <span>${esc(r.id)}</span>
+    <span class="pill ${esc(r.status)}">${esc(r.status)}</span>
+  `;
+  const plats = (r.platforms || []).join(", ") || "default";
+  document.getElementById("crumb-sub").textContent =
+    `ask: ${r.ask} · platforms: ${plats} · factory ${r.factory_sha || "-"} · ${fmtClock(r.start_s)} – ${fmtClock(r.end_s)}`;
+
+  const workerCount = DATA.lanes.filter(l => l.kind === "worker").length;
+  const kpis = [
+    { label: "Wall Time", val: fmtDur(r.wall_s), sub: r.pre_start ? `includes ${fmtDur(r.pre_start.pre_start_s)} pre-start` : `run log ${fmtDur(r.run_wall_s)}` },
+    { label: "Active Work", val: fmtDur(r.active_s), sub: `${DATA.spans.filter(s => s.kind === "stage").length} stage span(s)` },
+    { label: "Owner Wait", val: fmtDur(r.owner_wait_s), sub: `${(DATA.gaps || []).length} idle gap(s) ≥ 3m` },
+    { label: "Lanes & Handoffs", val: `${DATA.lanes.length} lanes`, sub: `${workerCount} worker(s) · ${DATA.edges.length} handoff edge(s)` },
+  ];
+  document.getElementById("kpis").innerHTML = kpis.map(k => `
+    <div class="kpi">
+      <div class="kpi-label">${esc(k.label)}</div>
+      <div class="kpi-val">${esc(k.val)}</div>
+      <div class="kpi-sub">${esc(k.sub)}</div>
+    </div>
+  `).join("");
+}
+
+function laneIcon(kind) {
+  if (kind === "human") return "●";
+  if (kind === "automation") return "⚡";
+  if (kind === "orchestrator") return "◈";
+  return "▸";
+}
+
+function renderTimeline() {
+  const tm = buildTimeMap();
+  const rail = document.getElementById("rail");
+  const ruler = document.getElementById("ruler");
+  const stage = document.getElementById("lanes-stage");
+  const inner = document.getElementById("canvas-inner");
+  inner.style.width = `${state.zoom * 100}%`;
+
+  // Left rail
+  rail.innerHTML = `<div class="rail-hdr"><span>Lanes</span><span>${DATA.lanes.length}</span></div>` +
+    DATA.lanes.map(ln => {
+      const sel = state.selectedLane === ln.id ? " selected" : "";
+      const linkBtn = ln.thread_url
+        ? `<a class="thread-link" href="${esc(ln.thread_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open T3 thread">↗</a>`
+        : "";
+      return `
+        <div class="rail-row${sel}" data-lane="${esc(ln.id)}">
+          <div class="lane-dot ${esc(ln.kind)}">${laneIcon(ln.kind)}</div>
+          <div class="lane-meta">
+            <div class="lane-name">${esc(ln.label)}</div>
+            <div class="lane-sub">${esc(ln.sub || "")}</div>
+          </div>
+          ${linkBtn}
+        </div>
+      `;
+    }).join("");
+
+  // Ruler ticks
+  const tickCount = Math.max(4, Math.min(14, 6 * state.zoom));
+  let rulerHtml = "";
+  for (let i = 0; i <= tickCount; i++) {
+    const pct = (i / tickCount) * 100;
+    const ts = tm.fromPct(pct);
+    rulerHtml += `<div class="tick" style="left:${pct.toFixed(3)}%">${esc(fmtClock(ts))}</div>`;
+  }
+  for (const s of tm.segs) {
+    if (!s.isGap) continue;
+    const l = (s.v0 / tm.totalV) * 100;
+    const w = ((s.v1 - s.v0) / tm.totalV) * 100;
+    rulerHtml += `<div class="gap-band" style="left:${l.toFixed(3)}%;width:${w.toFixed(3)}%"><div class="gap-pill">// ${esc(fmtDur(s.dur))}</div></div>`;
+  }
+  ruler.innerHTML = rulerHtml;
+
+  // Lanes + spans + markers
+  const laneIndex = new Map(DATA.lanes.map((l, i) => [l.id, i]));
+  const rowH = 44;
+  let stageHtml = "";
+  for (const s of tm.segs) {
+    if (!s.isGap) continue;
+    const l = (s.v0 / tm.totalV) * 100;
+    const w = ((s.v1 - s.v0) / tm.totalV) * 100;
+    stageHtml += `<div class="gap-band" style="left:${l.toFixed(3)}%;width:${w.toFixed(3)}%"></div>`;
+  }
+
+  for (const ln of DATA.lanes) {
+    const sel = state.selectedLane === ln.id ? " selected" : "";
+    const lsp = DATA.spans.filter(sp => sp.lane === ln.id);
+    const lmk = DATA.markers.filter(mk => mk.lane === ln.id);
+    let bars = "";
+    for (const sp of lsp) {
+      const left = tm.toPct(sp.start_s);
+      const right = tm.toPct(sp.end_s);
+      const width = Math.max(0.5, right - left);
+      const isOrch = ln.kind === "orchestrator" && sp.kind === "stage";
+      const cls = [
+        "span-bar",
+        `status-${sp.status}`,
+        isOrch ? "orch" : "",
+        sp.attempt > 1 ? "retry" : "",
+        state.selectedSpanId === sp.id ? "selected" : "",
+      ].filter(Boolean).join(" ");
+      const bg = isOrch ? "" : `background:${stageColor(sp.stage)};`;
+      const setupTotal = (sp.setup_phases || []).reduce((acc, p) => acc + (p.duration_s || 0), 0);
+      const setupPct = setupTotal > 0 && sp.duration_s > 0 ? Math.min(45, (setupTotal / sp.duration_s) * 100) : 0;
+      const setupEl = setupPct > 0 ? `<div class="setup-prefix" style="width:${setupPct.toFixed(1)}%"></div>` : "";
+      bars += `<div class="${cls}" data-span="${esc(sp.id)}" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%;${bg}">${setupEl}<span class="span-lbl">${esc(sp.label)}</span></div>`;
+    }
+    for (const mk of lmk) {
+      const left = tm.toPct(mk.ts_s);
+      const cls = `marker-dot ${esc(mk.kind)} ${esc(mk.status)}`;
+      bars += `<div class="${cls}" data-marker="${esc(mk.id)}" style="left:${left.toFixed(3)}%"></div>`;
+    }
+    stageHtml += `<div class="lane-track${sel}" data-lane="${esc(ln.id)}">${bars}</div>`;
+  }
+
+  // Vertical handoff connector SVG
+  const totalH = DATA.lanes.length * rowH;
+  const edgeLines = DATA.edges.map(e => {
+    const i1 = laneIndex.get(e.from_lane);
+    const i2 = laneIndex.get(e.to_lane);
+    if (i1 == null || i2 == null || i1 === i2) return "";
+    const x = tm.toPct(e.ts_s);
+    const y1 = i1 * rowH + rowH / 2;
+    const y2 = i2 * rowH + rowH / 2;
+    const color = e.kind === "gate" ? "#d97706" : (e.kind === "return" ? "#15803d" : "#4f46e5");
+    return `<line x1="${x.toFixed(3)}%" y1="${y1}" x2="${x.toFixed(3)}%" y2="${y2}" stroke="${color}" stroke-width="1.5" stroke-dasharray="${e.kind === "return" ? "3 2" : "none"}" opacity="0.65" />`;
+  }).join("");
+
+  stage.innerHTML = `<svg class="edges-svg" width="100%" height="${totalH}" preserveAspectRatio="none">${edgeLines}</svg>` + stageHtml;
+
+  // Bind click & hover handlers
+  rail.querySelectorAll(".rail-row").forEach(el => {
+    el.addEventListener("click", () => selectLane(el.dataset.lane, null));
+  });
+  stage.querySelectorAll(".span-bar").forEach(el => {
+    const sp = DATA.spans.find(s => s.id === el.dataset.span);
+    if (!sp) return;
+    el.addEventListener("click", e => { e.stopPropagation(); selectLane(sp.lane, sp.id); });
+    el.addEventListener("mousemove", e => showSpanTooltip(e, sp));
+    el.addEventListener("mouseleave", hideTooltip);
+  });
+  stage.querySelectorAll(".marker-dot").forEach(el => {
+    const mk = DATA.markers.find(m => m.id === el.dataset.marker);
+    if (!mk) return;
+    el.addEventListener("mousemove", e => showMarkerTooltip(e, mk));
+    el.addEventListener("mouseleave", hideTooltip);
+    el.addEventListener("click", e => { e.stopPropagation(); setPlayhead(mk.ts_s); });
+  });
+
+  updatePlayhead();
+}
+
+function updatePlayhead() {
+  const tm = buildTimeMap();
+  const pct = tm.toPct(state.playheadTs);
+  const ph = document.getElementById("playhead");
+  ph.style.left = `${pct.toFixed(3)}%`;
+  const cap = document.getElementById("playhead-cap");
+  const rel = Math.max(0, state.playheadTs - DATA.run.start_s);
+  cap.textContent = `+${fmtDur(rel)}`;
+  cap.style.transform = pct < 6 ? "translateX(0%)" : (pct > 94 ? "translateX(-100%)" : "translateX(-50%)");
+  document.getElementById("scrubber").value = String(Math.round(pct * 10));
+  document.getElementById("scrubber-time").textContent = `${fmtClock(state.playheadTs)} (+${fmtDur(rel)})`;
+  highlightFeedNear();
+}
+
+function setPlayhead(ts) {
+  state.playheadTs = Math.max(DATA.run.start_s, Math.min(DATA.run.end_s, ts));
+  updatePlayhead();
+}
+
+function renderFeedFilters() {
+  const box = document.getElementById("feed-filters");
+  const opts = [{ id: "all", label: "All" }, ...DATA.lanes.map(l => ({ id: l.id, label: l.label }))];
+  box.innerHTML = opts.map(o => `<button class="chip${state.feedFilter === o.id ? " active" : ""}" data-f="${esc(o.id)}">${esc(o.label)}</button>`).join("");
+  box.querySelectorAll(".chip").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.feedFilter = btn.dataset.f;
+      renderFeedFilters();
+      renderFeed();
+    });
+  });
+}
+
+function renderFeed() {
+  const list = document.getElementById("feed-list");
+  const rows = state.feedFilter === "all"
+    ? DATA.events
+    : DATA.events.filter(e => e.lane === state.feedFilter);
+  document.getElementById("feed-title").textContent = `Run Events (${rows.length})`;
+  list.innerHTML = rows.map(ev => `
+    <div class="feed-row" data-ts="${ev.ts_s}" data-seq="${ev.seq}">
+      <span class="feed-seq">#${ev.seq}</span>
+      <span class="feed-ts">${esc(fmtClock(ev.ts_s))}</span>
+      <span class="feed-lane">${esc(ev.lane)}</span>
+      <span class="feed-sum">${esc(ev.summary)}</span>
+    </div>
+  `).join("");
+  list.querySelectorAll(".feed-row").forEach(el => {
+    el.addEventListener("click", () => setPlayhead(Number(el.dataset.ts)));
+  });
+  highlightFeedNear();
+}
+
+function highlightFeedNear() {
+  const rows = document.querySelectorAll(".feed-row");
+  let best = null, bestDiff = Infinity;
+  rows.forEach(r => {
+    r.classList.remove("near");
+    const d = Math.abs(Number(r.dataset.ts) - state.playheadTs);
+    if (d < bestDiff) { bestDiff = d; best = r; }
+  });
+  if (best) best.classList.add("near");
+}
+
+function selectLane(laneId, spanId) {
+  state.selectedLane = laneId;
+  state.selectedSpanId = spanId;
+  renderTimeline();
+  renderDrawer();
+}
+
+function renderDrawer() {
+  const drawer = document.getElementById("drawer");
+  if (!state.selectedLane) {
+    drawer.classList.remove("open");
+    return;
+  }
+  const ln = DATA.lanes.find(l => l.id === state.selectedLane);
+  if (!ln) { drawer.classList.remove("open"); return; }
+  drawer.classList.add("open");
+  document.getElementById("drawer-title").textContent = ln.label;
+
+  const lsp = DATA.spans.filter(s => s.lane === ln.id);
+  const totalDur = lsp.reduce((acc, s) => acc + (s.duration_s || 0), 0);
+  const parts = [];
+
+  if (ln.thread_url) {
+    parts.push(`<a class="btn-thread" href="${esc(ln.thread_url)}" target="_blank" rel="noopener">Open in T3 Thread ↗</a>`);
+  }
+
+  const kv = [
+    ["Kind", ln.kind],
+    ln.stage ? ["Stage", ln.stage] : null,
+    ln.parent ? ["Parent", ln.parent] : null,
+    ln.model ? ["Model", ln.model + (ln.effort ? ` (${ln.effort})` : "")] : null,
+    ln.provider ? ["Provider", ln.provider] : null,
+    ["Spans", `${lsp.length} (${fmtDur(totalDur)} total)`],
+    (ln.needs && ln.needs.length) ? ["Needs", ln.needs.join(", ")] : null,
+    (ln.scope && ln.scope.length) ? ["Scope", ln.scope.join(", ")] : null,
+  ].filter(Boolean);
+
+  parts.push(`
+    <div>
+      <div class="sec-h">Details</div>
+      <div class="kv-grid">${kv.map(([k, v]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div>`).join("")}</div>
+    </div>
+  `);
+
+  if (ln.setup_phases && ln.setup_phases.length) {
+    const setupTot = ln.setup_phases.reduce((a, p) => a + (p.duration_s || 0), 0);
+    parts.push(`
+      <div>
+        <div class="sec-h">Environment Setup (${fmtDur(setupTot)})</div>
+        <div class="mini-card">
+          ${ln.setup_phases.map(p => `<div class="mini-row"><span>${esc(p.label)}</span><span class="mono">${esc(p.duration_s)}s</span></div>`).join("")}
+        </div>
+      </div>
+    `);
+  }
+
+  if (ln.tool_stats && Object.keys(ln.tool_stats).length) {
+    const ts = ln.tool_stats;
+    parts.push(`
+      <div>
+        <div class="sec-h">Tool Telemetry</div>
+        <div class="mini-card">
+          ${Object.entries(ts).map(([k, v]) => `<div class="mini-row"><span>${esc(k)}</span><span class="mono">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</span></div>`).join("")}
+        </div>
+      </div>
+    `);
+  }
+
+  if (lsp.length) {
+    parts.push(`
+      <div>
+        <div class="sec-h">Spans (${lsp.length})</div>
+        ${lsp.map(sp => `
+          <div class="mini-card" style="margin-bottom:6px">
+            <div class="mini-row"><strong>${esc(sp.label)}</strong><span class="mono">${esc(fmtDur(sp.duration_s))}</span></div>
+            <div class="mini-row"><span class="mono" style="color:var(--fg-muted)">${esc(fmtClock(sp.start_s))} – ${esc(fmtClock(sp.end_s))}</span><span>${esc(sp.status)}${sp.attempt > 1 ? ` · try #${sp.attempt}` : ""}</span></div>
+            ${sp.verdict ? `<div class="mini-row"><span>Verdict</span><span class="mono">${esc(sp.verdict)}</span></div>` : ""}
+            ${sp.reason ? `<div style="font-size:11px;color:var(--bad)">${esc(sp.reason)}</div>` : ""}
+          </div>
+        `).join("")}
+      </div>
+    `);
+  }
+
+  document.getElementById("drawer-body").innerHTML = parts.join("");
+}
+
+const tooltip = document.getElementById("tooltip");
+function positionTooltip(e) {
+  const pad = 12;
+  const w = tooltip.offsetWidth || 260;
+  const h = tooltip.offsetHeight || 120;
+  let x = e.clientX + pad, y = e.clientY + pad;
+  if (x + w > window.innerWidth - 8) x = e.clientX - w - pad;
+  if (y + h > window.innerHeight - 8) y = e.clientY - h - pad;
+  tooltip.style.left = `${Math.max(8, x)}px`;
+  tooltip.style.top = `${Math.max(8, y)}px`;
+}
+
+function showSpanTooltip(e, sp) {
+  const ln = DATA.lanes.find(l => l.id === sp.lane) || {};
+  let rows = `
+    <div class="tt-row"><span class="tt-muted">Status</span><span>${esc(sp.status)}${sp.attempt > 1 ? ` (attempt #${sp.attempt})` : ""}</span></div>
+    <div class="tt-row"><span class="tt-muted">Duration</span><span>${esc(fmtDur(sp.duration_s))}</span></div>
+  `;
+  const model = sp.model || ln.model;
+  const effort = sp.effort || ln.effort;
+  if (model) {
+    rows += `<div class="tt-row"><span class="tt-muted">Model</span><span>${esc(model)}${effort ? ` (${esc(effort)})` : ""}</span></div>`;
+  }
+  if (sp.verdict) {
+    rows += `<div class="tt-row"><span class="tt-muted">Verdict</span><span>${esc(sp.verdict)}</span></div>`;
+  }
+  if (sp.setup_phases && sp.setup_phases.length) {
+    rows += sp.setup_phases.map(p => `<div class="tt-row"><span class="tt-muted">Setup · ${esc(p.label)}</span><span>${esc(p.duration_s)}s</span></div>`).join("");
+  }
+  if (ln.tool_stats && ln.tool_stats.actions != null) {
+    rows += `<div class="tt-row"><span class="tt-muted">Tool calls</span><span>${esc(ln.tool_stats.actions)} (${esc(ln.tool_stats.errors || 0)} err)</span></div>`;
+  }
+  tooltip.innerHTML = `
+    <div class="tt-title">${esc(sp.label)}</div>
+    <div class="tt-sub">${esc(fmtClock(sp.start_s))} – ${esc(fmtClock(sp.end_s))} · #${sp.seq_start}→#${sp.seq_end}</div>
+    <div class="tt-tbl">${rows}</div>
+    ${sp.reason ? `<div style="margin-top:5px;color:#fca5a5">${esc(sp.reason)}</div>` : ""}
+  `;
+  tooltip.style.display = "block";
+  positionTooltip(e);
+}
+
+function showMarkerTooltip(e, mk) {
+  tooltip.innerHTML = `
+    <div class="tt-title">${esc(mk.label)}</div>
+    <div class="tt-sub">${esc(fmtClock(mk.ts_s))} · seq #${mk.seq} · ${esc(mk.status)}</div>
+  `;
+  tooltip.style.display = "block";
+  positionTooltip(e);
+}
+
+function hideTooltip() { tooltip.style.display = "none"; }
+
+// Wire top controls
+document.getElementById("gap-toggle").querySelectorAll("button").forEach(btn => {
+  if (!state.compressGaps && btn.dataset.mode === "linear") btn.classList.add("active");
+  if (!state.compressGaps && btn.dataset.mode === "compressed") btn.classList.remove("active");
+  btn.addEventListener("click", () => {
+    state.compressGaps = btn.dataset.mode === "compressed";
+    document.getElementById("gap-toggle").querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+    renderTimeline();
+  });
+});
+
+document.getElementById("zoom-toggle").querySelectorAll("button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.zoom = Number(btn.dataset.zoom);
+    document.getElementById("zoom-toggle").querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+    renderTimeline();
+  });
+});
+
+document.getElementById("scrubber").addEventListener("input", e => {
+  const tm = buildTimeMap();
+  setPlayhead(tm.fromPct(Number(e.target.value) / 10));
+});
+
+document.getElementById("ruler").addEventListener("click", e => {
+  const rect = e.currentTarget.getBoundingClientRect();
+  const pct = ((e.clientX - rect.left) / rect.width) * 100;
+  const tm = buildTimeMap();
+  setPlayhead(tm.fromPct(pct));
+});
+
+document.getElementById("drawer-close").addEventListener("click", () => {
+  state.selectedLane = null;
+  state.selectedSpanId = null;
+  renderTimeline();
+  renderDrawer();
+});
+
+renderHeader();
+renderTimeline();
+renderFeedFilters();
+renderFeed();
+</script>
+</body>
+</html>
